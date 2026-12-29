@@ -51,6 +51,7 @@ weavec_add_library(
           SafeParts.cpp
           SafeElements.cpp
           SafeComplete.cpp
+          SafeCursors.cpp
           SafeConst.cpp
           SafeChanges.cpp
           SafeChanges.h
@@ -69,6 +70,7 @@ weavec_add_library(
           SafePositions.cpp
           SafeRefills.cpp
           SafeSpelling.cpp
+          SafeSteps.cpp
           SafeSwaps.cpp
           SafeHeld.cpp
           SafeTags.cpp

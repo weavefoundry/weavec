@@ -151,6 +151,15 @@ struct Place {
   }
 };
 
+/// Amendment 218: adds `place` to what a pointer may point to. (Not those that
+/// each turn of a loop finds one step further, which its roots stand for.)
+static void addPlace(llvm::SmallVectorImpl<Place> &to, const Place &place) {
+  constexpr std::size_t MostPlaces = 8;
+  constexpr std::size_t MostSteps = 8;
+  if (to.size() < MostPlaces && place.path.size() <= MostSteps)
+    addUnique(to, place);
+}
+
 /// Somewhere a borrow may point: into the block `place` owns, or, with
 /// `below`, anywhere below `place`.
 struct Anchor {
@@ -407,6 +416,9 @@ struct BorrowState {
   /// The place the function names that it points to, if it is one on every
   /// path here: `it->name`, with `it` taken from `b->it`, is `b->it->name`.
   std::optional<Located> target;
+  /// Amendment 218: the places it points to on some path, where they differ
+  /// (`u = s; if (t) u = t;`), or another path names none.
+  llvm::SmallVector<Place, 2> either;
   /// Amendment 22: on some path here it points where no anchor says, only its
   /// roots: into memory that no owner the function knows of holds.
   bool loose = false;
@@ -481,8 +493,9 @@ struct BorrowState {
   bool operator==(const BorrowState &other) const {
     return anchors == other.anchors && roots == other.roots &&
            vague == other.vague && ended == other.ended &&
-           loose == other.loose && from == other.from && after == other.after &&
-           link == other.link && walks == other.walks && slot == other.slot &&
+           loose == other.loose && either == other.either &&
+           from == other.from && after == other.after && link == other.link &&
+           walks == other.walks && slot == other.slot &&
            element == other.element && behind == other.behind &&
            given == other.given && partly == other.partly &&
            elseNull == other.elseNull && above == other.above &&
@@ -1574,6 +1587,15 @@ join(Flow &into, const Flow &from,
       mine.endedAt = state.endedAt;
       changed = true;
     }
+    const std::size_t either = mine.either.size();
+    for (const Place &place : state.either)
+      addPlace(mine.either, place);
+    if (mine.target.has_value() != state.target.has_value() ||
+        (mine.target && !(state.target->place == mine.target->place)))
+      for (const std::optional<Located> &target : {mine.target, state.target})
+        if (target)
+          addPlace(mine.either, target->place);
+    changed = changed || mine.either.size() != either;
     if (mine.target &&
         (!state.target || !(state.target->place == mine.target->place))) {
       mine.target.reset();
@@ -7216,6 +7238,9 @@ private:
                    llvm::erase(borrow.above, variable);
                  if (borrow.walks && gone(*borrow.walks))
                    borrow.walks.reset();
+                 if (borrow.target && gone(borrow.target->place))
+                   borrow.target.reset();
+                 llvm::erase_if(borrow.either, gone);
                  if (borrow.slot && gone(borrow.slot->place))
                    borrow.slot.reset();
                  if (borrow.element && gone(borrow.element->place))
@@ -7507,6 +7532,9 @@ private:
   /// from another one stays (amendment 80).
   void endUnnamed(Flow &flow, const Located &located, How how,
                   const clang::Stmt *by, const clang::Expr *element = nullptr) {
+    // (Amendment 218: `free(r.of->label)`, where `r.of` points to `*s`.)
+    llvm::SmallVector<Anchor, 2> either = eitherOf(flow, located);
+    llvm::erase_if(either, [](const Anchor &each) { return each.below; });
     llvm::SmallVector<const clang::VarDecl *, 4> roots{located.place.root};
     for (const clang::VarDecl *via : located.through)
       if (const auto found = flow.borrows.find(via);
@@ -7553,6 +7581,15 @@ private:
           !leadsTo(located.type,
                    llvm::cast<clang::RecordDecl>(record->getCanonicalDecl())))
         return;
+      if (llvm::any_of(borrow.anchors, [&](const Anchor &anchor) {
+            return llvm::any_of(either, [&](const Anchor &changed) {
+              return changed.place.covers(anchor.place) ||
+                     (anchor.below && anchor.place.covers(changed.place));
+            });
+          })) {
+        endBorrow(borrow, how, by, located.place);
+        return;
+      }
       if (bounded && !borrow.isLoose()) {
         for (const Anchor &anchor : borrow.anchors)
           if (llvm::any_of(region, [&](const Anchor &changed) {
@@ -7569,7 +7606,8 @@ private:
                                       return llvm::is_contained(roots, root);
                                     }) ||
                        llvm::any_of(borrow.anchors, [&](const Anchor &anchor) {
-                         return llvm::is_contained(roots, anchor.place.root);
+                         return llvm::is_contained(roots, anchor.place.root) &&
+                                !apart(anchor.place, located.place);
                        });
       if (hit)
         endBorrow(borrow, how, by, located.place);
@@ -7852,6 +7890,10 @@ private:
         llvm::is_contained(at.path, StepIndex) &&
         !llvm::is_contained(at.path, StepDeref))
       borrow.part = arrayOf(at);
+    // (Of a copy, `v = u;`, it is as `u`'s is.)
+    if (value.kind == Value::Kind::Conditional ||
+        value.kind == Value::Kind::Address)
+      eachPointee(expression, borrow.either);
     if (borrow.ended || addressed.contains(&variable) ||
         (value.kind != Value::Kind::Load && value.kind != Value::Kind::Address))
       return borrow;
@@ -7872,6 +7914,90 @@ private:
     target.type = type;
     borrow.target = std::move(target);
     return borrow;
+  }
+
+  /// Amendment 218: the places that `place` (`u->label`, or `r.of->label`) may
+  /// be, by what the pointer that it is reached through may point to; or what
+  /// it is in, if its path does not name it.
+  [[nodiscard]] llvm::SmallVector<Anchor, 2>
+  eitherOf(const Flow &flow, const Located &place) const {
+    llvm::SmallVector<Anchor, 2> out;
+    const llvm::ArrayRef<std::uintptr_t> path = place.place.path;
+    const auto *const at = llvm::find(path, StepDeref);
+    if (place.place.root == nullptr || at == path.end())
+      return out;
+    const BorrowState *pointer = nullptr;
+    if (at == path.begin()) {
+      const auto found = flow.borrows.find(place.place.root);
+      if (found != flow.borrows.end() && borrows(place.place.root))
+        pointer = &found->second;
+    } else {
+      Place member{.root = place.place.root};
+      member.path.append(path.begin(), at);
+      const auto found = flow.views.find(member);
+      if (found != flow.views.end())
+        pointer = &found->second;
+    }
+    if (pointer == nullptr)
+      return out;
+    const llvm::ArrayRef<std::uintptr_t> rest = path.drop_front(
+        static_cast<std::size_t>(std::distance(path.begin(), at)) + 1);
+    // (Beyond a reference, it may be in anything of the function's: nothing
+    // is known of it. An element is one of those below.)
+    clang::QualType type = place.place.root->getType();
+    bool first = true;
+    clang::QualType pointee;
+    for (const std::uintptr_t step : path)
+      if (step == StepDeref) {
+        if (!type->isPointerType() || (!first && !isOwnerType(type)))
+          return out;
+        type = type->getPointeeType();
+        if (std::exchange(first, false))
+          pointee = type;
+      } else if (step == StepIndex) {
+        const auto *array = ast.getAsArrayType(type);
+        if (array == nullptr && !type->isPointerType())
+          return out;
+        type =
+            array != nullptr ? array->getElementType() : type->getPointeeType();
+      } else {
+        type = fieldOf(step)->getType();
+      }
+    for (const Place &each : pointer->either) {
+      if (!clang::ASTContext::hasSameUnqualifiedType(
+              typeAt(each).getCanonicalType(), pointee.getCanonicalType()))
+        continue;
+      Anchor other{.place = each, .below = llvm::is_contained(rest, StepIndex)};
+      if (!other.below)
+        other.place.path.append(rest.begin(), rest.end());
+      out.push_back(std::move(other));
+    }
+    return out;
+  }
+
+  /// Amendment 218: what the arms of `c ? s : t` point to, where the function
+  /// names it.
+  void eachPointee(const clang::Expr *pointer,
+                   llvm::SmallVectorImpl<Place> &out) const {
+    if (const auto *conditional =
+            llvm::dyn_cast<clang::AbstractConditionalOperator>(
+                stripCasts(pointer))) {
+      eachPointee(conditional->getTrueExpr(), out);
+      eachPointee(conditional->getFalseExpr(), out);
+      return;
+    }
+    const Value value = classify(pointer);
+    if (value.kind != Value::Kind::Load && value.kind != Value::Kind::Address)
+      return;
+    const Located target = pointeeOf(pointer);
+    if (!target.known || target.place.root == nullptr)
+      return;
+    if (target.named)
+      addPlace(out, target.place);
+    if (here != nullptr)
+      for (const Anchor &each : eitherOf(*here, target))
+        if (!each.below)
+          addPlace(out, each.place);
   }
 
   /// Amendment 102: the locals at or above whose block the result of a
@@ -7994,7 +8120,10 @@ private:
           else if (place.barrier == Barrier::None && !borrows(place.place.root))
             in.place = arrayOf(place.place);
         }
-        borrow.anchors.push_back(std::move(in));
+        // Amendment 218: and in each place that the pointer may point to.
+        for (const Anchor &other : eitherOf(flow, place))
+          addUnique(borrow.anchors, other);
+        addUnique(borrow.anchors, in);
       }
       // What a local struct's field holds is what it was given.
       if (const std::vector<Located> places = viewsAt(flow, place);
@@ -8089,6 +8218,11 @@ private:
       borrow.endedBy = other.endedBy;
       borrow.endedAt = other.endedAt;
     }
+    for (const Place &each : other.either)
+      addPlace(borrow.either, each);
+    for (const std::optional<Located> &target : {borrow.target, other.target})
+      if (target)
+        addPlace(borrow.either, target->place);
     borrow.target.reset();
   }
 
@@ -8173,7 +8307,9 @@ private:
     if (type->isPointerType()) {
       BorrowState borrow = borrowOf(flow, value);
       borrow.target.reset();
-      if (!borrow.anchors.empty() || !borrow.roots.empty() || borrow.ended)
+      eachPointee(value, borrow.either);
+      if (!borrow.anchors.empty() || !borrow.either.empty() ||
+          !borrow.roots.empty() || borrow.ended)
         out.emplace_back(path, std::move(borrow));
       return;
     }
@@ -8646,8 +8782,13 @@ private:
     const BorrowState from = borrowOf(flow, argument);
     for (const clang::VarDecl *root : from.roots)
       addUnique(borrow.roots, root);
-    // (`rest(&c)` points where what `c` holds does.)
+    // (`rest(&c)` points where what `c` holds does, or below it.)
     contentsGiven(flow, argument, borrow);
+    for (const Located &given : viewsGiven(flow, argument))
+      forViews(flow, given.place, [&](const BorrowState &view) {
+        for (const Place &each : view.either)
+          addUnique(borrow.anchors, Anchor{.place = each, .below = true});
+      });
   }
 
   /// RFC 0043 amendment 216: `o->at = t->text;`, where `o` and `t` are
@@ -17685,6 +17826,190 @@ private:
     });
   }
 
+  /// Amendment 217: `split(ld, s)`, where `s` points to one of the objects
+  /// that `ld` owns: whether what the function does with `s`, its argument
+  /// `part`, is unseen by what it does with the others. It releases neither
+  /// that object nor anything below it that it reached in another way, it names
+  /// the owners that it changes there only through `s`, and it calls nothing
+  /// while one of them has no block.
+  [[nodiscard]] bool besideWhole(const clang::CallExpr &call, unsigned part,
+                                 unsigned whole) {
+    const clang::FunctionDecl *definition = definitionOf(call);
+    if (definition == nullptr || part >= definition->getNumParams() ||
+        whole >= definition->getNumParams())
+      return false;
+    const clang::QualType type = definition->getParamDecl(part)->getType();
+    const clang::QualType object = pointeeGiven(call.getArg(part));
+    const clang::QualType around = pointeeGiven(call.getArg(whole));
+    std::set<const clang::Type *> below;
+    if (!type->isPointerType() || isOwnerType(type) || object.isNull() ||
+        !object->isRecordType() || around.isNull() || !around->isRecordType() ||
+        !ownedUnder(object, below))
+      return false;
+    const Releases &releases = releasesOf(call);
+    const OwnerChanges &changes = changesOf(call);
+    if (releases.any || changes.all ||
+        (releases.tables && llvm::any_of(below, [](const clang::Type *each) {
+           return each->isPointerType();
+         })))
+      return false;
+    below.insert(object.getCanonicalType().getUnqualifiedType().getTypePtr());
+    std::set<const clang::Type *> others = releases.elsewhere;
+    std::set<const clang::Type *> own;
+    for (const auto &[index, types] : releases.passed)
+      (index == part ? own : others).insert(types.begin(), types.end());
+    if (llvm::any_of(below,
+                     [&](const clang::Type *each) {
+                       return mayBeWithin(clang::QualType(each, 0), others);
+                     }) ||
+        mayBeWithin(object, own) || mayBeWithin(around, own))
+      return false;
+    // (Through another argument it changes no owner of such an object.)
+    for (const auto &[index, members] : changes.parameters)
+      if (index != part &&
+          llvm::any_of(members, [&](const clang::FieldDecl *member) {
+            return member != nullptr &&
+                   below.contains(ast.getCanonicalTagType(member->getParent())
+                                      .getTypePtr());
+          }))
+        return false;
+    // The owners that it changes there, and those in what they own.
+    std::set<const clang::Type *> under;
+    llvm::SmallPtrSet<const clang::FieldDecl *, 8> changed;
+    if (const auto found = changes.parameters.find(part);
+        found != changes.parameters.end())
+      for (const clang::FieldDecl *member : found->second) {
+        if (member == nullptr) {
+          under = below;
+          continue;
+        }
+        changed.insert(member->getCanonicalDecl());
+        if (!ownedUnder(member->getType(), under))
+          return false;
+      }
+    for (const clang::Type *each : under)
+      if (const clang::RecordDecl *record = each->getAsRecordDecl();
+          record != nullptr && record->getDefinition() != nullptr)
+        for (const clang::FieldDecl *member : record->getDefinition()->fields())
+          if (leadsToOwner(*member))
+            changed.insert(member->getCanonicalDecl());
+    return namedOnlyThrough(*definition, part, changed, own, below);
+  }
+  /// Whether `of`, and the functions of the file that it calls, name `members`,
+  /// and copy an object of one of `objects`, only through its parameter `part`,
+  /// get no pointer to one of `released`
+  /// from a function of another file that is given something else, and call
+  /// nothing while an owner below a parameter has no block.
+  [[nodiscard]] bool namedOnlyThrough(
+      const clang::FunctionDecl &of, unsigned part,
+      const llvm::SmallPtrSetImpl<const clang::FieldDecl *> &members,
+      const std::set<const clang::Type *> &released,
+      const std::set<const clang::Type *> &objects) const {
+    using Run = std::pair<const clang::FunctionDecl *, std::set<unsigned>>;
+    std::set<Run> seen = {{&of, {part}}};
+    llvm::SmallVector<Run, 8> left(seen.begin(), seen.end());
+    bool apart = true;
+    while (apart && !left.empty()) {
+      const Run run = left.pop_back_val();
+      const clang::FunctionDecl &body = *run.first;
+      // (One that is given no owner that it could change, `align_up(n, 8)`, may
+      // have none.)
+      const OwnerSummary &does = summaryOf(&body);
+      const bool owns = llvm::any_of(
+          body.parameters(), [&](const clang::ParmVarDecl *parameter) {
+            clang::QualType type = parameter->getType();
+            if (type->isPointerType() && !isOwnerType(type))
+              type = type->getPointeeType();
+            if (type.isConstQualified())
+              return false;
+            return isOwnerType(type) || holdsOwners(type) ||
+                   type->isIncompleteType();
+          });
+      if (does.exposes || (!does.settled && owns) || seen.size() > 64)
+        return false;
+      const Values values = valuesIn(*body.getBody());
+      const auto steady = [&](const clang::VarDecl *variable) {
+        return variable != nullptr && !values.taken.contains(variable) &&
+               !values.stepped.contains(variable);
+      };
+      llvm::SmallPtrSet<const clang::VarDecl *, 4> mine;
+      for (const unsigned index : run.second)
+        if (const clang::ParmVarDecl *parameter = body.getParamDecl(index);
+            steady(parameter) && !values.of.contains(parameter))
+          mine.insert(parameter);
+      // (`struct part *p = s;`)
+      for (bool more = true; more;) {
+        more = false;
+        for (const auto &[variable, given] : values.of)
+          if (!mine.contains(variable) && steady(variable) &&
+              !llvm::isa<clang::ParmVarDecl>(variable) &&
+              llvm::all_of(given, [&](const clang::Expr *each) {
+                return mine.contains(baseOf(each));
+              }))
+            more = mine.insert(variable).second;
+      }
+      forEachStatement(body.getBody(), [&](const clang::Stmt *each) {
+        if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each)) {
+          const auto *field =
+              llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+          apart = apart && (field == nullptr ||
+                            !members.contains(field->getCanonicalDecl()) ||
+                            mine.contains(baseOf(member)));
+        }
+        // (`*a = *b`.)
+        const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(each);
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+        const clang::Expr *copied = nullptr;
+        if (cast != nullptr && cast->getCastKind() == clang::CK_LValueToRValue)
+          copied = cast->getSubExpr();
+        else if (assign != nullptr && assign->isAssignmentOp())
+          copied = assign->getLHS();
+        if (copied != nullptr && copied->getType()->isRecordType())
+          apart = apart &&
+                  (mine.contains(baseOf(copied)) ||
+                   llvm::none_of(objects, [&](const clang::Type *object) {
+                     return object->isRecordType() &&
+                            holdsType(copied->getType().getTypePtr(), object);
+                   }));
+        const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+        if (call == nullptr || !apart)
+          return;
+        const clang::FunctionDecl *callee = definitionOf(*call);
+        if (callee != nullptr) {
+          Run next{callee, {}};
+          for (unsigned i = 0;
+               i < call->getNumArgs() && i < callee->getNumParams(); ++i)
+            if (mine.contains(baseOf(call->getArg(i))))
+              next.second.insert(i);
+          if (seen.insert(next).second)
+            left.push_back(std::move(next));
+          return;
+        }
+        // (`struct part *p = find(ld);`, or `find(ld, &p);`)
+        const clang::QualType result = call->getType();
+        const auto holds = [&](clang::QualType type) {
+          return type->isPointerType()
+                     ? !type->getPointeeType()->isFunctionType() &&
+                           mayBeWithin(type->getPointeeType(), released)
+                     : isViewType(type) && !released.empty();
+        };
+        if (rowOf(*call).entry != nullptr ||
+            llvm::all_of(call->arguments(), [&](const clang::Expr *argument) {
+              const clang::QualType given = argument->getType();
+              return (!given->isPointerType() && !given->isRecordType()) ||
+                     mine.contains(baseOf(argument));
+            }))
+          return;
+        apart = (isOwnerType(result) || !holds(result)) &&
+                llvm::none_of(call->arguments(), [&](const clang::Expr *each) {
+                  const clang::QualType to = pointeeGiven(each);
+                  return !to.isNull() && !to.isConstQualified() && holds(to);
+                });
+      });
+    }
+    return apart;
+  }
+
   /// Amendment 202: `call` stores to no owner in an object of one of `types`,
   /// whatever leads there, by the types of what its function changes.
   [[nodiscard]] bool changesNoneOf(const clang::CallExpr &call,
@@ -21520,6 +21845,13 @@ private:
   }
 
   void handleCall(Flow &flow, const clang::CallExpr &call) {
+    if (summary != nullptr && !summary->exposes &&
+        rowOf(call).entry == nullptr && !givesNumbers(call))
+      summary->exposes = llvm::any_of(flow.owners, [](const auto &each) {
+        return (each.second.bits & StateMoved) != 0 &&
+               !each.first.path.empty() &&
+               llvm::isa_and_nonnull<clang::ParmVarDecl>(each.first.root);
+      });
     flow.stored.reset();
     flow.unnamed.reset();
     stayed.clear();
@@ -21733,7 +22065,11 @@ private:
                        ast) &&
              neverNested(call, arguments[i].value, arguments[j].value,
                          static_cast<unsigned>(i))) ||
-            releasesNoneOf(call, static_cast<unsigned>(j)))
+            releasesNoneOf(call, static_cast<unsigned>(j)) ||
+            (!block && (besideWhole(call, static_cast<unsigned>(i),
+                                    static_cast<unsigned>(j)) ||
+                        besideWhole(call, static_cast<unsigned>(j),
+                                    static_cast<unsigned>(i)))))
           continue;
         const clang::Expr *other = call.getArg(static_cast<unsigned>(j));
         const clang::Expr *changed = call.getArg(static_cast<unsigned>(i));
@@ -24042,6 +24378,33 @@ private:
 
   /// Amendments 135 and 139: the blocks that `of`, a function of the file, and
   /// what it calls may release, but those that they made themselves.
+  /// Amendment 217: `types` is what `call`, of a function of another file, may
+  /// release: from which parameters alone each was reached.
+  void notePassed(const clang::CallExpr &call,
+                  std::set<const clang::Type *> types, const Made &mine,
+                  const auto &through, Releases &found) const {
+    std::set<unsigned> roots;
+    bool other = false;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      std::set<const clang::Type *> given;
+      std::ignore = reachesUnder(call, i, given);
+      if (given.empty() || mine.has(call.getArg(i)))
+        continue;
+      const std::optional<unsigned> from = through(call.getArg(i));
+      other = other || !from;
+      (from ? found.passed[*from] : found.elsewhere)
+          .insert(given.begin(), given.end());
+      if (from)
+        roots.insert(*from);
+      for (const clang::Type *each : given)
+        types.erase(each);
+    }
+    // (And what it returns.)
+    (roots.size() == 1 && !other ? found.passed[*roots.begin()]
+                                 : found.elsewhere)
+        .insert(types.begin(), types.end());
+  }
+
   [[nodiscard]] const Releases &releasesOf(const clang::CallExpr &call) {
     const clang::FunctionDecl &definition = *definitionOf(call);
     return releasesOf(definition, zeroArguments(call, definition, ast));
@@ -24128,6 +24491,19 @@ private:
                       .inside = from->second.inside || inside,
                       .given = given};
       };
+      // Amendment 217: the parameter of `of` that a value was reached through,
+      // whatever the function stored below it.
+      const auto through =
+          [&](const clang::Expr *value) -> std::optional<unsigned> {
+        const auto *parameter =
+            llvm::dyn_cast_or_null<clang::ParmVarDecl>(baseOf(value));
+        if (parameter == nullptr || mine.assigned.contains(parameter))
+          return std::nullopt;
+        const auto from = run.second.find(parameter->getFunctionScopeIndex());
+        return from == run.second.end() || from->second.index == FromHere
+                   ? std::nullopt
+                   : std::optional(from->second.index);
+      };
       forEachStatement(body->getBody(), [&](const clang::Stmt *each) {
         if (unrun.contains(each))
           return;
@@ -24153,6 +24529,7 @@ private:
             unknown(!ownedUnder(global->getType(), guarded));
           for (const clang::Type *type : guarded)
             found.where.try_emplace(type, by);
+          found.elsewhere.insert(guarded.begin(), guarded.end());
           found.types.insert(guarded.begin(), guarded.end());
         }
         if (rowOf(*call).entry == nullptr) {
@@ -24213,6 +24590,7 @@ private:
             for (const clang::Type *type : types)
               found.where.try_emplace(type, by);
             found.types.insert(types.begin(), types.end());
+            notePassed(*call, types, mine, through, found);
             return;
           }
           runs(callee,
@@ -24247,6 +24625,10 @@ private:
             unknown(type == nullptr);
             found.where.try_emplace(type, by);
             (from ? found.from[from->index] : found.types).insert(type);
+            if (const std::optional<unsigned> root = through(argument))
+              found.passed[*root].insert(type);
+            else
+              found.elsewhere.insert(type);
           } else {
             unknown(effect != Effect::Borrow);
           }

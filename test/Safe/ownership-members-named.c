@@ -105,7 +105,7 @@ static void add_through(struct machine *m, struct list *l) {
   struct machine *same = m;
   free(l->items);
   l->items = NULL;
-  same->lists[0].count = 0;
+  same->failed = same->lists[0].items != NULL;
 }
 void through(struct machine *m, int turn) {
   // CHECK: :[[#@LINE+1]]:15: error: {{.*}} overlap, and 'add_through' may change owners {{.*}} [weavec-safe:call-alias]

@@ -321,7 +321,13 @@ public:
   void step(clang::Stmt **slot);
   /// Amendment 49: marks `*slot`, a pointer, as one that may be a position
   /// where it goes.
-  void position(clang::Stmt **slot);
+  void position(clang::Stmt **slot, std::uint64_t member = 0);
+  /// RFC 0056 amendment 75: whether `place`, in a C++ unit, is a member that
+  /// may be where an array ends: 0, or `index + 1` in
+  /// `SafeUnit::storedMembers`, for the end of the unit to say.
+  [[nodiscard]] std::optional<std::uint64_t>
+  positionMember(const clang::Expr &place);
+  std::optional<std::uint64_t> positionField(const clang::FieldDecl *field);
   /// RFC 0048 amendment 31: marks the address that `place`, `a[i]`, `*p` or
   /// `p->m`, takes its object from, which a reference is made to.
   void refer(clang::Expr &place);
@@ -434,6 +440,8 @@ private:
   /// RFC 0056 §2: the index of an arrival's record (SafeUnit::arrivals),
   /// one for each layout and text.
   llvm::StringMap<std::uint64_t> arrivalIndex;
+  /// RFC 0056 amendment 75: where each member is in `SafeUnit::storedMembers`.
+  llvm::DenseMap<const clang::FieldDecl *, std::uint64_t> storedIndex;
   /// Amendment 74: the types of those that are read from such a place.
   std::vector<std::pair<std::uint64_t, clang::QualType>> unsaid;
   /// The pointers already marked as arrivals.

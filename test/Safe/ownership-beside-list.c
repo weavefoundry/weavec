@@ -46,13 +46,14 @@ static struct node *WEAVEC_OWNED make(int v) {
 }
 
 #ifndef RUN
-// Changes an owner of the node, and the list's.
+// Reads the node's link through the list, too.
 static void insert_after(struct list *l, struct node *at,
                          struct node *WEAVEC_OWNED n) {
   if (at->next || l->head == NULL)
     abort();
-  l->head->prev = NULL;
   at->next = n;
+  if (l->head->next)
+    l->head->next->prev = l->head;
 }
 void append(struct list *l, struct node *WEAVEC_OWNED n) {
   if (l->head)

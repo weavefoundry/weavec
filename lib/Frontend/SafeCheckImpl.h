@@ -724,6 +724,9 @@ struct OwnerSummary {
   /// It gives up an owner in the elements of an array that a parameter leads
   /// to, or may (amendment 163).
   bool empties = false;
+  /// Amendment 217: it calls a function while an owner below one of its
+  /// parameters has given its block up.
+  bool exposes = false;
   /// The links in the block of a parameter that is an owner which it assigns
   /// without having looked at them, by their path (amendment 49).
   std::map<unsigned, std::set<std::vector<std::uintptr_t>>> starts;
@@ -903,6 +906,10 @@ struct Releases {
   /// RFC 0066 amendment 7: what those functions may release by the references
   /// in what they are given.
   std::set<const clang::Type *> referred;
+  /// Amendment 217: what `types` and `from` say, by the parameter that each was
+  /// reached through, whatever the function stored below it; and the others.
+  std::map<unsigned, std::set<const clang::Type *>> passed;
+  std::set<const clang::Type *> elsewhere;
   /// What makes `any` or `unseen` so, and, for each type, one that releases it.
   const clang::Stmt *why = nullptr;
   std::map<const clang::Type *, const clang::Stmt *> where;
@@ -1109,6 +1116,22 @@ bool inferNoReturn(clang::FunctionDecl &function);
 /// RFC 0053, amendment 113: makes the classes, from templates, that the
 /// program's declarations name and nothing used yet.
 void completeTypes(clang::ASTContext &ast, clang::Sema &sema);
+
+/// RFC 0056 amendment 75: fills `SafeUnit::steppedMembers`.
+void findSteppedMembers(const clang::ASTContext &ast, SafeUnit &unit);
+/// `field`, in the template that its class is made from, if it is.
+[[nodiscard]] const clang::FieldDecl *
+writtenField(const clang::FieldDecl *field);
+/// Whether the pointer member `field` may be where an array ends: its
+/// declaration says so, or the code beside its struct does.
+[[nodiscard]] bool isPositionMember(const clang::FieldDecl &field,
+                                    const SafeUnit &unit,
+                                    const clang::ASTContext &ast);
+
+/// RFC 0053, amendment 181: the parameters of the constructors of the program's
+/// iterators and other classes that give access, whose objects borrow from what
+/// they name, are `lifetimebound` as if they said so.
+void findCursors(clang::ASTContext &ast);
 
 /// Gives each lambda that `declaration` writes and Clang left without a number
 /// the next one, so that its symbol does not depend on who asks for it.

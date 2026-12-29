@@ -1321,6 +1321,17 @@ They override the body.
     `CONSUMES`) or by its spelling, or that `<weavec.h>` is not included. Every
     such name of the file is listed, and the compile ends there. The rule holds
     in files that are not safe too. Test `test/Safe/annotation-names.c`.
+42. **An annotation on the wrong side of a name.** (2026-12-29) `WEAVEC_OWNED
+    struct node *n` is an error of Clang's ("'counted_by' attribute only applies
+    to non-static data members", "type attribute cannot be applied to
+    declaration"), which says neither what is wrong nor where the annotation
+    goes. It is an error of `bad-annotation` now: "'WEAVEC_OWNED' goes after the
+    '*', before the name: '*WEAVEC_OWNED n'", with the edit as a fix-it, and for
+    `WEAVEC_LIFETIMEBOUND` on a pointer's type or after the parameters "goes
+    after the name of the parameter that the result points into". Each place is
+    said once. `weavec fix` makes the edits, as a file with one does not compile
+    and shows no other rule. The message of `weavec check` for the same (RFC
+    0059, amendment 15) is this one. Test: `test/Safe/annotation-side.c`.
 
 ## Measured gates
 

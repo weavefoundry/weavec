@@ -205,11 +205,25 @@ bool PointerPlaces::keepsObject(const clang::Expr &expression, unsigned index) {
   return record != nullptr && !isLibrary(*record);
 }
 
-bool PointerPlaces::declares(const clang::Expr &expression) {
+bool PointerPlaces::isPosition(const clang::MemberExpr &member) const {
+  const auto *field = llvm::dyn_cast<clang::FieldDecl>(member.getMemberDecl());
+  if (field == nullptr || isLibrary(*field) ||
+      field->getType()->isReferenceType())
+    return true;
+  // (The code of a C function is made before what follows it was read: a load
+  // of the member itself asks at the unit's end.)
+  if (!ast.getLangOpts().CPlusPlus)
+    return field->getType()->isPointerType() &&
+           field->getType()->getPointeeType()->isRecordType() &&
+           !hasAnnotation(annotationsOf(field->getType(), ast),
+                          OwnedAnnotation);
+  return isPositionMember(*field, unit, ast);
+}
+
+bool PointerPlaces::declares(const clang::Expr &expression) const {
   const clang::Expr *place = plain(&expression)->IgnoreParenImpCasts();
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(place))
-    return !isLibrary(*member->getMemberDecl()) &&
-           !member->getMemberDecl()->getType()->isReferenceType();
+    return !isPosition(*member);
   const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(place);
   const auto *variable = named != nullptr
                              ? llvm::dyn_cast<clang::VarDecl>(named->getDecl())
@@ -306,8 +320,7 @@ bool PointerPlaces::place(const clang::Expr &expression, unsigned depth) {
     return variable == nullptr || local(*variable, depth + 1);
   }
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(inner))
-    return isLibrary(*member->getMemberDecl()) ||
-           member->getMemberDecl()->getType()->isReferenceType();
+    return isPosition(*member);
   if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(inner))
     return unary->getOpcode() != clang::UO_Deref ||
            pointee(*unary->getSubExpr(), depth + 1);

@@ -94,13 +94,21 @@ void readTypedFields(ModuleContext &module, llvm::Module &ir) {
     const auto values = annotationArguments(*call);
     if (isSafe(module, *call->getFunction())) {
       TypedField &field = module.typedState.fields[address];
-      if (annotationName(*call) == FieldAnnotation && values.size() == 6) {
+      if (annotationName(*call) == FieldAnnotation &&
+          values.size() == FieldAnnotationValues) {
         field.field = {.kind = static_cast<FieldBounds::Kind>(values[0]),
                        .elementSize = values[1],
                        .countOffset = values[2],
                        .countWidth = values[3],
                        .flags = static_cast<std::uint64_t>(values[4]),
-                       .pointee = values[5]};
+                       .pointee = values[5],
+                       .step = values[6]};
+        // Amendment 75 of RFC 0056: the unit's code says what it is.
+        const auto &stepped = module.options.safe->steppedIndexes;
+        if (field.field.step > 0 &&
+            static_cast<std::size_t>(field.field.step) <= stepped.size() &&
+            stepped[static_cast<std::size_t>(field.field.step) - 1])
+          field.field.flags |= FieldBounds::Position;
         // A pointee the field's struct could not size: the unit's end did.
         const auto &later = module.options.safe->pointeeSizes;
         if (field.field.pointee > 0 &&

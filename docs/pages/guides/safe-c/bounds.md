@@ -174,19 +174,20 @@ int sum(const char *WEAVEC_COUNTED_BY(n) text, size_t n) {
 
 `end` points to no element, and neither does `cur` once the loop is done. You can keep, pass, return and compare such a pointer. Reading through it stops the program with `pointer-out-of-bounds`.
 
-A pointer to a struct is taken to point to one, so a cursor over structs says what it is. That covers its end as well:
+A cursor over structs works the same way, where the file that has the struct also has the functions that step it:
 
 ```c accepted
 struct token { int kind; };
 struct tokens {
-  struct token *WEAVEC_ENDED_BY(end) cur;
-  struct token *end;
+  const struct token *WEAVEC_BORROWED cur;
+  const struct token *WEAVEC_BORROWED end;
 };
 
 int kind(const struct tokens *t) { return t->cur < t->end ? t->cur->kind : -1; }
+void step(struct tokens *t) { t->cur++; }
 ```
 
-`weavec fix --bounds` writes this one for you.
+In a header, where other files do the stepping, `cur` says it: `const struct token *WEAVEC_ENDED_BY(end) cur`. Without it a pointer to a struct is taken to point to one, and the program stops where `cur` is given the end. The report names the annotation, and `weavec fix --bounds` writes it for you.
 
 ## A pointer to one thing
 

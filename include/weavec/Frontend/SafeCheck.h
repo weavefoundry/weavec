@@ -256,6 +256,8 @@ inline constexpr llvm::StringLiteral BoundMarker = "__weavec.bound";
 /// RFC 0042 §5: the compiler's own field annotations (not spellings a
 /// program writes).
 inline constexpr llvm::StringLiteral FieldAnnotation = "weavec.field";
+/// How many integers it has: those of FieldBounds.
+inline constexpr unsigned FieldAnnotationValues = 7;
 inline constexpr llvm::StringLiteral CountAnnotation = "weavec.count";
 /// RFC 0058 §4.1: the compiler's mark on a member of the structure of a
 /// library owner (a pointer the library keeps to a block its object owns:
@@ -314,6 +316,9 @@ struct FieldBounds {
   /// A single pointer to a type incomplete where the field was declared: an
   /// index into SafeUnit::pointeeSizes, whose size the end of the unit gives.
   std::int64_t pointee = 0;
+  /// RFC 0056 amendment 75: an index into SafeUnit::steppedIndexes, which says
+  /// at the end of the unit whether the member is a position after all.
+  std::int64_t step = 0;
 
   bool operator==(const FieldBounds &) const = default;
 };
@@ -710,6 +715,16 @@ struct SafeUnit {
   std::vector<ReadFile> files;
   /// FieldBounds::pointee's sizes (0: still incomplete), by index - 1.
   std::vector<std::uint64_t> pointeeSizes;
+  /// RFC 0056 amendment 75: the members, as their structs were written, that
+  /// the code beside the struct steps, sets by arithmetic or compares with such
+  /// a member: they may be where an array ends.
+  llvm::DenseSet<const clang::FieldDecl *> steppedMembers;
+  /// Whether the member with FieldBounds::step `index + 1` is one.
+  std::vector<bool> steppedIndexes;
+  /// The members of a checked C++ unit that its functions use, whose code is
+  /// made before all of the unit was read, and which are such.
+  std::vector<const clang::FieldDecl *> storedMembers;
+  std::vector<bool> storedPositions;
 
   /// RFC 0054 §1.1: a type's layout, by the name Clang's allocation tokens
   /// give the type (`clang::infer_alloc::getAllocTokenMetadata`).
@@ -912,6 +927,9 @@ struct SafeUnit {
     /// (PointerPlaces::mayEnd); `inside`, which may be inside an object.
     bool unsaid = false;
     bool inside = false;
+    /// Amendment 75: read from the member `member - 1` of `storedMembers`,
+    /// which says at the unit's end whether it is `unsaid`.
+    std::uint64_t member = 0;
   };
   std::vector<Arrival> arrivals;
   /// RFC 0056 §8: the declarations with no bound whose bound a safe
@@ -1115,6 +1133,9 @@ void addSafeFilePragma(const clang::CompilerInstance &compiler,
 /// does, stands where one goes and is no macro ends the compile, with the
 /// annotation that was meant.
 void watchAnnotations(const clang::CompilerInstance &compiler);
+/// Whether `message` is its error of an annotation that says nothing where it
+/// is (RFC 0041 amendment 42), which `weavec fix` moves.
+bool saysPlace(llvm::StringRef message);
 
 /// RFC 0041 amendment 29: from here on, what Clang says of a function that
 /// takes a format and does not declare it goes to `unit`, for the rule

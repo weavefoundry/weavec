@@ -2602,6 +2602,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      of that alone. A class that owns something is left as it was: its pointer
      may lead into what it owns (`at = own.get()`). Test:
      `test/Safe/cxx-program-iterators.cpp`.
+181. **Iterators and views that a program writes** (§5). `Cursor(const Slot *at,
+     const Slot *end) : at_(at), end_(end) {}`: the object is a borrow of what
+     the constructor stores a pointer into, and each such constructor had to say
+     `WEAVEC_LIFETIMEBOUND`, or a caller's cursor was one of nothing. Where the
+     class owns nothing, gives access as an iterator does (`*it`, `it->x`,
+     `++it`, `row[i]`, or `begin()` for a range-based `for`) and every caller
+     sees the constructor's body, the compiler reads there that a parameter is
+     stored in a pointer or a reference member, and takes it as said
+     (`lib/Frontend/SafeCursors.cpp`). A constructor that is only declared has
+     to say it as before. Test: `test/Safe/cxx-own-cursors.cpp`.
 
 ## Measured gates
 

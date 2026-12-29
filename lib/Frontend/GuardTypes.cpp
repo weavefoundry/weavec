@@ -1176,7 +1176,15 @@ void readArrivals(ModuleContext &module, const llvm::Module &ir) {
           call != nullptr && call->getCalledFunction() == marker)
         calls.push_back(call);
     for (llvm::CallInst *call : calls) {
-      if (found)
+      // (Amendment 75: a member, by what the whole unit says of it.)
+      const auto *member =
+          llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
+      const auto &positions = module.options.safe->storedPositions;
+      const bool declared =
+          member == nullptr || member->isZero() ||
+          (member->getZExtValue() <= positions.size() &&
+           positions[static_cast<std::size_t>(member->getZExtValue()) - 1]);
+      if (found && declared)
         for (const llvm::Use &use : call->uses())
           notePosition(module, use);
       eraseMarker(*call, call->getArgOperand(0));
@@ -1357,7 +1365,11 @@ static void joinQuestions(llvm::Function &function,
               : nullptr;
       return fields == nullptr || !fields->getOperand(2)->isNullValue();
     };
-    return a.getArgOperand(1) == b.getArgOperand(1) && !isString(a) &&
+    // (A caller may hold a row of a matrix for one, `sum(m[0], 3)`, and all of
+    // it for the other, `sum(&m[0][0], 9)`.)
+    return a.getArgOperand(1) == b.getArgOperand(1) &&
+           a.getArgOperand(3) == b.getArgOperand(3) &&
+           a.getArgOperand(4) == b.getArgOperand(4) && !isString(a) &&
            !isString(b);
   };
   llvm::SmallVector<llvm::CallInst *, 4> answered;

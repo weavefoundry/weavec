@@ -2724,10 +2724,18 @@ public:
       laterPointees.push_back(type->getPointeeType());
       bounds.pointee = static_cast<std::int64_t>(laterPointees.size());
     }
+    if (bounds.kind == FieldBounds::Kind::Single &&
+        (bounds.flags & (FieldBounds::Position | FieldBounds::Owner |
+                         FieldBounds::Array)) == 0 &&
+        type->getPointeeType()->isRecordType()) {
+      laterSteps.push_back(field);
+      bounds.step = static_cast<std::int64_t>(laterSteps.size());
+    }
     addAnnotation(*field, FieldAnnotation,
                   {static_cast<std::int64_t>(bounds.kind), bounds.elementSize,
                    bounds.countOffset, bounds.countWidth,
-                   static_cast<std::int64_t>(bounds.flags), bounds.pointee});
+                   static_cast<std::int64_t>(bounds.flags), bounds.pointee,
+                   bounds.step});
     if (count != nullptr)
       addAnnotation(*count, CountAnnotation,
                     {offsetOf(*field) - offsetOf(*count), bounds.elementSize,
@@ -2845,8 +2853,19 @@ public:
     return sizes;
   }
 
+  /// RFC 0056 amendment 75: whether each member that `annotateFields` left to
+  /// the end of the unit is a position.
+  [[nodiscard]] std::vector<bool> laterPositions(const SafeUnit &unit) const {
+    std::vector<bool> positions;
+    positions.reserve(laterSteps.size());
+    for (const clang::FieldDecl *field : laterSteps)
+      positions.push_back(isPositionMember(*field, unit, ast));
+    return positions;
+  }
+
 private:
   std::vector<clang::QualType> laterPointees;
+  std::vector<const clang::FieldDecl *> laterSteps;
   /// RFC 0057 §3.3: the members a contract gave annotations, with them.
   llvm::DenseMap<const clang::FieldDecl *, std::string> foreignFields;
   clang::ASTContext &ast;
@@ -3055,6 +3074,9 @@ public:
       for (const clang::CXXCtorInitializer *initializer : constructor->inits())
         if (initializer->isWritten()) {
           TraverseStmt(initializer->getInit());
+          if (const clang::FieldDecl *member = initializer->getMember();
+              cxx && member != nullptr && member->getType()->isPointerType())
+            usedBounds = usedBounds || isPositionMember(*member, unit, ast);
           // RFC 0049 §4: as an assignment to the member is.
           if (initializer->isAnyMemberInitializer())
             singleIntoBound(
@@ -3243,6 +3265,8 @@ public:
     if (cxx && op->getOpcode() == clang::UO_Deref &&
         noElement(op->getSubExpr()))
       readsEnd(op->getExprLoc(), op->getSubExpr());
+    if (cxx && op->getOpcode() == clang::UO_Deref)
+      usedBounds = usedBounds || mayBeEnd(*op->getSubExpr());
     if (op->isIncrementDecrementOp() &&
         op->getSubExpr()->getType()->isPointerType())
       usedBounds =
@@ -3431,9 +3455,13 @@ public:
     if (cxx && member->isArrow() && noElement(member->getBase()))
       readsEnd(member->getExprLoc(), member->getBase());
     if (cxx) {
+      const auto *field =
+          llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
       usedBounds =
           usedBounds ||
-          boundedBy(annotationsOf(member->getMemberDecl()->getType(), ast));
+          boundedBy(annotationsOf(member->getMemberDecl()->getType(), ast)) ||
+          (field != nullptr && isPositionMember(*field, unit, ast)) ||
+          (member->isArrow() && mayBeEnd(*member->getBase()));
       return true;
     }
     const clang::QualType base =
@@ -4063,8 +4091,19 @@ public:
     usedBounds =
         usedBounds ||
         llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
-          return boundedBy(annotationsOf(field->getType(), ast));
+          return boundedBy(annotationsOf(field->getType(), ast)) ||
+                 (field->getType()->isPointerType() &&
+                  isPositionMember(*field, unit, ast));
         });
+  }
+
+  /// RFC 0056 amendments 74 and 75: whether `pointer`, to a struct, may be
+  /// where an array ends inside a larger object: the shadow, which a checked
+  /// unit asks, says nothing of that end.
+  bool mayBeEnd(const clang::Expr &pointer) {
+    const clang::QualType type = pointer.getType();
+    return !unit.fast && type->isPointerType() &&
+           type->getPointeeType()->isRecordType() && positions.mayEnd(pointer);
   }
 
   bool VisitCXXParenListInitExpr(clang::CXXParenListInitExpr *list) {
@@ -8679,6 +8718,7 @@ private:
   std::function<FunctionBounds(const clang::FunctionDecl &)> cxxTable;
   /// What usesBounds says.
   bool usedBounds = false;
+  PointerPlaces positions{ast, unit};
   /// Arrays that are the base of a subscript: indexed in place.
   llvm::DenseSet<const clang::Expr *> subscripted;
 
@@ -10035,6 +10075,10 @@ public:
       listLocalTypes(ast, *out);
     if (ast.getLangOpts().CPlusPlus && compiler.hasSema())
       completeTypes(ast, compiler.getSema());
+    if (ast.getLangOpts().CPlusPlus)
+      findCursors(ast);
+    if (out->annotates)
+      findSteppedMembers(ast, *out);
     if (ast.getLangOpts().CPlusPlus && out->annotates) {
       // The functions whose code is made at the unit's end (inline ones,
       // instantiations of templates).
@@ -10122,11 +10166,14 @@ public:
           },
           bounds);
       out->pointeeSizes = declarations.laterSizes();
+      out->steppedIndexes = declarations.laterPositions(*out);
       finishTypes(ast);
+
       finish();
       return;
     }
     out->pointeeSizes = declarations.laterSizes();
+    out->steppedIndexes = declarations.laterPositions(*out);
     findOnlyHeld(ast, *out);
     inferLent(ast);
     inferLifetimes(ast);

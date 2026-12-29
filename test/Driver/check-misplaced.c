@@ -11,14 +11,11 @@ struct json {
   // NONE: check-misplaced.c:[[@LINE-1]]:8: error: 'WEAVEC_OWNED' needs '#include <weavec.h>' [weavec-safe:bad-annotation]
 };
 void clear(struct json *j WEAVEC_DROPS);
-// CHECK: check-misplaced.c:[[@LINE-1]]:27: error: WEAVEC_DROPS is a part of the pointer's type: it goes after the '*', before the name
-// CHECK: note: write '*WEAVEC_DROPS j'
+// CHECK: check-misplaced.c:[[@LINE-1]]:27: error: 'WEAVEC_DROPS' goes after the '*', before the name: '*WEAVEC_DROPS j' [weavec-safe:bad-annotation]
 int sum(int *v WEAVEC_COUNTED_BY(n), int n);
-// CHECK: check-misplaced.c:[[@LINE-1]]:16: error: WEAVEC_COUNTED_BY is a part
-// CHECK: note: write '*WEAVEC_COUNTED_BY(n) v'
+// CHECK: check-misplaced.c:[[@LINE-1]]:16: error: 'WEAVEC_COUNTED_BY' goes after the '*', before the name: '*WEAVEC_COUNTED_BY(n) v'
 const char *skip(const char *WEAVEC_NULL_TERMINATED WEAVEC_LIFETIMEBOUND s);
-// CHECK: check-misplaced.c:[[@LINE-1]]:53: error: WEAVEC_LIFETIMEBOUND is for the parameter: it goes after its name
-// CHECK: note: write 's WEAVEC_LIFETIMEBOUND'
+// CHECK: check-misplaced.c:[[@LINE-1]]:53: error: 'WEAVEC_LIFETIMEBOUND' goes after the name of the parameter that the result points into: 's WEAVEC_LIFETIMEBOUND'
 
 // JSON: "remove":" WEAVEC_DROPS"
 // JSON-SAME: "insert":"WEAVEC_DROPS "

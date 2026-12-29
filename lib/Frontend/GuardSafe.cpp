@@ -3887,7 +3887,7 @@ private:
     // Where a value is in the first object, when that is a constant.
     llvm::SmallDenseMap<const llvm::Value *, std::uint64_t, 16> offsets;
     offsets[leaf] = 0;
-    const bool given = position && unsaid(leaf) != 0 && fastUnit(module);
+    const bool given = position && unsaid(leaf) != 0;
     // An access of `type` at `value` that ends past the first object (the
     // pointer was converted to a larger type): its bytes are the bound's.
     const auto past = [&](const llvm::Value *value, llvm::Type *type) {
@@ -4026,6 +4026,13 @@ private:
                                    : 0;
   }
 
+  /// The declared member that `value` is loaded from, or null.
+  const TypedField *memberOf(const llvm::Value *value) const {
+    const auto *load = llvm::dyn_cast<llvm::LoadInst>(value);
+    return load != nullptr ? typedFieldOf(module, load->getPointerOperand())
+                           : nullptr;
+  }
+
   /// Amendment 74: the bytes of the struct that the arrival `leaf` would point
   /// to, if no declaration says that it does; 0 for any other value.
   std::uint64_t unsaid(const llvm::Value *leaf) const {
@@ -4035,8 +4042,11 @@ private:
     const SafeUnit &safe = *module.options.safe;
     const SafeUnit::Arrival &arrival = safe.arrivals[found->second];
     const auto layout = safe.layouts.find(arrival.layout);
-    return arrival.unsaid && layout != safe.layouts.end() ? layout->second.size
-                                                          : 0;
+    const TypedField *field = memberOf(leaf);
+    return (field != nullptr ? isPosition(field->field) : arrival.unsaid) &&
+                   layout != safe.layouts.end()
+               ? layout->second.size
+               : 0;
   }
 
   /// The same of `value`, which may be one of several such.
@@ -4627,7 +4637,7 @@ private:
   /// (`items[i] = items[--n]` after `free(items[i])`).
   void copies(llvm::Instruction &before, llvm::Value *value,
               std::uint64_t bytes) {
-    if (!fastUnit(module) || holdsObject(value))
+    if (holdsObject(value))
       return;
     llvm::Constant *size = llvm::ConstantInt::get(module.i64, bytes);
     llvm::IRBuilder<> builder(&before);
@@ -5025,6 +5035,9 @@ private:
         if (module.options.safe->cxx && guard::heldReference(module, *load))
           continue;
         const auto found = arrivalOf.find(load);
+        if (const TypedField *field = memberOf(load);
+            field != nullptr && isPosition(field->field))
+          return false;
         if (llvm::isa<llvm::AllocaInst>(
                 llvm::getUnderlyingObject(load->getPointerOperand())) ||
             (found != arrivalOf.end() &&

@@ -1,4 +1,4 @@
-//===- AnnotationNames.cpp - Annotations that weavec.h does not have ------===//
+//===- AnnotationNames.cpp - Annotations that say nothing where they are --===//
 //
 // Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
 // See LICENSE for license information.
@@ -12,11 +12,16 @@
 // use. This says which name was meant, before the parser sees it, and ends the
 // compile there: nothing that follows is an error of the program's own.
 //
+// RFC 0041 amendment 42: an annotation of weavec.h that stands where it says
+// nothing (`char *name WEAVEC_OWNED`). Clang's error speaks of the attribute
+// that the macro is made of; this one says where the annotation goes.
+//
 //===----------------------------------------------------------------------===//
 
 #include "weavec/Frontend/SafeCheck.h"
 
 #include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticSema.h"
 #include "clang/Basic/IdentifierTable.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -24,6 +29,7 @@
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/Token.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
@@ -31,6 +37,7 @@
 #include "llvm/ADT/StringSet.h"
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -41,6 +48,9 @@ namespace {
 
 /// How every annotation begins.
 constexpr llvm::StringLiteral Prefix = "WEAVEC_";
+
+/// What the error of one that is in the wrong place says.
+constexpr llvm::StringLiteral GoesAfter = "' goes after the ";
 
 /// What may follow the parameters of a function.
 constexpr std::array<llvm::StringLiteral, 12> AfterParameters{
@@ -401,11 +411,293 @@ private:
   bool stopped = false;
 };
 
+/// Says of an annotation that Clang refuses where it goes, in place of what
+/// Clang says of the attribute that it is made of.
+class PlaceInterceptor final : public clang::DiagnosticConsumer {
+public:
+  PlaceInterceptor(std::unique_ptr<clang::DiagnosticConsumer> owned,
+                   clang::DiagnosticConsumer &inner,
+                   const clang::LangOptions &options)
+      : owned(std::move(owned)), inner(inner), options(options) {}
+
+  void clear() override {
+    inner.clear();
+    count();
+  }
+  void BeginSourceFile(const clang::LangOptions &language,
+                       const clang::Preprocessor *preprocessor) override {
+    inner.BeginSourceFile(language, preprocessor);
+  }
+  void EndSourceFile() override {
+    inner.EndSourceFile();
+    count();
+  }
+  [[nodiscard]] bool IncludeInDiagnosticCounts() const override {
+    return inner.IncludeInDiagnosticCounts();
+  }
+  void HandleDiagnostic(clang::DiagnosticsEngine::Level level,
+                        const clang::Diagnostic &info) override {
+    // (The notes under one that was replaced go with it.)
+    if (level == clang::DiagnosticsEngine::Note) {
+      if (!taken)
+        inner.HandleDiagnostic(level, info);
+      return;
+    }
+    const std::optional<Place> place = placeOf(info);
+    taken = place.has_value();
+    if (!place) {
+      inner.HandleDiagnostic(level, info);
+    } else if (said.insert(place->at.getRawEncoding()).second) {
+      clang::DiagnosticStorage storage;
+      storage.DiagRanges.push_back(place->range);
+      storage.FixItHints.append(place->fixes.begin(), place->fixes.end());
+      const std::string text = place->text + " [weavec-safe:bad-annotation]";
+      inner.HandleDiagnostic(level,
+                             clang::Diagnostic(info.getDiags(), place->at,
+                                               info.getID(), storage, text));
+    }
+    count();
+  }
+
+private:
+  /// Where an annotation goes that Clang refused.
+  struct Place {
+    clang::SourceLocation at;
+    clang::CharSourceRange range;
+    std::string text;
+    llvm::SmallVector<clang::FixItHint, 2> fixes;
+  };
+  using Tokens = llvm::SmallVector<clang::Token, 16>;
+
+  void count() {
+    NumErrors = inner.getNumErrors();
+    NumWarnings = inner.getNumWarnings();
+  }
+
+  /// The tokens of the declaration that \p at is part of, on each side of
+  /// \p annotation.
+  [[nodiscard]] std::pair<Tokens, Tokens>
+  around(clang::CharSourceRange annotation,
+         const clang::SourceManager &sources) const {
+    const auto [file, begin] = sources.getDecomposedLoc(annotation.getBegin());
+    const unsigned end = sources.getFileOffset(annotation.getEnd());
+    const llvm::StringRef text = sources.getBufferData(file);
+    const std::size_t before = text.take_front(begin).find_last_of(";{}");
+    const std::size_t from = before == llvm::StringRef::npos ? 0 : before + 1;
+    clang::Lexer lexer(sources.getLocForStartOfFile(file), options,
+                       text.begin(), text.begin() + from, text.end());
+    std::pair<Tokens, Tokens> sides;
+    while (true) {
+      clang::Token token;
+      lexer.LexFromRawLexer(token);
+      if (token.is(clang::tok::eof))
+        break;
+      const unsigned at = sources.getFileOffset(token.getLocation());
+      if (at < begin)
+        sides.first.push_back(token);
+      else if (at >= end)
+        sides.second.push_back(token);
+      if (at >= end && token.isOneOf(clang::tok::semi, clang::tok::l_brace,
+                                     clang::tok::r_brace))
+        break;
+    }
+    return sides;
+  }
+
+  /// Takes the annotations off the end of \p tokens.
+  static void dropAnnotations(Tokens &tokens) {
+    while (!tokens.empty()) {
+      std::size_t name = tokens.size();
+      if (tokens.back().is(clang::tok::r_paren)) {
+        unsigned open = 0;
+        do {
+          --name;
+          if (tokens[name].is(clang::tok::r_paren))
+            ++open;
+          else if (tokens[name].is(clang::tok::l_paren))
+            --open;
+        } while (name != 0 && open != 0);
+      }
+      if (name == 0 || !isAnnotation(tokens[name - 1]))
+        return;
+      tokens.truncate(name - 1);
+    }
+  }
+  static bool isAnnotation(const clang::Token &token) {
+    return token.is(clang::tok::raw_identifier) &&
+           token.getRawIdentifier().starts_with(Prefix);
+  }
+  static bool isName(const clang::Token &token) {
+    return token.is(clang::tok::raw_identifier) &&
+           token.getRawIdentifier() != "const" &&
+           token.getRawIdentifier() != "volatile" &&
+           token.getRawIdentifier() != "restrict";
+  }
+
+  /// The `*` that `name`, the last of \p tokens, stands after; null if there is
+  /// none.
+  static const clang::Token *starBefore(const Tokens &tokens) {
+    for (const clang::Token &each :
+         llvm::reverse(llvm::ArrayRef(tokens).drop_back()))
+      if (each.is(clang::tok::star))
+        return &each;
+      else if (!each.is(clang::tok::raw_identifier) || isName(each))
+        return nullptr;
+    return nullptr;
+  }
+
+  [[nodiscard]] std::optional<Place> placeOf(const clang::Diagnostic &info) {
+    const bool onType =
+        info.getID() == clang::diag::err_attribute_invalid_on_decl;
+    if ((!onType &&
+         info.getID() != clang::diag::err_attribute_wrong_decl_type_str &&
+         info.getID() != clang::diag::err_attribute_wrong_decl_type &&
+         info.getID() != clang::diag::err_lifetimebound_no_object_param) ||
+        !info.hasSourceManager() || !info.getLocation().isMacroID())
+      return std::nullopt;
+    const clang::SourceManager &sources = info.getSourceManager();
+    const clang::CharSourceRange tokens =
+        sources.getExpansionRange(info.getLocation());
+    if (!tokens.getBegin().isFileID() || !tokens.getEnd().isFileID())
+      return std::nullopt;
+    const clang::CharSourceRange range = clang::CharSourceRange::getCharRange(
+        tokens.getBegin(), clang::Lexer::getLocForEndOfToken(tokens.getEnd(), 0,
+                                                             sources, options));
+    const std::string written =
+        clang::Lexer::getSourceText(range, sources, options).str();
+    const std::string name = llvm::StringRef(written)
+                                 .take_until([](char c) { return c == '('; })
+                                 .rtrim()
+                                 .str();
+    if (!llvm::StringRef(name).starts_with(Prefix))
+      return std::nullopt;
+    auto [before, after] = around(range, sources);
+    dropAnnotations(before);
+    Place place{
+        .at = range.getBegin(), .range = range, .text = {}, .fixes = {}};
+    if (onType)
+      afterStar(place, written, name, before, after, sources);
+    else if (name == "WEAVEC_LIFETIMEBOUND")
+      afterName(place, name, before, after, sources);
+    else
+      return std::nullopt;
+    return place;
+  }
+
+  /// Takes the annotation out of where it is, with the blanks on one side.
+  static void remove(Place &place, bool blanksBefore,
+                     const clang::SourceManager &sources) {
+    const auto [file, begin] = sources.getDecomposedLoc(place.range.getBegin());
+    const unsigned end = sources.getFileOffset(place.range.getEnd());
+    const llvm::StringRef text = sources.getBufferData(file);
+    const llvm::StringRef before = text.take_front(begin);
+    const llvm::StringRef after = text.drop_front(end);
+    const std::size_t blanks = blanksBefore
+                                   ? before.size() - before.rtrim(" \t").size()
+                                   : after.size() - after.ltrim(" \t").size();
+    const auto by = static_cast<int>(blanks);
+    place.fixes.push_back(
+        clang::FixItHint::CreateRemoval(clang::CharSourceRange::getCharRange(
+            place.range.getBegin().getLocWithOffset(blanksBefore ? -by : 0),
+            place.range.getEnd().getLocWithOffset(blanksBefore ? 0 : by))));
+  }
+
+  /// One that says something of a pointer: `char *WEAVEC_OWNED name`.
+  static void afterStar(Place &place, const std::string &written,
+                        const std::string &name, const Tokens &before,
+                        const Tokens &after,
+                        const clang::SourceManager &sources) {
+    const clang::Token *star = nullptr;
+    std::string named = "name";
+    if (!before.empty() && isName(before.back())) {
+      // `char *name WEAVEC_OWNED`.
+      star = starBefore(before);
+      if (star != nullptr)
+        named = before.back().getRawIdentifier().str();
+    }
+    if (star == nullptr) {
+      // `WEAVEC_OWNED char *name`.
+      for (std::size_t i = 0; i < after.size(); ++i) {
+        if (after[i].is(clang::tok::star)) {
+          if (star != nullptr) {
+            star = nullptr;
+            break;
+          }
+          star = &after[i];
+          if (i + 1 < after.size() && isName(after[i + 1]))
+            named = after[i + 1].getRawIdentifier().str();
+        } else if (!after[i].isOneOf(clang::tok::raw_identifier,
+                                     clang::tok::coloncolon)) {
+          break;
+        }
+      }
+    }
+    place.text = "'";
+    place.text += name;
+    place.text += GoesAfter;
+    place.text += "'*', before the name: '*";
+    place.text += written;
+    place.text += ' ';
+    place.text += named;
+    place.text += '\'';
+    if (star == nullptr)
+      return;
+    remove(place, /*blanksBefore=*/star->getLocation() < place.at, sources);
+    place.fixes.push_back(clang::FixItHint::CreateInsertion(
+        star->getLocation().getLocWithOffset(1), written + " "));
+  }
+
+  /// `WEAVEC_LIFETIMEBOUND`, which is said of a parameter and of `this`.
+  static void afterName(Place &place, const std::string &name,
+                        const Tokens &before, const Tokens &after,
+                        const clang::SourceManager &sources) {
+    place.text = "'";
+    place.text += name;
+    place.text += GoesAfter;
+    place.text += "name of the parameter that the result points into";
+    if (before.empty() || after.size() < 2 || !isName(after.front()) ||
+        !before.back().isOneOf(clang::tok::star, clang::tok::amp,
+                               clang::tok::ampamp))
+      return;
+    if (!after[1].isOneOf(clang::tok::comma, clang::tok::r_paren)) {
+      place.text += "; a member that points to what something else owns is "
+                    "'WEAVEC_BORROWED'";
+      return;
+    }
+    place.text += ": '";
+    place.text += after.front().getRawIdentifier();
+    place.text += ' ';
+    place.text += name;
+    place.text += '\'';
+    remove(place, /*blanksBefore=*/false, sources);
+    place.fixes.push_back(clang::FixItHint::CreateInsertion(
+        after.front().getEndLoc(), " " + name));
+  }
+
+  std::unique_ptr<clang::DiagnosticConsumer> owned;
+  clang::DiagnosticConsumer &inner;
+  const clang::LangOptions &options;
+  /// The annotations of which it was said (Clang refuses one twice in C).
+  llvm::DenseSet<clang::SourceLocation::UIntTy> said;
+  bool taken = false;
+};
+
 } // namespace
+
+bool saysPlace(llvm::StringRef message) {
+  return message.contains("[weavec-safe:bad-annotation]") &&
+         message.contains(GoesAfter);
+}
 
 void watchAnnotations(const clang::CompilerInstance &compiler) {
   if (!compiler.hasPreprocessor())
     return;
+  clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
+  clang::DiagnosticConsumer *inner = diagnostics.getClient();
+  std::unique_ptr<clang::DiagnosticConsumer> owned = diagnostics.takeClient();
+  diagnostics.setClient(
+      new PlaceInterceptor(std::move(owned), *inner, compiler.getLangOpts()),
+      /*ShouldOwnClient=*/true);
   compiler.getPreprocessor().setTokenWatcher(
       [watch = AnnotationWatch(compiler.getPreprocessor())](
           const clang::Token &token) mutable { watch.read(token); });

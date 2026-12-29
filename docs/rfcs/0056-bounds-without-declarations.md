@@ -1534,6 +1534,51 @@ building it and from what S0 and the gates found. They override the body.
     whose bound was then asked with the member's type; it stops at the member
     now. Tests: `test/Guards/array-ends.cpp`, `array-ends.c`,
     `array-ends-held.cpp`.
+75. **Members that walk an array** (amends 49 and 74). A cursor over structs
+    (`cur`, `end`; a stack's `top`; an iterator's `at_` and `end_`) had to say
+    `WEAVEC_ENDED_BY(end)`, or stopped where it was given its end: a member that
+    is a pointer to a struct was taken to point to one. What the code of the
+    same file as the struct does with a member says otherwise: it steps it
+    (`p->cur++`, `at_ += n`), gives it a pointer that it stepped or a sum
+    (`end_(data + size)`), or compares it with one of those. Such a member is a
+    position (`lib/Frontend/SafeSteps.cpp`): any pointer into the array or its
+    end may be stored there, and it is compared with the array's bound where it
+    is read through, or is copied to where a declaration says that it points to
+    an object. Every file that has the struct has read the same code, so all of
+    them agree. A struct in a header whose member only a `.c` file steps has to
+    say it, as before, and the report names the declaration.
+
+    In a checked unit a copy is compared too now. Amendment 74 left it to the
+    accesses, which ask the shadow; but an array that is a member of a larger
+    object ends at its other members, of which the shadow says nothing. For the
+    same reason a function of a checked C++ unit that only reads through such a
+    pointer is compared with bounds, as one that indexes is (RFC 0047 §1.2).
+    Tests: `test/Guards/stepped-members.c`, `stepped-members.cpp`,
+    `test/Driver/found-cursor.c`.
+76. **Arrays inside a C++ local** (amends 25 and 44). A pointer to an array that
+    is a member of a local struct (`Walk w(table)`, whose constructor keeps
+    `table.slots`; `Range r{table.slots, 4}`; `v.push_back(table.name)`) was
+    compared with nothing once it had left the function's sight: the local was
+    recorded only where it was passed to a function of the program that is no
+    constructor, and what has no record was read up to the redzone after the
+    whole local, over its other members. (An array that is the whole local ends
+    at its redzone, and C code records a local wherever an address of it is
+    taken.) In C++ a local that has an array in it is recorded now where a
+    pointer or a reference to it, or to a part, is made and goes anywhere but to
+    a function that only reads through it: what a constructor or a braced list
+    is given, a member or another variable, a capture by reference, a function
+    of the library that takes a reference to the pointer (`make_tuple(p, n)`),
+    passes its arguments on (`emplace_back(table)`) or gives the pointer back
+    (`std::begin(table.slots)`, `std::find`, `table.slots.data()`). A
+    `std::array` is such an array, as a member and by the arrays in its
+    elements. The rows of a matrix (`int m[4][4]`) are one run, as before. Test:
+    `test/Guards/local-arrays.cpp`.
+77. **What the caller held is a part of the question** (to amendment 49; test
+    `test/Guards/held-rows.c`). A question about a pointer that the function has
+    asked about before has that answer, but not where the callers of two inlined
+    functions held different bounds for it: `sum(m.at[0], 3)` was given a row,
+    and `sum(&m.at[0][0], 9)` beside it the matrix, and the second was compared
+    with the row. Two questions are now one only if `held` is too.
 
 ## Measured gates
 

@@ -98,107 +98,6 @@ static void placeAt(const clang::Diagnostic &info, Place &place) {
   place.column = sources.getSpellingColumnNumber(at);
 }
 
-static bool ofWord(char c) {
-  return llvm::isAlnum(c) || c == '_';
-}
-
-/// RFC 0059 amendment 15: an annotation of weavec.h at the wrong side of
-/// the name it is for. Clang's message names the attribute behind the macro
-/// and not where it goes; this one says that, with the edit that moves it.
-static void sayPlace(const clang::Diagnostic &info, CompileDiagnostic &each) {
-  if (!info.hasSourceManager() || !info.getLocation().isMacroID())
-    return;
-  const bool type =
-      llvm::StringRef(each.message).contains("clang::annotate_type");
-  if (!type && !llvm::StringRef(each.message).contains("'lifetimebound'"))
-    return;
-  const clang::SourceManager &sources = info.getSourceManager();
-  const clang::CharSourceRange range =
-      sources.getExpansionRange(info.getLocation());
-  const auto [file, begin] = sources.getDecomposedLoc(range.getBegin());
-  bool invalid = false;
-  const llvm::StringRef text = sources.getBufferData(file, &invalid);
-  if (invalid || !text.substr(begin).starts_with("WEAVEC_"))
-    return;
-  const auto word = [&](std::size_t from) {
-    return text.substr(from).take_while(ofWord);
-  };
-  const auto arguments = [&](std::size_t from) {
-    // Past `(n)`, if it is there.
-    if (!text.substr(from).starts_with("("))
-      return from;
-    const std::size_t close = text.find(')', from);
-    return close == llvm::StringRef::npos ? from : close + 1;
-  };
-  const llvm::StringRef name = word(begin);
-  const std::size_t end = arguments(begin + name.size());
-  const std::string annotation = text.slice(begin, end).str();
-
-  std::size_t to = begin;
-  std::string insert;
-  std::string declared;
-  if (type) {
-    // `struct json *j WEAVEC_DROPS`: back over the name (and what other
-    // annotations follow it) to the `*`.
-    while (to > 0 && (ofWord(text[to - 1]) || llvm::isSpace(text[to - 1]) ||
-                      text[to - 1] == '(' || text[to - 1] == ')' ||
-                      text[to - 1] == '[' || text[to - 1] == ']'))
-      --to;
-    if (to == 0 || text[to - 1] != '*')
-      return;
-    const llvm::StringRef after = text.slice(to, begin).trim();
-    if (after.empty())
-      return;
-    insert = annotation + " ";
-    declared = "*" + insert + after.str();
-  } else {
-    // `char *WEAVEC_LIFETIMEBOUND s`: on to the end of the name.
-    to = end;
-    while (true) {
-      while (to < text.size() && llvm::isSpace(text[to]))
-        ++to;
-      const llvm::StringRef next = word(to);
-      if (next.empty())
-        return;
-      const bool more = next.starts_with("WEAVEC_") || next == "const" ||
-                        next == "restrict" || next == "volatile";
-      to = more ? arguments(to + next.size()) : to + next.size();
-      if (!more) {
-        insert = " " + annotation;
-        declared = next.str() + insert;
-        break;
-      }
-    }
-  }
-  each.message = name.str() +
-                 (type ? " is a part of the pointer's type: it goes after the "
-                         "'*', before the name"
-                       : " is for the parameter: it goes after its name");
-  each.edits.clear();
-  const std::string path = absolutePath(sources, range.getBegin());
-  // (With a space beside it.)
-  std::size_t first = begin;
-  std::size_t stop = end;
-  if (type && first > 0 && text[first - 1] == ' ')
-    --first;
-  else if (!type && stop < text.size() && text[stop] == ' ')
-    ++stop;
-  each.edits.push_back({.file = path,
-                        .offset = static_cast<unsigned>(first),
-                        .text = "",
-                        .removed = text.slice(first, stop).str()});
-  each.edits.push_back({.file = path,
-                        .offset = static_cast<unsigned>(to),
-                        .text = insert,
-                        .removed = ""});
-  RuleNote note;
-  note.file = each.file;
-  note.line = each.line;
-  note.column = each.column;
-  note.message = "write '" + declared + "'";
-  each.notes.push_back(std::move(note));
-}
-
 void DiagnosticCollector::HandleDiagnostic(
     clang::DiagnosticsEngine::Level level, const clang::Diagnostic &info) {
   DiagnosticConsumer::HandleDiagnostic(level, info);
@@ -252,8 +151,7 @@ void DiagnosticCollector::HandleDiagnostic(
                           .text = hint.CodeToInsert,
                           .removed = data.slice(offset, end).str()});
   }
-  if (level >= clang::DiagnosticsEngine::Error)
-    sayPlace(info, each);
+
   collected.push_back(std::move(each));
 }
 

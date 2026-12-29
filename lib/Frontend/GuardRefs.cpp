@@ -173,8 +173,8 @@ fieldFlags(const llvm::IntrinsicInst &call) {
   if (global == nullptr || !global->hasInitializer())
     return std::nullopt;
   const llvm::Constant *init = global->getInitializer();
-  // `weavec.field`'s six integers; the flags are the fifth.
-  if (init->getNumOperands() != 6)
+  // `weavec.field`'s integers; the flags are the fifth.
+  if (init->getNumOperands() != FieldAnnotationValues)
     return std::nullopt;
   const auto *flags = llvm::dyn_cast<llvm::ConstantInt>(init->getOperand(4));
   if (flags == nullptr)

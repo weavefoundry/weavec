@@ -24,6 +24,8 @@
 
 namespace weavec::frontend {
 
+struct SafeUnit;
+
 /// RFC 0056 amendment 74: which pointers to structs may be where an array
 /// ends, and so point to no object. A declaration of the program says that a
 /// pointer is null or points to one, and what is stored there is compared; a
@@ -31,7 +33,8 @@ namespace weavec::frontend {
 /// leads to and the parts of a `std::pair` hold any pointer.
 class PointerPlaces {
 public:
-  explicit PointerPlaces(clang::ASTContext &ast) : ast(ast) {}
+  PointerPlaces(clang::ASTContext &ast, const SafeUnit &unit)
+      : ast(ast), unit(unit) {}
 
   /// Whether the pointer `expression`, or what the place `expression` holds,
   /// may be the end of an array.
@@ -45,7 +48,7 @@ public:
                                         unsigned index);
   /// Whether `expression` names a pointer that a declaration of the program
   /// says points to an object: a member or a global.
-  [[nodiscard]] static bool declares(const clang::Expr &expression);
+  [[nodiscard]] bool declares(const clang::Expr &expression) const;
   /// Whether an array of `type`, or of what begins with one, is a member of
   /// some class that the unit has, so that its end may be other members of the
   /// object. (Of any other array, the end is the end of a block, which the
@@ -75,11 +78,14 @@ private:
     bool stepped = false;
   };
   clang::ASTContext &ast;
+  const SafeUnit &unit;
   llvm::DenseMap<const clang::VarDecl *, Values> locals;
   llvm::DenseMap<const clang::VarDecl *, bool> answers;
   llvm::DenseSet<const clang::Decl *> read;
   std::optional<llvm::DenseSet<const clang::Decl *>> inside;
 
+  /// Whether `member` is a pointer that nothing says points to an object.
+  [[nodiscard]] bool isPosition(const clang::MemberExpr &member) const;
   bool value(const clang::Expr &expression, unsigned depth);
   bool place(const clang::Expr &expression, unsigned depth);
   bool result(const clang::CallExpr &call, unsigned depth);

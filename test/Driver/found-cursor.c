@@ -2,15 +2,18 @@
 // where its end is stored, and the report names the declarations.
 // `weavec fix --bounds` writes `WEAVEC_ENDED_BY` from the test that one
 // function makes, though another moves the cursor; it makes an end of the
-// field it names too.
-// RUN: rm -rf %t && mkdir -p %t && cp %s %t/tokens.c
-// RUN: cd %t && %weavec_cc -O1 tokens.c -o before && not --crash ./before 2>&1 | FileCheck %s --check-prefix=BEFORE
+// field it names too. (Amendment 75: the struct is in a header, whose other
+// readers do not see that this file steps the member.)
+// RUN: rm -rf %t && split-file %s %t
+// RUN: cd %t && %weavec_cc -O1 tokens.c -o before && not --crash ./before 2>&1 | FileCheck tokens.c --check-prefix=BEFORE
 // RUN: cd %t && %weavec fix --bounds tokens.c -- -O1 | FileCheck %s --check-prefix=FIX
-// RUN: FileCheck %s --check-prefix=FIXED < %t/tokens.c
-// RUN: cd %t && %weavec_cc -O1 tokens.c -o after && ./after | FileCheck %s --check-prefix=AFTER
-// RUN: cd %t && not --crash ./after past 2>&1 | FileCheck %s --check-prefix=PAST
-#include <stdio.h>
-#include <stdlib.h>
+// RUN: FileCheck %s --check-prefix=FIXED < %t/tokens.h
+// RUN: cd %t && %weavec_cc -O1 tokens.c -o after && ./after | FileCheck tokens.c --check-prefix=AFTER
+// RUN: cd %t && not --crash ./after past 2>&1 | FileCheck tokens.c --check-prefix=PAST
+// FIX: weavec: fix: round 1: 1 edit in 1 file (1 certain, 0 likely); no bounds found after
+// FIXED: const struct token *WEAVEC_ENDED_BY(end) WEAVEC_BORROWED cur;
+
+//--- tokens.h
 #include <weavec.h>
 WEAVEC_SAFE_FILE
 
@@ -19,10 +22,15 @@ struct token {
 };
 
 struct parser {
-  // FIXED: const struct token *WEAVEC_BORROWED WEAVEC_ENDED_BY(end) cur;
   const struct token *WEAVEC_BORROWED cur;
   const struct token *WEAVEC_BORROWED end;
 };
+
+//--- tokens.c
+#include "tokens.h"
+#include <stdio.h>
+#include <stdlib.h>
+WEAVEC_SAFE_FILE
 
 static int peek(const struct parser *p) {
   return p->cur < p->end ? p->cur->kind : -1;
@@ -51,4 +59,3 @@ int main(int argc, char **argv) {
   free(tokens);
   return 0;
 }
-// FIX: weavec: fix: round 1: 1 edit in 1 file (1 certain, 0 likely); no bounds found after

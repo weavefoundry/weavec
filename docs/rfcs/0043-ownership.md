@@ -2508,6 +2508,29 @@ conversion agents reported (S7). They override the body.
      keeps the parameter anywhere (`WEAVEC_ESCAPES`) is. Tests
      `test/Safe/ownership-lent-structs-returned.c`, `ownership-fills-another.c`,
      `test/Guards/mixed-results.c`.
+217. **An item beside its context** (`call-alias`). (2026-12-29) `split(ld, s)`,
+     where `s` is one of the sections that `ld` owns: the call was refused,
+     since `ld` leads to `s` and the function changes both. The compiler reads
+     the function's body, where it is in the file, and accepts the call if what
+     the function does with `s` is unseen by what it does with the others: it
+     releases neither that object nor anything below it that it reached in
+     another way; it names the owners that it changes there, and copies a whole
+     struct of that type, only through `s`; it is given no pointer to one by a
+     function of another file; it changes no owner below a third argument that
+     is below `s`; and it calls nothing while an owner below a parameter has no
+     block. Tests: `test/Safe/ownership-part-beside-whole.c`,
+     `ownership-beside-list.c`, `ownership-members-named.c`.
+218. **A pointer that is one of several places.** (2026-12-29) `u = s; if (t) u
+     = t; free(u->label);`: a pointer that points to one local on one path and
+     to another on the next was followed to neither, and a borrow of `t->label`
+     outlived the release: a use after free that no rule said. The same held for
+     a pointer that is a member of a local struct (`r.of->label`). A borrow's
+     state has the places that its pointer may point to now (at most eight, each
+     at most eight steps deep, so that a cursor's walk ends), and a release or a
+     change through it ends what borrows from any of them; a change of the
+     pointer that one of them is, only the borrows whose places it covers, so
+     that `at = &(*at)->next` and `n->next = *at; *at = n;` stay right. Test:
+     `test/Safe/ownership-one-of-several.c`.
 
 ## Measured gates
 

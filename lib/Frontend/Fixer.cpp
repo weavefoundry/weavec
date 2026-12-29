@@ -22,6 +22,7 @@
 #include "weavec/Frontend/EnforcementLedger.h"
 #include "weavec/Frontend/Project.h"
 #include "weavec/Frontend/RuleFix.h"
+#include "weavec/Frontend/SafeCheck.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
@@ -187,7 +188,7 @@ struct Fixer {
       if (auto printed = llvm::MemoryBuffer::getFile(each.log))
         for (llvm::StringRef line : llvm::split((*printed)->getBuffer(), '\n'))
           if (failed.empty() && isError(line) &&
-              !line.contains("[weavec-safe:")) {
+              (!line.contains("[weavec-safe:") || saysPlace(line))) {
             const std::string message =
                 line.substr(line.find(" error: ")).str();
             if (first && line.contains(" [-Werror,-W"))

@@ -2551,6 +2551,18 @@ int item_new(struct item **out) WEAVEC_OWNED_IF(return == 0);
 int item_new(struct item *WEAVEC_OWNED_IF(return == 0) *out);
 ```
 
+The same goes for every annotation of a pointer. The error has the change, and `weavec fix` makes it:
+
+```c rejected
+void item_take(WEAVEC_OWNED struct item *it);
+```
+
+```c accepted
+void item_take(struct item *WEAVEC_OWNED it);
+```
+
+`WEAVEC_LIFETIMEBOUND` is the one that goes after the name of a parameter, the one that the result points into: `const char *name_of(const struct item *it WEAVEC_LIFETIMEBOUND);`.
+
 ### Tagged unions
 
 `WEAVEC_TAGGED_BY` names an integer or enumeration field of the same struct. Every member that holds a pointer has a `WEAVEC_WHEN`. Two members may share a value only if they have the same type, or hold no pointer ([`union-pointer`](#union-pointer)).
