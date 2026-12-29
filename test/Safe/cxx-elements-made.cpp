@@ -88,7 +88,7 @@ std::unique_ptr<Num> a1() { int n = 3; return std::unique_ptr<Num>(new Num{n}); 
 void new_a2(std::unique_ptr<Num> &o) { int n = 3; o.reset(new Num{n}); } // expected-error {{a borrow of 'n' is stored in 'o', which outlives it [weavec-safe:escape]}}
 void new_a3(std::unique_ptr<Num> &o) { int n = 3; o = std::unique_ptr<Num>(new Num{n}); } // expected-error {{a borrow of 'n' is stored in 'o', which outlives it [weavec-safe:escape]}}
 void new_b2(std::unique_ptr<Txt> &o) { std::string n = "x"; o.reset(new Txt{n}); } // expected-error {{a borrow of 'n' is stored in 'o', which outlives it [weavec-safe:escape]}}
-void new_b3(std::shared_ptr<Txt> &o) { std::string n = "x"; o.reset(new Txt{n}); } // expected-error {{'new' makes a block no object owns [weavec-safe:raw-owner]}} // expected-error {{a borrow of 'n' is stored in 'o', which outlives it [weavec-safe:escape]}}
+void new_b3(std::shared_ptr<Txt> &o) { std::string n = "x"; o.reset(new Txt{n}); } // expected-error {{a borrow of 'n' is stored in 'o', which outlives it [weavec-safe:escape]}}
 void new_b4(std::unique_ptr<W> &o) { std::string n = "x"; o.reset(new W(n)); } // expected-error {{a borrow of 'n' is stored in 'o', which outlives it [weavec-safe:escape]}}
 void new_b5(std::vector<std::unique_ptr<W>> &o) { std::string n = "x"; o.emplace_back(new W(n)); } // expected-error {{'new' makes a block no object owns [weavec-safe:raw-owner]}} // expected-error {{a borrow of 'n' is stored in 'o', which outlives it [weavec-safe:escape]}}
 struct Has { std::unique_ptr<W> w; void new_f() { std::string n = "x"; w.reset(new W(n)); } // expected-error {{a borrow of 'n' is stored in 'this->w', which outlives it [weavec-safe:escape]}}

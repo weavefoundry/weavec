@@ -41,6 +41,14 @@ void alias(V &v) {
 struct Button {
   std::function<void()> onClick;
 };
+struct Options {
+  std::map<std::string, std::function<void()>> all;
+  void flag(const std::string &name, bool &out) {
+    // CHECK: cxx-reach-notes.cpp:[[@LINE+2]]:{{[0-9]+}}: error: the lambda is kept by 'this->all' and captures 'out' by reference [weavec-safe:escape]
+    // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: take the callable itself as a parameter in place of 'out': its caller writes '[&](...) { out = ...; }', and the caller's object that keeps it borrows what it captures; or return the value
+    all.emplace(name, [&out] { out = true; });
+  }
+};
 struct Panel {
   Panel() = default;
   Panel(Panel &&) = default;

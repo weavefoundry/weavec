@@ -1170,6 +1170,15 @@ building it and from what the gates found. They override the body.
     guarded, with no typed allocation, and marking (RFC 0058) every block whose
     iterators they pass on. They are known by name too, and are the library's.
     Tests `test/Guards/lambdas-apart.cpp`, `refs-sorted.cpp`.
+26. **Own until it is shared (§5.2, W).** A local that `std::make_shared` made
+    is the function's own until something else may hold it, on each path: `auto
+    scope = std::make_shared<Scope>(); scope->up = up; scope->names[key] =
+    value; return body.run(scope);` is accepted, where a use as anything but
+    `->`, `*` or `std::move` counted against every change in the function. A
+    copy, an argument, a capture, a reference or a `std::weak_ptr` shares it
+    from there on; so does a member function of a class that has
+    `shared_from_this()`, which had been missed. Test:
+    `test/Safe/cxx-shared-until.cpp`.
 
 ## Measured gates
 

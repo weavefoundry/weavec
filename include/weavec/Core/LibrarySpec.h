@@ -502,7 +502,8 @@ public:
   /// of the elements' class: RFC 0053, amendment 55), `swaps` (it moves
   /// two objects, by their class's own moves), `compares` (it compares what a
   /// reference to `const` names with the elements, and keeps none of it),
-  /// `adopts` (it owns the object that `new` made for it), `searches`,
+  /// `adopts` (it owns the object that `new` made for it), `invokes` (it calls
+  /// its first argument with the others), `searches`,
   /// `starts` and `ends` (RFC 0074: it returns an element of the range that it
   /// is given or its end, the first or the end, or the end), `walks` (it reads
   /// and writes the elements between its first two iterators, or of its first

@@ -51,6 +51,7 @@ int down(Base &b) {
 }
 std::unique_ptr<Node> make() { return std::unique_ptr<Node>(new Node); }
 void remake(std::unique_ptr<Node> &p) { p.reset(new Node); }
+void remake_shared(std::shared_ptr<Node> &p) { p.reset(new Node); }
 std::shared_ptr<Node> shared() { return std::shared_ptr<Node>(new Node); }
 std::unique_ptr<int[]> array(std::size_t n) { return std::unique_ptr<int[]>(new int[n]); }
 Node *leak() {

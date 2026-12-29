@@ -25,13 +25,17 @@
 struct item { int v; };
 struct cache { struct item *last; };
 
+WEAVEC_SAFE __attribute__((noinline)) void drop(struct item *WEAVEC_OWNED it) {
+  free(it);
+}
+// (`free(it)` here would be an error: RFC 0043, amendment 223.)
 WEAVEC_SAFE __attribute__((noinline)) void remember(struct cache *c) {
   struct item *it = calloc(1, sizeof *it);
   if (it == NULL)
     return;
   it->v = 6;
   c->last = it;
-  free(it);
+  drop(it);
 }
 
 // IR-NOT: __weavec_rt_reference_fail

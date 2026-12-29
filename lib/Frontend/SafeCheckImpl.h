@@ -813,10 +813,10 @@ struct OwnerSummary {
   /// those (RFC 0061 amendment 6).
   std::set<unsigned> lends;
   bool unlent = false;
+  bool elsewhere = false;
   /// Amendment 221: the parameters that a result is beyond (`givesBeyond`);
   /// `elsewhere`, on some path it is not.
   std::set<unsigned> beyond;
-  bool elsewhere = false;
   /// Where it first returns what is below each.
   std::map<unsigned, clang::SourceLocation> lentAt;
   /// The parameters of which it keeps what they own in a WEAVEC_BORROWED member

@@ -1690,20 +1690,20 @@ private:
   /// same expression (`std::unique_ptr<T>(new T(...))`, `p.reset(new T)`):
   /// no path leaves it without an owner.
   [[nodiscard]] bool ownedAtOnce(const clang::Expr &expression) const {
-    const auto smart = [](const clang::FunctionDecl &taker) {
-      const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&taker);
-      return method != nullptr && smartPointer(*method->getParent()) &&
-             taker.getNumParams() >= 1 &&
+    // (`std::shared_ptr` has its `reset` from a base in some libraries.)
+    const auto smart = [](const clang::FunctionDecl &taker,
+                          const clang::CXXRecordDecl *of) {
+      return of != nullptr && smartPointer(*of) && taker.getNumParams() >= 1 &&
              taker.getParamDecl(0)->getType()->isPointerType();
     };
     // The smart pointer deletes as it was declared: `new T[n]` only into
     // `T[]`, `new T` only into `T`, and a derived object only through a base
     // whose destructor is virtual.
     const auto *made = llvm::dyn_cast<clang::CXXNewExpr>(&expression);
-    const auto matches = [&](const clang::FunctionDecl &taker) {
+    const auto matches = [&](const clang::FunctionDecl &taker,
+                             const clang::CXXRecordDecl *of) {
       const auto *specialization =
-          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
-              llvm::cast<clang::CXXMethodDecl>(taker).getParent());
+          llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(of);
       if (made == nullptr || specialization == nullptr ||
           specialization->getTemplateArgs().size() == 0 ||
           specialization->getTemplateArgs()[0].getKind() !=
@@ -1744,13 +1744,23 @@ private:
       if (construct != nullptr)
         return construct->getNumArgs() >= 1 &&
                construct->getArg(0) == current &&
-               smart(*construct->getConstructor()) &&
-               matches(*construct->getConstructor());
-      if (const auto *call = parents[0].get<clang::CXXMemberCallExpr>())
-        return call->getMethodDecl() != nullptr &&
-               call->getMethodDecl()->getName() == "reset" &&
+               smart(*construct->getConstructor(),
+                     construct->getConstructor()->getParent()) &&
+               matches(*construct->getConstructor(),
+                       construct->getConstructor()->getParent());
+      if (const auto *call = parents[0].get<clang::CXXMemberCallExpr>()) {
+        if (call->getMethodDecl() == nullptr)
+          return false;
+        clang::QualType object =
+            call->getImplicitObjectArgument()->IgnoreParenImpCasts()->getType();
+        if (object->isPointerType())
+          object = object->getPointeeType();
+        const clang::CXXRecordDecl *of = object->getAsCXXRecordDecl();
+        return call->getMethodDecl()->getName() == "reset" &&
                call->getNumArgs() >= 1 && call->getArg(0) == current &&
-               smart(*call->getMethodDecl()) && matches(*call->getMethodDecl());
+               smart(*call->getMethodDecl(), of) &&
+               matches(*call->getMethodDecl(), of);
+      }
       const auto *next = parents[0].get<clang::Expr>();
       if (next == nullptr ||
           !llvm::isa<clang::ImplicitCastExpr, clang::ParenExpr>(next))

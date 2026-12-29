@@ -504,7 +504,7 @@ void flipInt(int) { g = K; }
 void hole() {
   std::string &s = std::get<std::string>(g);
   std::invoke(flip);
-  s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which the call to 'invoke' may change [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into the global 'g', which the call to 'flip' may change [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(g));
 }
 } // namespace i05_tl_invoke

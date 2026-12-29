@@ -1169,6 +1169,33 @@ const char *label(int n) {
 
 Where code that is not safe hides the address, the program stops at the `return` with `stack-escape`.
 
+Nor does a function leave the address in its caller's struct, or in a global, when it returns. Put the old value back, on every path:
+
+```c rejected
+struct parser { const char *WEAVEC_BORROWED file; int errors; };
+int parse_one(struct parser *p, int n) {
+  char name[32];
+  snprintf(name, sizeof name, "part-%d", n);
+  p->file = name;
+  return p->errors;
+}
+```
+
+```c accepted
+struct parser { const char *WEAVEC_BORROWED file; int errors; };
+int parse_one(struct parser *p, int n) {
+  char name[32];
+  snprintf(name, sizeof name, "part-%d", n);
+  const char *before = p->file;
+  p->file = name;
+  int errors = p->errors;
+  p->file = before;
+  return errors;
+}
+```
+
+The same goes for a block that the function frees before it returns.
+
 ### Locals that a library keeps
 
 The address of a local is not given to a library that keeps it, since the local is gone when the library uses it. Use a global, a static local or a heap block.
@@ -3577,6 +3604,19 @@ struct Doc { std::variant<std::vector<long>, std::string> data; };
 void replace(std::shared_ptr<Doc> &doc) { doc = std::make_shared<Doc>(); }
 ```
 
+An object that you just made is yours until you give it to something else, so you can fill it first:
+
+```cpp accepted
+struct Doc { std::string title; std::vector<std::string> lines; };
+void store(std::shared_ptr<const Doc> doc);
+void load(const std::string &title) {
+  auto doc = std::make_shared<Doc>();
+  doc->title = title;
+  doc->lines.push_back("...");
+  store(doc);  // from here on, others may hold it
+}
+```
+
 There are five ways out: own the object, take it as a parameter, put what changes in a `weavec::cell`, give the class a lock that guards its members, or declare the class `WEAVEC_ALIASED`. For an object that you share with `std::shared_ptr`, choose the cell. `WEAVEC_ALIASED` is for objects that others reach through plain pointers.
 
 #### Shared by one thread
@@ -4802,6 +4842,52 @@ private:
 };
 void start(Loop &loop) {
   loop.post([](Loop &l) { l.stop(); });
+}
+```
+
+<!-- since 0.26.0 -->
+Version %VERSION% does not accept a callback that captures the object which keeps it.
+<!-- /since -->
+
+Where the object is a local variable of the function, and the function that keeps the callback is in the same file or in a header, the callback may capture it. It may change what the object does not use while it runs a callback:
+
+```cpp accepted
+class Button {
+public:
+  void on_click(std::function<void()> f) { handlers.push_back(std::move(f)); }
+  void set_label(std::string text) { label = std::move(text); }
+  void click() {
+    for (const auto &f : handlers)
+      f();
+  }
+private:
+  std::vector<std::function<void()>> handlers;
+  std::string label;
+};
+void press() {
+  Button button;
+  button.on_click([&] { button.set_label("pressed"); });
+  button.click();
+}
+```
+
+One that adds a handler changes the list that `click` walks:
+
+```cpp rejected
+class Button {
+public:
+  void on_click(std::function<void()> f) { handlers.push_back(std::move(f)); }
+  void click() {
+    for (const auto &f : handlers)
+      f();
+  }
+private:
+  std::vector<std::function<void()>> handlers;
+};
+void press() {
+  Button button;
+  button.on_click([&] { button.on_click([] {}); });
+  button.click();  // walks 'handlers', to which the callback adds
 }
 ```
 

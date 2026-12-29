@@ -149,7 +149,7 @@ void hole() {
   M m{v};
   std::string &s = std::get<std::string>(v);
   std::invoke(&M::flip, m);
-  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the call to 'invoke' may reach through 'm' [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the call to 'flip' may reach through its object [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace q29_invoke_memfn
@@ -162,7 +162,7 @@ void hole() {
   M m{v};
   std::string &s = std::get<std::string>(v);
   std::mem_fn(&M::flip)(m);
-  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the call to 'operator()' may reach through 'm' [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into 'v', which the call through a pointer to a member function may reach through 'm' [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace q30_memfn

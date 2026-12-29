@@ -18,10 +18,9 @@
 
 class EventLoop {
 public:
-  void post(std::function<void()> f) { ready.push_back(std::move(f)); }
-  void on(const std::string &e, std::function<void(const std::string &)> f) {
-    handlers[e].push_back(std::move(f));
-  }
+  // (Their bodies are in another file: RFC 0053, amendment 186.)
+  void post(std::function<void()> f);
+  void on(const std::string &e, std::function<void(const std::string &)> f);
   template <class F>
   void each(F &&f) {
     for (int i = 0; i < left; ++i)

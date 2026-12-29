@@ -191,7 +191,7 @@ static void flip() { g = K; }
 void hole() {
   const std::string &s = std::get<std::string>(g);
   std::invoke(flip);
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to 'invoke' may change [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which the call to 'flip' may change [weavec-safe:stale-borrow]}}
 }
 } // namespace p30_invoke_global
 

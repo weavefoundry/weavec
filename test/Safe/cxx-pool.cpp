@@ -112,6 +112,6 @@ int no(Shared &p) { return p.submit([] { return 1; }).get(); }
 #endif
 // SENT: 'std::move(task)' is stored in 'this->jobs_', which another thread may run, and what it captured is not in its type [weavec-safe:thread-send]
 // SENT: cxx-pool.cpp:[[#]]:[[#]]: note: in 'Pool::submit<(lambda at {{.*}}cxx-pool.cpp:[[#]]:[[#]])>', which this makes
-// SHARED: 'task' is reached through a 'std::shared_ptr', and 'get_future' may change what it owns [weavec-safe:owner-path]
-// SHARED: note: 'std::packaged_task<int ()>' has one owner: keep it in a local, and move it into the one callable that uses it
 // SHARED: 'task' is a 'std::shared_ptr<std::packaged_task<int ()>>', which does not say what it captured, and is handed to a thread [weavec-safe:thread-send]
+// SHARED: note: 'std::packaged_task<int ()>' has one owner: keep it in a local, and move it into the one callable that uses it
+// SHARED: '*task' is reached through a 'std::shared_ptr', and 'operator()' may change what it owns [weavec-safe:owner-path]

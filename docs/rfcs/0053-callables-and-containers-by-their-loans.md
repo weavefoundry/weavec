@@ -2659,6 +2659,65 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      container of such pointers, is no iterator: `all.push_back(…)` of a
      `std::deque<Node>` leaves it. Tests: `test/Safe/cxx-lambda-ends.cpp`,
      `cxx-plain-references.cpp`.
+185. **What an object is made from.** `job_ = Job([&count] { ++count; });` was
+     no error where the constructor of `Job` took the lambda by a forwarding
+     reference, or by one to `const`: the value was looked up as if it were the
+     lambda, and a class of the program shows no borrow. What it holds is now
+     what its constructor was given. Three correct programs were errors, too: a
+     pointer to a function that `std::make_unique<Job<F>>(f)` copies was taken
+     for a borrow of `f`, where `Job` has a member with virtual functions in it
+     (a function is never gone); `std::apply([&](auto &...part) { … }, parts_)`
+     and `std::visit` were taken to store the lambda in the tuple, if that held
+     callables; and so was a function of the program that is given a lambda,
+     beside an object, and whose body only calls it. Test:
+     `test/Safe/cxx-callables-made.cpp`.
+186. **A callable that captures the object which keeps it.** `Button b;
+     b.onClick([&] { b.setLabel("on"); });` was `call-alias`: the lambda points
+     to `b`, which `onClick` changes. Where the callee's body, which the unit
+     has, runs no callable, only keeping it is no conflict; what the lambda
+     changes is asked where one runs instead. A call of a member function whose
+     body may call what its object holds, as `b.click()`, and a function that is
+     given the object, is `call-alias` if a lambda that the object keeps changes
+     a member that owns something and that the callee uses *while it runs one*:
+     in the expression that runs it, in a loop around it, or by a pointer, a
+     reference, an iterator or a view that it made of the member. The same
+     question found what no rule did: `o.fs.push_back([&](std::string_view) {
+     o.fs.clear(); }); o.fire();`, whose loop walks what the lambda clears,
+     stopped only when the program ran. What a lambda changes is known for each
+     member of an object (`b.label`), also through a function whose body says
+     it, a pointer or a reference to the object and the `std::unique_ptr` that
+     owns it. And `auto job = std::make_unique<Job>(); job->run = [&] {
+     ++job->runs; }; return job;`, where the callable refers to the variable
+     `job`, which is gone, was no error; it is `escape`, as it is of an object
+     that is a local itself. A lambda that calls a member function of its
+     object, `[this] { flip(); }`, changes what the references among the
+     members lead to as well, if the function does (`text_ = "";`, of a
+     `std::string &text_`): a borrow of that survived the call. Test:
+     `test/Safe/cxx-callbacks-of-their-object.cpp`.
+187. **An object handed on.** `helper(*this)`, `self.change()` of a reference to
+     the object, `helper(this)`, `helper(&object)` and `(object.*change)()` may
+     change what the members of the object refer to (`std::string &name_`), as
+     `change()` may: a borrow into that ends. A pointer to an object leads there
+     as a reference to it does; the flow followed only the reference, and only
+     of an object that is no `*this`. A function whose body the file has, which
+     uses such a member in no way that could change what it refers to, ends no
+     borrow into it. And of a member that is a smart pointer, a body that writes
+     to what it owns (`*object.name = "x"`, which calls a `const` function)
+     changes that; it was taken for a read of the pointer (amendment 66).
+     `std::invoke(&C::change, object, a)` (the table's `invokes`) is checked as
+     the call that it makes, `object.change(a)`. A writable borrow of the
+     characters of a member (RFC 0047, amendment 10) lives across a call of a
+     member function whose body changes other members only. Test:
+     `test/Safe/cxx-object-handed-on.cpp`.
+188. **What a `std::any` holds.** `std::any_cast<T>(value)`, by value, is a copy
+     of what the object holds, and borrows what that does. It is no part of
+     `value`: `return std::any_cast<std::shared_ptr<Service>>(made);` was
+     `escape`. Where the function does not know what the object holds, a view is
+     one of what its caller knows. The note of a callable that is kept and
+     captures a parameter by reference (`flag("verbose", verbose)`, which writes
+     there when it runs) says to take the callable itself in place of the
+     parameter: what the caller captures, the caller's object borrows. Test:
+     `test/Safe/cxx-any-contents.cpp`.
 
 ## Measured gates
 

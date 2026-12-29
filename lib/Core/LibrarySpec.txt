@@ -231,7 +231,7 @@
 #              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
 #   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
 #              | 'swaps' | 'keeps' | 'compares' | 'adopts' | 'signal-safe'
-#              | 'halves' | 'part' | 'parts' | 'least'
+#              | 'halves' | 'part' | 'parts' | 'least' | 'invokes'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -312,6 +312,8 @@
 #   they are awaited, once the object runs none.
 #   adopts (RFC 0044, amendment 24): the object made here owns the one that
 #   `new` makes in its argument, as the standard says (std::locale's facet).
+#   invokes (RFC 0053, amendment 187): the function calls its first argument
+#   with the others (std::invoke).
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
 #   stays where it is when the pointer is moved (std::unique_ptr).
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
@@ -2284,6 +2286,7 @@ function std::make_shared : makes;
 function std::basic_ios::rdbuf : keeps;
 function std::erase : compares;
 function std::locale::locale : adopts;
+function std::invoke : invokes;
 function std::basic_ios::tie : keeps;
 function std::basic_ios::init : keeps;
 function std::basic_ostream::basic_ostream : keeps;

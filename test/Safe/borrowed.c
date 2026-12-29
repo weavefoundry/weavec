@@ -45,7 +45,7 @@ WEAVEC_SAFE int parse(const unsigned char *WEAVEC_COUNTED_BY(n) value, size_t n)
   buffer.length = n;
   parse_buffer other = {value, n, 0};
   int first = peek(&buffer) + peek(&other);
-  kept = &buffer;                 // expected-error {{'buffer' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be stored where it outlives the call}}
+  kept = &buffer;                 // expected-error {{'buffer' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be stored where it outlives the call}} expected-error {{'kept' still points to local 'buffer' when 'parse' returns, and the local is gone then}}
   return first;
 }
 

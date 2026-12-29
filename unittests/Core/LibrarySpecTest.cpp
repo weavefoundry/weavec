@@ -718,6 +718,8 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
     EXPECT_TRUE(table.functionIs(name, "compares")) << name;
   EXPECT_FALSE(table.functionIs("std::replace", "compares"));
   EXPECT_TRUE(table.functionIs("std::locale::locale", "adopts"));
+  EXPECT_TRUE(table.functionIs("std::invoke", "invokes"));
+  EXPECT_FALSE(table.functionIs("std::apply", "invokes"));
   EXPECT_TRUE(table.classIs("std::back_insert_iterator", "inserts"));
   EXPECT_FALSE(table.classIs("std::vector", "inserts"));
   EXPECT_TRUE(

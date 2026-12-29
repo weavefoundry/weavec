@@ -2590,6 +2590,20 @@ conversion agents reported (S7). They override the body.
      since only the first target of a statement counted. Each assignment of the
      chain now counts, the last one first, as it runs. Test:
      `test/Safe/ownership-emptied-together.c`.
+223. **What a function leaves behind it.** `ctx->name = buffer;`, of a local
+     array or of a block that the function frees, is right for as long as the
+     function runs: what it calls reads the member, and it puts null or the old
+     value back. Where it returns with the pointer still there, the member
+     points to memory that is gone. The program read the dead object, zeroed
+     (RFC 0058), and nothing said so before it ran. The dataflow now keeps, for
+     each place that outlives the function (a global, `*out`, a member below a
+     parameter or below a local pointer into what one refers to), the local
+     whose address was last stored there, or the local that owned the block. At
+     a `return`, one that is still there is `escape`: the local is gone, or the
+     block was released on the way. An assignment to the place, or to the same
+     member by any other name, ends it; so does a call of a function that the
+     library table does not know, which may have cleared it: nothing is claimed
+     after one. Test: `test/Safe/ownership-left-behind.c`.
 
 ## Measured gates
 

@@ -16,7 +16,8 @@ void b4(struct node *n) { struct queue q = {0}; push(&q, n); free(gv); gv = q.it
 // expected-error@+1 {{'n' is borrowed for this call and cannot be returned [weavec-safe:escape]}}
 struct queue b5(struct node *n) { struct queue q = {0}; push(&q, n); return q; }
 struct queue g5(struct node *n WEAVEC_LIFETIMEBOUND) { struct queue q = {0}; push(&q, n); return q; }
-// expected-error@+1 {{'q' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be stored where it outlives the call [weavec-safe:escape]}}
+// expected-error@+2 {{'q' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be stored where it outlives the call [weavec-safe:escape]}}
+// expected-error@+1 {{'keep' still points to local 'l' when 'b6' returns, and the local is gone then}}
 void b6(void) { struct node l = {0}; struct queue q = {0}; push(&q, &l); keep = q.items[0]; free(q.items); }
 // expected-error@+1 {{'q' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be returned [weavec-safe:escape]}}
 struct queue b7(struct node *n WEAVEC_LIFETIMEBOUND) { struct node l = {0}; struct queue q = {0}; push(&q, n); push(&q, &l); return q; }
