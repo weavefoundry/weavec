@@ -14,6 +14,7 @@
 // CHECK: note: 'e' is an end, which is only compared; read the elements before it, from the start
 // CHECK: note: the elements are 0 to 1
 // CHECK: note: the count is of bytes: divide it by the size of an element
+// CHECK: note: count the new element before it is stored: 'v->n++; v->a[v->n - 1] = ...;'
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -213,4 +214,25 @@ int g17(void) {
     for (int j = 0; j < 3; j++)
       s += m[i][j];
   return s;
+}
+struct plain {
+  int *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) a;
+  int n;
+};
+int append(struct plain *v, int x) {
+  int *grown = realloc(v->a, (size_t)(v->n + 1) * sizeof *grown);
+  if (grown == NULL)
+    return -1;
+  v->a = grown;
+  v->a[v->n++] = x; // expected-error {{'v->a[v->n++]' is always out of bounds: 'a' has 'v->n' elements [weavec-safe:index-bound]}}
+  return 0;
+}
+int append_counted(struct plain *v, int x) {
+  int *grown = realloc(v->a, (size_t)(v->n + 1) * sizeof *grown);
+  if (grown == NULL)
+    return -1;
+  v->a = grown;
+  v->n++;
+  v->a[v->n - 1] = x;
+  return 0;
 }

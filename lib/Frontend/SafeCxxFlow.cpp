@@ -3958,9 +3958,10 @@ private:
 
   /// Amendment 188: `std::any_cast<std::string_view>(value)`, by value: a copy
   /// of what the object holds, which is no part of it.
-  [[nodiscard]] bool takenOut(const Call &call, const Call::Argument &argument,
-                              clang::QualType type, bool names,
-                              bool constructs) {
+  [[nodiscard]] static bool takenOut(const Call &call,
+                                     const Call::Argument &argument,
+                                     clang::QualType type, bool names,
+                                     bool constructs) {
     const clang::CXXRecordDecl *given =
         argument.expression->getType()->getAsCXXRecordDecl();
     return !names && !constructs && !type->isPointerType() &&
@@ -8720,8 +8721,8 @@ private:
     if (here.block == nullptr)
       return true;
     if (from.block == here.block && from.index < here.index &&
-        !(declared.block == here.block && from.index < declared.index &&
-          declared.index < here.index))
+        (declared.block != here.block || from.index >= declared.index ||
+         declared.index >= here.index))
       return true;
     if (declared.block == from.block && from.index < declared.index)
       return false;
@@ -21289,46 +21290,302 @@ private:
                                   const clang::Expr &expression,
                                   const Call::Argument &argument) {
     const clang::QualType given = argument.expression->getType();
-    const auto same = [&](clang::QualType to) {
-      return CxxKinds::related(to, given) || takesOver(to, given);
-    };
     if (llvm::isa<clang::CXXConstructExpr>(expression)) {
-      if (!same(expression.getType()))
-        return {};
-      // (Converted to another pointer's type where it is given to a
-      // container: `shapes.push_back(std::move(circle))`.)
-      const clang::Expr *made = &expression;
-      const clang::Stmt *parent = parents.getParent(made);
-      while (llvm::isa_and_nonnull<
-             clang::ImplicitCastExpr, clang::ExprWithCleanups,
-             clang::CXXBindTemporaryExpr, clang::MaterializeTemporaryExpr,
-             clang::ParenExpr>(parent)) {
-        made = llvm::cast<clang::Expr>(parent);
-        parent = parents.getParent(parent);
-      }
-      if (const auto *declaration =
-              llvm::dyn_cast_or_null<clang::DeclStmt>(parent))
-        for (const clang::Decl *each : declaration->decls())
-          if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
-              variable != nullptr && variable->getInit() == made &&
-              variable->hasLocalStorage() &&
-              !variable->getType()->isReferenceType())
-            return at(*variable);
-      const auto *outer =
-          llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(parent);
-      if (outer == nullptr)
-        return {};
-      const Call into = describe(*outer);
-      for (const Call::Argument &each : into.arguments)
-        if (each.expression == made)
-          return element(flow, into, each);
-      return {};
+      if (CxxKinds::related(expression.getType(), given) ||
+          takesOver(expression.getType(), given))
+        return whereMade(flow, expression);
+      return partMade(flow, call, expression, argument);
     }
+    if (standardFunction(call, "makes"))
+      return partMade(flow, call, expression, argument);
     if (call.object == nullptr || call.method == nullptr)
       return {};
     if (call.method->getOverloadedOperator() == clang::OO_Equal)
-      return same(pointerType(call)) ? objectOf(flow, call) : Value{};
+      return assignedTo(flow, call, given);
     return element(flow, call, argument);
+  }
+
+  /// Where an object of type `given` is that `call` assigns: in the object, or
+  /// in what it holds (a `std::optional`, a `std::variant`).
+  [[nodiscard]] Value assignedTo(const Flow &flow, const Call &call,
+                                 clang::QualType given) {
+    const clang::QualType type = pointerType(call);
+    if (CxxKinds::related(type, given) || takesOver(type, given))
+      return objectOf(flow, call);
+    const auto *holder =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    if (holder == nullptr || !isLibrary(*holder) ||
+        llvm::none_of(CxxKinds::typeArguments(*holder),
+                      [&](clang::QualType each) {
+                        return CxxKinds::related(each, given);
+                      }))
+      return {};
+    return objectOf(flow, call).inside();
+  }
+
+  /// Amendment 189: where the object that `made` makes is: the local it
+  /// initializes, the element or the part of another object it becomes, or
+  /// what it is assigned to.
+  [[nodiscard]] Value whereMade(const Flow &flow, const clang::Expr &expression,
+                                unsigned depth = 0) {
+    const clang::Expr *made = &expression;
+    const clang::Stmt *parent = parents.getParent(made);
+    // (Converted to another pointer's type where it is given to a
+    // container: `shapes.push_back(std::move(circle))`.)
+    while (llvm::isa_and_nonnull<
+           clang::ImplicitCastExpr, clang::CXXFunctionalCastExpr,
+           clang::ExprWithCleanups, clang::CXXBindTemporaryExpr,
+           clang::MaterializeTemporaryExpr, clang::ParenExpr>(parent)) {
+      made = llvm::cast<clang::Expr>(parent);
+      parent = parents.getParent(parent);
+    }
+    if (parent == nullptr || depth > 6)
+      return {};
+    if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(parent)) {
+      for (const clang::Decl *each : declaration->decls())
+        if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
+            variable != nullptr && variable->getInit() == made &&
+            variable->hasLocalStorage() &&
+            !variable->getType()->isReferenceType())
+          return at(*variable);
+      return {};
+    }
+    // (`{std::move(child), size}`, of a struct with no constructor.)
+    llvm::ArrayRef<clang::Expr *> parts;
+    if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(parent))
+      parts = list->inits();
+    const auto *outer = llvm::dyn_cast<clang::Expr>(parent);
+    if (outer == nullptr)
+      return {};
+    if (!parts.empty()) {
+      const clang::CXXRecordDecl *record =
+          outer->getType()->getAsCXXRecordDecl();
+      const auto *const found = llvm::find(parts, made);
+      if (record == nullptr || record->isUnion() || found == parts.end())
+        return {};
+      return partGiven(whereMade(flow, *outer, depth + 1), *record,
+                       static_cast<std::size_t>(found - parts.begin()));
+    }
+    if (!llvm::isa<clang::CallExpr, clang::CXXConstructExpr>(outer))
+      return {};
+    const Call into = describe(*outer);
+    for (const Call::Argument &each : into.arguments)
+      if (each.expression == made) {
+        if (llvm::isa<clang::CXXConstructExpr>(outer) &&
+            (CxxKinds::related(outer->getType(), made->getType()) ||
+             takesOver(outer->getType(), made->getType())))
+          return whereMade(flow, *outer, depth + 1);
+        if (llvm::isa<clang::CXXConstructExpr>(outer) ||
+            standardFunction(into, "makes"))
+          return partMade(flow, into, *outer, each, depth + 1);
+        if (into.object == nullptr || into.method == nullptr)
+          return {};
+        // (It is there once the assignment has released what was: `call`.)
+        if (into.method->getOverloadedOperator() == clang::OO_Equal)
+          return assignedTo(flow, into, made->getType()).loans.empty()
+                     ? Value{}
+                     : temporary(*made);
+        return element(flow, into, each);
+      }
+    return {};
+  }
+
+  [[nodiscard]] static Value temporary(const clang::Expr &made) {
+    Value value;
+    value.loans.push_back(
+        {.root = {.kind = RootKind::Temp, .base = &made}, .depth = 0});
+    return value;
+  }
+
+  /// The part that the initializer number `index` of an aggregate of class
+  /// `record`, which is at `whole`, makes.
+  [[nodiscard]] static Value partGiven(Value whole,
+                                       const clang::CXXRecordDecl &record,
+                                       std::size_t index) {
+    if (index < record.getNumBases())
+      return whole;
+    index -= record.getNumBases();
+    for (const clang::FieldDecl *field : record.fields()) {
+      if (field->isUnnamedBitField())
+        continue;
+      if (index-- == 0) {
+        for (Loan &loan : whole.loans)
+          loan.select(*field);
+        return whole;
+      }
+    }
+    return {};
+  }
+
+  /// Where `argument`, which `made` (a constructor's call, or one of a function
+  /// that makes an object from what it is given) is given, is afterwards: in
+  /// the member that the constructor moves it to.
+  [[nodiscard]] Value partMade(const Flow &flow, const Call &call,
+                               const clang::Expr &made,
+                               const Call::Argument &argument,
+                               unsigned depth = 0) {
+    const auto index =
+        static_cast<std::size_t>(&argument - call.arguments.data());
+    if (const auto *construct =
+            llvm::dyn_cast<clang::CXXConstructExpr>(&made)) {
+      const std::optional<const clang::FieldDecl *> field =
+          memberGiven(*construct->getConstructor(), made.getType(), index,
+                      argument.expression->getType());
+      if (!field.has_value())
+        return {};
+      Value whole = whereMade(flow, made, depth);
+      if (*field != nullptr)
+        for (Loan &loan : whole.loans)
+          loan.select(**field);
+      return whole;
+    }
+    // (`std::make_unique<Branch>(std::move(left), std::move(right))`.)
+    Value whole = whereMade(flow, made, depth);
+    if (CxxKinds::apart(made.getType()))
+      whole = whole.inside(/*apart=*/true);
+    const auto *owner =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            made.getType()->getAsCXXRecordDecl());
+    if (owner == nullptr)
+      return {};
+    const llvm::SmallVector<clang::QualType, 4> parts =
+        CxxKinds::typeArguments(*owner);
+    return makesPart(std::move(whole),
+                     CxxKinds::apart(made.getType()) && !parts.empty()
+                         ? parts.front()
+                         : made.getType(),
+                     call, index);
+  }
+
+  /// The part of an object of `type`, which is at `whole` and which the
+  /// library makes from the arguments of `call`, that argument `index` becomes.
+  [[nodiscard]] Value makesPart(Value whole, clang::QualType type,
+                                const Call &call, std::size_t index) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return {};
+    record = record->getDefinition();
+    const clang::QualType given = call.arguments[index].expression->getType();
+    if (record->isAggregate() && !isLibrary(*record))
+      return partGiven(std::move(whole), *record, index);
+    if (isLibrary(*record)) {
+      if (record->isAggregate() || call.arguments.size() != 2)
+        return {};
+      return partGiven(std::move(whole), *record, index);
+    }
+    std::optional<const clang::FieldDecl *> field;
+    for (const clang::CXXConstructorDecl *constructor : record->ctors()) {
+      if (constructor->isCopyOrMoveConstructor() ||
+          constructor->getMinRequiredArguments() > call.arguments.size() ||
+          constructor->getNumParams() < call.arguments.size())
+        continue;
+      // (Which one runs is not known here.)
+      const std::optional<const clang::FieldDecl *> one =
+          memberGiven(*constructor, type, index, given);
+      if (!one.has_value() || (field.has_value() && *field != *one))
+        return {};
+      field = one;
+    }
+    if (!field.has_value())
+      return {};
+    if (*field != nullptr)
+      for (Loan &loan : whole.loans)
+        loan.select(**field);
+    return whole;
+  }
+
+  /// The member to which `constructor`, of an object of `type`, moves its
+  /// parameter number `index`, an owner like `given`; null, in a base of it;
+  /// nothing, if it does not say.
+  [[nodiscard]] static std::optional<const clang::FieldDecl *>
+  memberGiven(const clang::CXXConstructorDecl &constructor,
+              clang::QualType type, std::size_t index, clang::QualType given,
+              unsigned depth = 0) {
+    if (index >= constructor.getNumParams() || depth > 4)
+      return std::nullopt;
+    const auto takes = [&](clang::QualType member) {
+      return CxxKinds::related(member, given) || takesOver(member, given);
+    };
+    // (`std::pair(key, std::move(value))`.)
+    if (isLibrary(constructor)) {
+      const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+      if (record == nullptr || constructor.getNumParams() != 2 ||
+          std::distance(record->field_begin(), record->field_end()) != 2)
+        return std::nullopt;
+      const clang::FieldDecl *field =
+          *std::next(record->field_begin(), static_cast<std::ptrdiff_t>(index));
+      return takes(field->getType()) ? std::optional(field) : std::nullopt;
+    }
+    const clang::FunctionDecl *defined = nullptr;
+    if (!constructor.hasBody(defined))
+      return std::nullopt;
+    const auto *body = llvm::cast<clang::CXXConstructorDecl>(defined);
+    const clang::ParmVarDecl *parameter =
+        body->getParamDecl(static_cast<unsigned>(index));
+    const auto gives = [&](const clang::Expr *from) {
+      const auto *moves =
+          llvm::dyn_cast<clang::CallExpr>(from->IgnoreImplicit());
+      const auto *named = moves == nullptr || !passesThrough(*moves)
+                              ? nullptr
+                              : llvm::dyn_cast<clang::DeclRefExpr>(
+                                    moves->getArg(0)->IgnoreParenImpCasts());
+      return named != nullptr && named->getDecl() == parameter;
+    };
+    for (const clang::CXXCtorInitializer *each : body->inits()) {
+      const auto *init = llvm::dyn_cast_or_null<clang::CXXConstructExpr>(
+          each->getInit() == nullptr ? nullptr
+                                     : each->getInit()->IgnoreImplicit());
+      if (init == nullptr)
+        continue;
+      for (unsigned i = 0; i < init->getNumArgs(); ++i) {
+        const clang::Expr *from = init->getArg(i)->IgnoreImplicit();
+        // (By value, into the parameter of the base's constructor.)
+        if (const auto *copy = llvm::dyn_cast<clang::CXXConstructExpr>(from);
+            copy != nullptr && copy->getNumArgs() > 0 && takes(copy->getType()))
+          from = copy->getArg(0)->IgnoreImplicit();
+        if (!gives(from))
+          continue;
+        if (each->isAnyMemberInitializer())
+          return init->getNumArgs() == 1 && takes(init->getType()) &&
+                         leavesAlone(body->getBody(), *each->getAnyMember())
+                     ? std::optional<const clang::FieldDecl *>(
+                           each->getAnyMember())
+                     : std::nullopt;
+        const std::optional<const clang::FieldDecl *> inner = memberGiven(
+            *init->getConstructor(), init->getType(), i, given, depth + 1);
+        if (!inner.has_value() || *inner == nullptr ||
+            !leavesAlone(body->getBody(), **inner))
+          return std::nullopt;
+        return static_cast<const clang::FieldDecl *>(nullptr);
+      }
+    }
+    return std::nullopt;
+  }
+
+  /// The body of a constructor neither names `member`, but to read through it,
+  /// nor gives the object away.
+  [[nodiscard]] static bool leavesAlone(const clang::Stmt *body,
+                                        const clang::FieldDecl &member) {
+    if (body == nullptr)
+      return true;
+    if (const auto *of = llvm::dyn_cast<clang::MemberExpr>(body);
+        of != nullptr &&
+        llvm::isa<clang::CXXThisExpr>(of->getBase()->IgnoreParenImpCasts()))
+      return llvm::isa<clang::FieldDecl>(of->getMemberDecl()) &&
+             of->getMemberDecl() != &member;
+    if (llvm::isa<clang::CXXThisExpr, clang::LambdaExpr>(body))
+      return false;
+    if (const auto *call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(body);
+        call != nullptr && (call->getOperator() == clang::OO_Arrow ||
+                            call->getOperator() == clang::OO_Star))
+      if (const auto *of = llvm::dyn_cast<clang::MemberExpr>(
+              call->getArg(0)->IgnoreParenImpCasts());
+          of != nullptr && of->getMemberDecl() == &member)
+        return true;
+    return llvm::all_of(body->children(), [&](const clang::Stmt *child) {
+      return leavesAlone(child, member);
+    });
   }
 
   /// The elements of the container `call` makes `argument` one of.
@@ -21353,10 +21610,18 @@ private:
                 parts.size() > 1 && !CxxKinds::related(parts[0], given)
             ? 1
             : 0;
-    if (part >= parts.size() || !(CxxKinds::related(parts[part], given) ||
-                                  takesOver(parts[part], given)))
+    if (part >= parts.size())
       return {};
-    return objectOf(flow, call).inside();
+    Value elements = objectOf(flow, call).inside();
+    if (CxxKinds::related(parts[part], given) || takesOver(parts[part], given))
+      return elements;
+    // (`all.emplace_back(name, std::move(child))`.)
+    return part == 0 &&
+                   CxxKinds::memberIs(*call.method, pointerType(call), "makes")
+               ? makesPart(std::move(elements), parts[0], call,
+                           static_cast<std::size_t>(&argument -
+                                                    call.arguments.data()))
+               : Value{};
   }
 
   /// Amendment 17: a borrow of what a pointer in the object at `place` owns
@@ -21372,32 +21637,71 @@ private:
 
   [[nodiscard]] bool rehomes(clang::QualType moved) {
     return !moved.isNull() && moved->getAsCXXRecordDecl() != nullptr &&
-           isLibrary(*moved->getAsCXXRecordDecl()) && kinds.movesPlainly(moved);
+           kinds.movesPlainly(moved);
+  }
+
+  /// `expression` names one object, however often it is read: through members
+  /// and owners alone, of `this` or of a variable that is no pointer.
+  [[nodiscard]] static bool onlyPlace(const clang::Expr *expression) {
+    if (expression == nullptr)
+      return false;
+    expression = expression->IgnoreParenImpCasts();
+    if (llvm::isa<clang::CXXThisExpr>(expression))
+      return true;
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(expression))
+      return llvm::isa<clang::FieldDecl>(member->getMemberDecl()) &&
+             !member->getType()->isPointerType() &&
+             !llvm::cast<clang::FieldDecl>(member->getMemberDecl())
+                  ->getType()
+                  ->isReferenceType() &&
+             onlyPlace(member->getBase());
+    if (const auto *of = llvm::dyn_cast<clang::CXXOperatorCallExpr>(expression))
+      return (of->getOperator() == clang::OO_Arrow ||
+              of->getOperator() == clang::OO_Star) &&
+             CxxKinds::apart(of->getArg(0)->getType()) &&
+             onlyPlace(of->getArg(0));
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(expression);
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    return variable != nullptr && !variable->getType()->isPointerType() &&
+           (llvm::isa<clang::ParmVarDecl>(variable) ||
+            !variable->getType()->isReferenceType());
   }
 
   /// Whether all that is borrowed through a pointer in the object at `from` is
   /// so in `into`. If `from` is not the `whole` of what the name says (an
   /// element, of which it may be another), it stays borrowed there too.
+  /// It is no other than `exact` if a member that is known, by which the borrow
+  /// went, says which it is.
   static bool follow(Flow &flow, const Loan &from, const Value &into,
-                     bool whole, llvm::SmallVectorImpl<Rehomed> &rehomed) {
+                     bool whole, llvm::SmallVectorImpl<Rehomed> &rehomed,
+                     bool exact = false) {
+    exact = exact && from.root.part != nullptr && from.depth == from.root.level;
     bool all = true;
     for (auto &[variable, borrow] : flow.borrows) {
       if (borrow.end.why != End::Why::None)
         continue;
       Loans kept;
       for (const Loan &loan : borrow.loans) {
-        const bool through =
-            loan.root.same(from.root) && loan.apartBelow(from.depth, 1);
+        // (A member of a struct that is moved: amendment 189.)
+        const bool member =
+            whole && from.depth == 0 && from.root.field == nullptr &&
+            loan.root.field != nullptr && loan.root.overlaps(from.root);
+        const bool through = (member || loan.root.same(from.root)) &&
+                             loan.apartBelow(from.depth, 1);
         const bool fits =
             through && llvm::all_of(into.loans, [&](const Loan &to) {
               return to.depth + loan.depth - from.depth <= Loan::Deepest;
             });
         all &= fits || !through;
-        if (!fits || !whole)
+        if (!fits || (!whole && !(exact && loan.root == from.root)))
           kept.push_back(loan);
         if (!fits)
           continue;
-        for (const Loan &to : into.loans)
+        for (Loan to : into.loans) {
+          if (member)
+            to.select(*loan.root.field);
           rehomed.push_back(
               {.borrow = variable,
                .loan = {.root = to.root,
@@ -21405,6 +21709,7 @@ private:
                         .apart = static_cast<std::uint8_t>(
                             to.apart | (static_cast<unsigned>(loan.apart) >>
                                         (from.depth + 1) << (to.depth + 1)))}});
+        }
       }
       borrow.loans = std::move(kept);
     }
@@ -21697,6 +22002,12 @@ private:
                   destination(flow, call, *expression, argument), rehomed);
       }
     }
+    if (call.object != nullptr && call.method != nullptr &&
+        call.method->getOverloadedOperator() == clang::OO_Equal)
+      for (const Call::Argument &argument : call.arguments)
+        (void)follow(flow, temporary(*argument.expression).loans.front(),
+                     assignedTo(flow, call, argument.expression->getType()),
+                     /*whole=*/true, rehomed);
     consumes(flow, call);
     closes(flow, call);
 
@@ -22677,11 +22988,11 @@ private:
         part->getType().isConstQualified())
       return;
     const Value from = object(flow, part);
-    const bool follows =
-        !into.loans.empty() && rehomes(part->getType()) &&
-        llvm::all_of(from.loans, [&](const Loan &loan) {
-          return follow(flow, loan, into, /*whole=*/false, rehomed);
-        });
+    const bool follows = !into.loans.empty() && rehomes(part->getType()) &&
+                         llvm::all_of(from.loans, [&](const Loan &loan) {
+                           return follow(flow, loan, into, /*whole=*/false,
+                                         rehomed, onlyPlace(part));
+                         });
     invalidate(flow, from, follows ? Ends::Itself : Ends::Into, End::Why::Moved,
                given->getExprLoc(), nullptr, part, nullptr, part->getType());
   }

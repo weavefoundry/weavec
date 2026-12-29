@@ -6,6 +6,7 @@
 // pointer to a function is never a borrow.
 #include <weavec.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <stdexcept>

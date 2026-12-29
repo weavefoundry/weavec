@@ -1125,15 +1125,15 @@ private:
                  ? "there is none to read"
                  : cat("the elements are 0 to ", std::to_string(count - 1));
     }
-    const bool text = access.getType()->isAnyCharacterType();
+    const bool characters = access.getType()->isAnyCharacterType();
     if (extent.from != Extent::From::Declared) {
       std::string last = cat("the last one is at '", extent.text, " - 1'");
       if (extent.from == Extent::From::Object)
         return last;
       return cat(last,
-                 text ? "; a NUL that is stored after a text is an "
-                        "element too: make room for '"
-                      : "; if one more is meant, make room for '",
+                 characters ? "; a NUL that is stored after a text is an "
+                              "element too: make room for '"
+                            : "; if one more is meant, make room for '",
                  extent.text, " + 1'");
     }
     const auto *field = llvm::dyn_cast<clang::FieldDecl>(extent.declared);
@@ -1153,9 +1153,18 @@ private:
                    field->getName().str(), "' has room for '",
                    room->getName().str(), "' of them, declare it '", annotation,
                    "(", room->getName().str(), ")'");
+    // (`v->items[v->n++] = item;`, after the block grew.)
+    if (const std::optional<Element> added = elementIn(access))
+      if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(
+              added->index->IgnoreParenImpCasts());
+          step != nullptr && step->getOpcode() == clang::UO_PostInc &&
+          text(*step->getSubExpr()) == extent.text)
+        return cat("count the new element before it is stored: '", extent.text,
+                   "++; ", text(*added->base), "[", extent.text,
+                   " - 1] = ...;'");
     if (extent.bytes && element != 1)
       return cat("the count is of bytes: divide it by the size of an element");
-    if (text)
+    if (characters)
       return cat("the last one is at '", extent.text,
                  " - 1'; a NUL that is stored after a text is an element too, "
                  "which the count has to include");

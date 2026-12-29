@@ -3613,7 +3613,7 @@ void load(const std::string &title) {
   auto doc = std::make_shared<Doc>();
   doc->title = title;
   doc->lines.push_back("...");
-  store(doc);  // from here on, others may hold it
+  store(std::move(doc));  // from here on, others hold it
 }
 ```
 

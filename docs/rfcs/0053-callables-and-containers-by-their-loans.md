@@ -2718,6 +2718,18 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      there when it runs) says to take the callable itself in place of the
      parameter: what the caller captures, the caller's object borrows. Test:
      `test/Safe/cxx-any-contents.cpp`.
+189. **Owners that become a part of something.** RFC 0052's amendments 17 and
+     134 keep a borrow of what a `std::unique_ptr` owns when the pointer goes
+     into a local or a container. They now follow it into a member of a struct
+     that is made there (`children_.push_back({std::move(child), size})`, a
+     `std::pair`, `emplace_back(name, std::move(child))`), of what
+     `std::make_unique` makes, and of an object whose constructor, with a body
+     that the unit has, moves its parameter to a member and leaves it there; and
+     with a struct that is moved whole, if the program wrote no move of it. What
+     is assigned is there after the assignment. A part that a path of members
+     and owners names (`std::move(top->left)`) is gone from where it was.
+     `std::map::emplace` is no such case: it drops what it is given where the
+     key is there. Test: `test/Safe/cxx-owners-in-parts.cpp`.
 
 ## Measured gates
 

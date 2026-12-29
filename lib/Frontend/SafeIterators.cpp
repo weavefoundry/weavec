@@ -1223,13 +1223,23 @@ private:
         llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(where.from);
     const clang::CXXMethodDecl *method =
         member != nullptr ? member->getMethodDecl() : nullptr;
-    // (A key of another type, `std::less<>`: neither takes one in C++20.)
     if (method == nullptr || member->getNumArgs() != 1 ||
-        method->isTemplateInstantiation() ||
         iterator(member->getArg(0)->getType()))
       return text;
     const std::string object = said(member->getCallee()->getSourceRange());
-    const std::string key = said(member->getArg(0)->getSourceRange());
+    std::string key = said(member->getArg(0)->getSourceRange());
+    // (A key of another type, `std::less<>`: neither takes one in C++20.)
+    if (method->isTemplateInstantiation()) {
+      const auto *map = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
+          method->getParent());
+      const auto keys = map == nullptr ? llvm::SmallVector<clang::QualType, 4>()
+                                       : CxxKinds::typeArguments(*map);
+      const clang::CXXRecordDecl *made =
+          keys.empty() ? nullptr : keys.front()->getAsCXXRecordDecl();
+      if (made == nullptr || !isLibrary(*made))
+        return text;
+      key = shownType(keys.front(), ast) + "(" + key + ")";
+    }
     const std::string base =
         object.substr(0, object.size() - method->getName().size());
     if (eraser != nullptr)
