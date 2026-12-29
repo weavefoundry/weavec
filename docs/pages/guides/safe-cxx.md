@@ -24,7 +24,7 @@ moved:
   threads: /guides/safe-cxx/threads/
   coming-from-rust: /guides/safe-cxx/patterns/#coming-from-rust
   tasks-that-own-their-input: /guides/safe-cxx/threads/#give-each-task-its-own-data
-  readers-of-a-const-local-and-a-local-lent-to-one-worker: /guides/safe-cxx/threads/#lend-a-local
+  readers-of-a-const-local-and-a-local-lent-to-one-worker: /guides/safe-cxx/threads/#lend-a-local-a-parameter-or-a-member
   a-queue-a-class-that-locks-its-members: /guides/safe-cxx/threads/#put-the-lock-and-the-data-in-one-class
   a-class-that-owns-its-worker-thread: /guides/safe-cxx/threads/#a-class-with-its-own-thread
   a-pool-that-takes-tasks: /guides/safe-cxx/threads/#a-pool

@@ -36,12 +36,12 @@ public:
   /// Whether the pointer `expression`, or what the place `expression` holds,
   /// may be the end of an array.
   bool mayEnd(const clang::Expr &expression);
-  /// Whether `call` of a function of the library keeps the pointer that is its
+  /// Whether `expression`, a call of the library, keeps the pointer that is its
   /// argument `index` (after the object it calls a member function of) where
   /// it is read as a pointer to an object: an element of a container, a member
   /// of an object that it makes, a parameter of a function of the program that
   /// it calls.
-  [[nodiscard]] static bool keepsObject(const clang::Expr &call,
+  [[nodiscard]] static bool keepsObject(const clang::Expr &expression,
                                         unsigned index);
   /// Whether `expression` names a pointer that a declaration of the program
   /// says points to an object: a member or a global.

@@ -991,6 +991,14 @@ building it and from what S0 and the gates found. They override the body.
     arguments. A value (`std::string` from `names[0]`) holds nothing. The error
     is `stale-borrow`, at the operand that is borrowed, and names the call that
     may end it; its fix is a local. Test `test/Safe/cxx-operands.cpp`.
+29. **What a map takes for certain (amendment 17).** `insert_or_assign` puts
+    what it is given at the key in either case, where `emplace` and
+    `try_emplace` may destroy or leave it. So it is one of the table's
+    `takes(...)`, and a borrow of what a moved `std::unique_ptr` owns goes on as
+    one of the map's: `File &made = *file; files_.insert_or_assign(name,
+    std::move(file)); return made;`. What stood at the key before is destroyed,
+    and every borrow into the map ends, as before. Test
+    `test/Safe/cxx-map-takes.cpp`.
 
 ## Measured gates
 

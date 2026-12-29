@@ -135,7 +135,7 @@ void both(struct node *WEAVEC_OWNED *head, struct list *l);
 void overlapping(struct list *l, struct pair *p) {
   // CHECK: ownership-slots.c:[[@LINE+1]]:{{[0-9]+}}: error: 'l' and '&l->head' overlap, and 'both' may change owners through argument 1 [weavec-safe:call-alias]
   both(&l->head, l);
-  // CHECK: ownership-slots.c:[[@LINE+1]]:{{[0-9]+}}: error: '&p->a' and '&p->a' overlap, and 'swap' may change owners through argument 1 [weavec-safe:call-alias]
+  // (Exchanged with itself, it is what it was: amendment 212.)
   swap(&p->a, &p->a);
   if (p->a)
     // CHECK: ownership-slots.c:[[@LINE+1]]:{{[0-9]+}}: error: '&p->a->next' and '&p->a' overlap, and 'swap' may change owners through argument 1 [weavec-safe:call-alias]

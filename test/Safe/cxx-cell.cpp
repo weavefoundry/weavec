@@ -99,8 +99,9 @@ void sentConst(std::shared_ptr<const Texts> texts) {
 }
 void sentView(const Texts &texts) {
   const auto view = texts.read();
-  // CHECK: [[#@LINE+1]]:24: error: {{.*}} [weavec-safe:thread-s
   std::jthread worker([view] { (void)view->size(); });
+  // CHECK: [[#@LINE+1]]:22: error: {{.*}} [weavec-safe:thread-lent]
+  const auto again = texts.read();
 }
 // CHECK: [[#@LINE+1]]:13: error: every thread can reach the global 'everyone'{{.*}} [weavec-safe:thread-share]
 const Texts everyone;

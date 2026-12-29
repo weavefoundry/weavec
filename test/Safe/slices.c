@@ -18,13 +18,12 @@ void advance(struct bytes *r) {
 static struct bytes skip(struct bytes b, size_t n) { b.p += n; b.len -= n; return b; }
 void skip_two(struct bytes *r) { *r = skip(*r, 2); }
 void first(struct bytes *r) { *r = (struct bytes){r->p, 1}; }
+// Of another: a caller sees that `r` holds what `q` did (amendment 5).
 void of_another(struct bytes *r, struct bytes *q) {
-// expected-error@+1 {{'q' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
   *r = *q;
 }
 void through_a_local(struct bytes *r, struct bytes *q) {
   struct bytes b = *q;
-// expected-error@+1 {{'q' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
   *r = b;
 }
 void sometimes(struct bytes *r, const unsigned char *WEAVEC_COUNTED_BY(n) p, size_t n, bool c) {
@@ -55,10 +54,9 @@ bool next(struct bytes *WEAVEC_KEPT_BY(out) r, struct bytes *out) {
   r->len -= 1;
   return true;
 }
-bool unsaid(struct bytes *r, struct bytes *out) {
+bool whole(struct bytes *WEAVEC_KEPT_BY(out) r, struct bytes *out) {
   if (r->len < 1)
     return false;
-// expected-error@+1 {{'r' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
   *out = *r;
   return true;
 }

@@ -707,6 +707,7 @@ Most of what Rust says in types, Safe C++ says with the standard library:
 | `Mutex<T>`                                | A class with a `std::mutex` that guards its other members                                                           |
 | `RwLock<T>`                               | The same, with `std::shared_mutex`                                                                                  |
 | `thread::scope`                           | A `std::jthread` that is a local                                                                                    |
+| `split_at_mut`, `chunks_mut`              | `weavec::split_at`, `weavec::chunks` in [`<weavec/parts.h>`](/guides/safe-cxx/threads/#give-each-task-its-own-data) |
 | `async fn`, `.await`                      | A coroutine that returns a `weavec::task<T>`, `co_await` ([Coroutines](/guides/safe-cxx/coroutines/))               |
 | `join!`, `JoinSet`, `timeout`             | `weavec::all`, `weavec::scope`, `weavec::with_timeout`                                                              |
 | `tokio::spawn`, `spawn_local`             | `weavec::spawn`, for a task that owns what it uses                                                                  |

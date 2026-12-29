@@ -40,16 +40,15 @@ int bad7(size_t (*read)(void *, unsigned char *, size_t)) {
   struct decoder d; init6(&d, s); free(t); return more(&d); }
 int ok2(struct source src) { struct decoder d; init(&d, src); return more(&d); }
 int ok3(void *user) { struct source s = {NULL, user}; struct decoder d; init(&d, s); return more(&d); }
-// expected-error@+1 {{'src' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
-void bad8(struct decoder *d, const struct source *WEAVEC_KEPT_BY(d) src) { d->src = *src; }
+// (What `*src` holds: amendment 5.)
+void ok5(struct decoder *d, const struct source *WEAVEC_KEPT_BY(d) src) { d->src = *src; }
 struct plain { int a; };
 // expected-error@+1 {{WEAVEC_KEPT_BY is on 'p', which is no pointer that is borrowed, nor a struct that holds one [weavec-safe:bad-annotation]}}
 void bad9(struct decoder *d, struct plain WEAVEC_KEPT_BY(d) p) { d->n = p.a; }
 static struct source kept;
 // expected-error@+1 {{'src' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
 void bad10(struct decoder *d, struct source WEAVEC_KEPT_BY(d) src) { kept = src; (void)d; }
-// expected-error@+1 {{'e' is borrowed for this call and cannot be passed to 'init', which keeps it in a struct that is not this function's [weavec-safe:escape]}}
-void bad11(struct decoder *d, struct decoder *e) { init(d, e->src); }
+void ok6(struct decoder *d, struct decoder *e) { init(d, e->src); }
 void bad12(struct decoder *d, void *user);
 void bad12(struct decoder *d, void *user) { d->src = (struct source){NULL, user}; }
 struct decoder *WEAVEC_OWNED ok4(void *user WEAVEC_LIFETIMEBOUND) { struct decoder *d = calloc(1, sizeof *d); if (d) init(d, (struct source){NULL, user}); return d; }

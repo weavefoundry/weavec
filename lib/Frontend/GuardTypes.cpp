@@ -565,8 +565,13 @@ private:
         index ? unit.takenElements[*index] : SafeUnit::TakenElement{};
     if (taken.taken == SafeUnit::Taken::Filled) {
       llvm::IRBuilder<> builder(&call);
-      builder.CreateStore(llvm::Constant::getNullValue(call.getType()),
-                          element);
+      llvm::Constant *null = llvm::Constant::getNullValue(call.getType());
+      if (taken.owners.empty())
+        builder.CreateStore(null, element);
+      for (const std::uint64_t offset : taken.owners)
+        builder.CreateStore(
+            null, builder.CreatePtrAdd(
+                      element, llvm::ConstantInt::get(module.i64, offset)));
       eraseMarker(call, element);
       return;
     }

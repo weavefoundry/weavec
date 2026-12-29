@@ -787,12 +787,15 @@ struct OwnerSummary {
            std::set<std::vector<std::uintptr_t>>>
       given;
   /// The parameters that what it returns, other than null, is below on some
-  /// path; `unlent`, on some path it is not known to be below any (RFC 0061
-  /// amendment 6).
+  /// path; `unlent`, on some path it is not known to be below any, or only
+  /// those (RFC 0061 amendment 6).
   std::set<unsigned> lends;
   bool unlent = false;
   /// Where it first returns what is below each.
   std::map<unsigned, clang::SourceLocation> lentAt;
+  /// The parameters of which it keeps what they own in a WEAVEC_BORROWED member
+  /// of what another, the second, points to, and where it does first.
+  std::map<std::pair<unsigned, unsigned>, clang::SourceLocation> fills;
   /// The parameter that what it returns, other than null, is what that points
   /// to or a block that this leads to through owners, on every path;
   /// `astray`, on some path it is not known to be (RFC 0043 amendment 102).
@@ -826,6 +829,23 @@ ZeroArguments zeroArguments(const clang::CallExpr &call,
                             const clang::ASTContext &ast,
                             const clang::FunctionDecl *caller = nullptr,
                             ZeroArguments given = 0);
+
+/// Whether an object of `type` has an owner in its bytes, or its members are
+/// not known: a borrow of what an owner owns ends with the object.
+[[nodiscard]] bool holdsOwner(clang::QualType type,
+                              const clang::ASTContext &ast);
+
+/// RFC 0069 amendment 6: the parameters of the functions that the file defines
+/// which are used only to read and to write what they point to: no pointer to a
+/// part of it is in what the function returns or keeps (`SafeUnit::onlyHeld`,
+/// and `seenAsBytes`).
+void findOnlyHeld(clang::ASTContext &ast, SafeUnit &unit);
+
+/// Amendment 212: whether the function of the file that `call` calls does
+/// nothing but copy what its parameters `one` and `other` point to between
+/// them, each part to the same part: a swap.
+[[nodiscard]] bool exchanges(const clang::CallExpr &call, unsigned one,
+                             unsigned other, const clang::ASTContext &ast);
 /// Those of `zeros` that `function` never changes.
 ZeroArguments keptZeros(const clang::FunctionDecl &function,
                         ZeroArguments zeros, const clang::ASTContext &ast);

@@ -32,8 +32,8 @@ class Worker {
   std::vector<std::string> names_;
 
 public:
-  void start() {
-    std::jthread t([this] { names_.push_back("x"); }); // expected-error {{'this' is shared with a thread, and 'Worker' is not safe to share [weavec-safe:thread-share]}}
+  std::jthread start() {
+    return std::jthread([this] { names_.push_back("x"); }); // expected-error {{'this' is shared with a thread, and 'Worker' is not safe to share [weavec-safe:thread-share]}} expected-error {{what is returned may hold a borrow of 'this object', and its type 'std::jthread' does not show it [weavec-safe:escape]}}
   }
 };
 class Tally {
@@ -45,8 +45,8 @@ public:
     std::jthread t([this] { ++hits_; });
   }
 };
-void readParameter(const std::vector<int> &data) {
-  std::jthread t([&data] { (void)data.size(); }); // expected-error {{'data' is shared with a thread, and 'std::vector<int>' is not safe to share [weavec-safe:thread-share]}}
+std::jthread readParameter(const std::vector<int> &data) {
+  return std::jthread([&data] { (void)data.size(); }); // expected-error {{'data' is shared with a thread, and 'std::vector<int>' is not safe to share [weavec-safe:thread-share]}} expected-error {{what is returned may hold a borrow of 'data', and its type 'std::jthread' does not show it [weavec-safe:escape]}}
 }
 void shareLocked(Locked &locked) {
   std::jthread t([&locked] { locked.add(1); });
@@ -64,8 +64,8 @@ void constLocal() {
 void pointerFromMemory(Plain **slot) {
   std::jthread a([p = *slot] { ++p->count; }); // expected-error {{'p' is shared with a thread, and 'Plain' is not safe to share [weavec-safe:thread-share]}}
 }
-void viewOfParameter(std::string_view text) {
-  std::jthread a([text] { (void)text.size(); }); // expected-error {{'text' is shared with a thread, and 'std::string_view' is not safe to share [weavec-safe:thread-share]}}
+std::jthread viewOfParameter(std::string_view text) {
+  return std::jthread([text] { (void)text.size(); }); // expected-error {{'text' is shared with a thread, and 'std::string_view' is not safe to share [weavec-safe:thread-share]}} expected-error {{what is returned may hold a borrow of what 'text' holds, and its type 'std::jthread' does not show it [weavec-safe:escape]}}
 }
 void snapshots() {
   auto config = std::make_shared<Plain>();

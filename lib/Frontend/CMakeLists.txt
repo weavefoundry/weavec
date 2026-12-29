@@ -48,6 +48,7 @@ weavec_add_library(
           # RFC 0043: ownership's rules.
           SafeNames.cpp
           SafeOwnership.cpp
+          SafeParts.cpp
           SafeElements.cpp
           SafeComplete.cpp
           SafeConst.cpp
@@ -68,6 +69,8 @@ weavec_add_library(
           SafePositions.cpp
           SafeRefills.cpp
           SafeSpelling.cpp
+          SafeSwaps.cpp
+          SafeHeld.cpp
           SafeTags.cpp
           SafeThreads.cpp
           SafeTypes.cpp

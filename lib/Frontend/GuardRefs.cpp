@@ -1129,6 +1129,16 @@ void recordReferences(ModuleContext &module, llvm::Module &ir) {
   keepHolders(ir);
   llvm::MDNode *passed =
       module.options.safe != nullptr ? fact(PassedFact) : nullptr;
+  // (RFC 0043 amendment 216: a reference that no store marks.)
+  if (module.options.safe != nullptr)
+    for (llvm::Function &function : ir)
+      if (!function.isDeclaration() &&
+          function.getReturnType()->isPointerTy() &&
+          module.options.safe->marksResult.contains(function.getName()))
+        for (llvm::BasicBlock &block : function)
+          if (auto *leave =
+                  llvm::dyn_cast<llvm::ReturnInst>(block.getTerminator()))
+            markEarly(*leave, leave->getReturnValue());
   for (llvm::Function &function : ir)
     if (!skips(function)) {
       const FastCode code = fastCodeOf(module, function);

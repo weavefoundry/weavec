@@ -1062,20 +1062,20 @@ WEAVEC_RT_SLOW void __weavec_rt_limit_fail(uintptr_t address, uint64_t width,
 
 /* What the bounds [lo, hi) of a pointer say of an access outside them: a null
  * pointer has none. */
-static int nullBounds(uintptr_t address, uint64_t width, uintptr_t lo,
-                      uintptr_t hi, const struct __weavec_rt_site *site) {
-  if (lo != 0 || hi != 0)
-    return 0;
-  weavecRtFail("null-dereference", address, width, site);
-  return 1;
+static __attribute__((noinline)) void
+boundsFail(uintptr_t address, uint64_t width, uintptr_t lo, uintptr_t hi,
+           const struct __weavec_rt_site *site) {
+  if (lo == 0 && hi == 0)
+    weavecRtFail("null-dereference", address, width, site);
+  else
+    weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer",
+                       address, width, lo, hi, site);
 }
 
 WEAVEC_RT_SLOW void __weavec_rt_bounds_fail(uintptr_t address, uint64_t width,
                                             uintptr_t lo, uintptr_t hi,
                                             const struct __weavec_rt_site *site) {
-  if (!nullBounds(address, width, lo, hi, site))
-    weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer",
-                       address, width, lo, hi, site);
+  boundsFail(address, width, lo, hi, site);
 }
 
 /* RFC 0056 section 5: outside a found bound. */
@@ -1083,11 +1083,6 @@ WEAVEC_RT_SLOW void
 __weavec_rt_found_fail(uintptr_t address, uint64_t width, uintptr_t lo,
                        uintptr_t hi, const struct __weavec_rt_site *site,
                        const struct __weavec_rt_question *question) {
-  /* (RFC 0056 amendment 74: a pointer that is only copied may be to a block
-   * that was released: it reaches that block's bytes alone, RFC 0058.) */
-  if (site != NULL && (site->flags & WeavecRtSiteBelieved) != 0 &&
-      weavecRtBoundRecord(address) == 2)
-    return;
   weavecRtFailFound(address, width, lo, hi, site, question);
 }
 

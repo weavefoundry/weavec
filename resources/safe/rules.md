@@ -5152,15 +5152,16 @@ If code outside the rules looks after a global, mark it `WEAVEC_GUARDED`. The au
 
 ### `this` in a thread
 
-The class has to lock its members.
+A thread that outlives the function shares the object with everyone who has it. The class has to lock its members.
 
 ```cpp rejected
 class Worker {
   std::vector<std::string> names_;
+  std::jthread thread_;
 public:
-  void start() {
-    std::jthread t([this] { names_.push_back("x"); });
-  }
+  Worker() : thread_([this] { names_.push_back("x"); }) {}
+  Worker(const Worker &) = delete;
+  Worker &operator=(const Worker &) = delete;
 };
 ```
 
@@ -5179,6 +5180,8 @@ public:
 };
 ```
 
+A thread that ends before the function does needs no lock: it [borrows the members](#thread-lent) that it uses.
+
 ### Derived classes
 
 An object behind a pointer to a base class may be of any class derived from it, so each of these has to be shareable too. The compiler checks those of the same file. `weavec check` and the link check those of the other files, and name the class and the member:
@@ -5190,22 +5193,26 @@ counting.cpp:8:15: note: 'text_' could be changed by two threads with no lock; g
 
 ### Parameters
 
-A thread does not borrow a parameter, since the caller may be using it. Take a `std::shared_ptr<const T>`, or start the thread where the data is a local.
+A thread may borrow what a parameter refers to if it ends before the function does: a local of the function holds the thread object.
+
+```cpp accepted
+void scan(const std::vector<int> &data) {
+  std::jthread a([&data] { (void)data.size(); });
+  std::jthread b([&data] { (void)data.front(); });
+}
+```
+
+A thread that goes on after the function has to share the data, since the caller may change it or end it.
 
 ```cpp rejected
-void scan(const std::vector<int> &data) {
-  std::jthread reader([&data] { (void)data.size(); });
+std::jthread scan(const std::vector<int> &data) {
+  return std::jthread([&data] { (void)data.size(); });
 }
 ```
 
 ```cpp accepted
-void scan(std::shared_ptr<const std::vector<int>> data) {
-  std::jthread reader([data] { (void)data->size(); });
-}
-void readers() {
-  const std::vector<int> data{1, 2, 3};
-  std::jthread a([&data] { (void)data.size(); });
-  std::jthread b([&data] { (void)data.front(); });
+std::jthread scan(std::shared_ptr<const std::vector<int>> data) {
+  return std::jthread([data] { (void)data->size(); });
 }
 ```
 
@@ -5323,7 +5330,7 @@ Design: [RFC 0046](/rfcs/0046-thread-safety/), and [RFC 0067](/rfcs/0067-threads
 
 ## thread-lent
 
-While a thread borrows a local, the function leaves it alone.
+While a thread borrows a local, a parameter or a member, the function leaves it alone.
 
 ```cpp rejected
 std::size_t used_meanwhile() {
@@ -5352,6 +5359,76 @@ std::size_t scoped_worker() {
 It also comes back after `join()`, after `get()` or `wait()` on a `std::async` future, and after a loop that joins every thread of a container.
 
 If the thread only reads the local, the function and other threads can read it too. Nobody can write it.
+
+### Parts of an array
+
+A thread that has a part of an array leaves the rest to the others. The parts have to be cut in a way that shows that they share no element, as `<weavec/parts.h>` does:
+
+```cpp accepted
+#include <weavec/parts.h>
+
+void twice(std::vector<int> &values, std::size_t size) {
+  std::vector<std::jthread> team;
+  for (std::size_t i = 0; i < 4; ++i)
+    team.emplace_back([part = weavec::chunk(values, i, size)] {
+      for (int &value : part)
+        value *= 2;
+    });
+}
+```
+
+`weavec::chunks(values, size)` gives all the parts to a range-based `for`, and `weavec::split_at(values, n)` cuts the array in two. `first(n)` and `subspan(n)` of a `std::span` are apart too, if `n` is one number that nothing changes in between, and so are `subspan(i * size, size)` in the turns of a loop that counts a 64-bit `i`. A thread that is given the whole array and the numbers `begin` and `end` has all of it:
+
+```cpp rejected
+void twice(std::vector<int> &values) {
+  const std::size_t half = values.size() / 2;
+  std::jthread worker([&values, half] {
+    for (std::size_t i = 0; i < half; ++i)
+      values[i] *= 2;
+  });
+  for (std::size_t i = half; i < values.size(); ++i)
+    values[i] *= 2;
+}
+```
+
+### Parameters and members
+
+What a parameter refers to is lent like a local, and so is a member of the object that a member function runs on, to a thread that a local of the function holds:
+
+```cpp accepted
+class Table {
+  std::vector<double> prices_;
+  std::vector<std::string> names_;
+public:
+  void sort() {
+    std::jthread worker([this] { std::ranges::sort(prices_); });
+    std::ranges::sort(names_);
+  }
+};
+
+double sum(const std::vector<double> &values) {
+  const std::size_t half = values.size() / 2;
+  auto first = std::async(std::launch::async, [&values, half] {
+    double sum = 0;
+    for (std::size_t i = 0; i < half; ++i)
+      sum += values[i];
+    return sum;
+  });
+  double sum = 0;
+  for (std::size_t i = half; i < values.size(); ++i)
+    sum += values[i];
+  return first.get() + sum;
+}
+```
+
+A caller may pass one object for two parameters. So while a thread writes what one refers to, the function leaves alone what another could share with it, and calls no function it was given:
+
+```cpp rejected
+void fill(std::span<int> out, std::span<const int> in) {
+  std::jthread worker([out] { out[0] = 1; });
+  (void)in[0];
+}
+```
 
 ### Two threads that write
 

@@ -815,6 +815,9 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.classMember("std::vector", "moves", "resize"));
   EXPECT_TRUE(table.classMember("std::vector", "takes", "push_back"));
   EXPECT_FALSE(table.classMember("std::map", "takes", "emplace"));
+  EXPECT_TRUE(table.classMember("std::map", "takes", "insert_or_assign"));
+  EXPECT_TRUE(
+      table.classMember("std::unordered_map", "takes", "insert_or_assign"));
   EXPECT_TRUE(table.functionIs("std::sort", "moves"));
   EXPECT_TRUE(table.functionIs("std::remove", "writes"));
   EXPECT_TRUE(table.functionIs("std::copy", "fills"));
@@ -867,6 +870,19 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
     EXPECT_TRUE(table.classIs(name, "shareable")) << name;
   EXPECT_FALSE(table.classIs("std::vector", "shareable"));
   EXPECT_TRUE(table.classIs("weavec::cell", "unsynchronized"));
+  // Its amendment 57: parts of one array.
+  EXPECT_TRUE(table.functionIs("weavec::split_at", "halves"));
+  EXPECT_TRUE(table.functionIs("weavec::chunk", "part"));
+  EXPECT_TRUE(table.functionIs("weavec::chunks", "parts"));
+  for (const char *name :
+       {"weavec::split_at", "weavec::chunk", "weavec::chunks"}) {
+    EXPECT_TRUE(table.functionIs(name, "reads")) << name;
+    EXPECT_TRUE(table.functionIs(name, "reaches")) << name;
+  }
+  EXPECT_TRUE(table.functionIs("std::min", "least"));
+  EXPECT_FALSE(table.functionIs("std::max", "least"));
+  EXPECT_TRUE(table.classMember("std::span", "heads", "first"));
+  EXPECT_TRUE(table.classMember("std::span", "tails", "subspan"));
   std::string error;
   const auto parsed =
       LibrarySpec::parse("class a : thread, joins(j, k), detaches(d);\n"

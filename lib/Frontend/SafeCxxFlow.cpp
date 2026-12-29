@@ -33,6 +33,7 @@
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
+#include "SafeParts.h"
 
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/ExprCXX.h"
@@ -481,6 +482,9 @@ struct MemberFacts {
   /// Amendment 93: its result, a reference, a pointer or a view, points only
   /// into `*this`, or where the views in it do (or is null).
   bool returnsOwn = false;
+  /// Amendment 180: it points into what a pointer or a view kept in memory
+  /// leads to (`return at_->value;`), or is null.
+  bool returnsHeld = false;
   /// It may call, or destroy, a polymorphic object it holds or is given,
   /// which reaches what that was made from (amendment 57).
   bool runs = false;
@@ -522,12 +526,26 @@ using Place = std::pair<const clang::VarDecl *, const clang::FieldDecl *>;
 /// RFC 0046 §5: a local a thread object has been lent, to write or to read,
 /// at a thread start.
 struct Lend {
+  /// Null for `*this` (amendment 56).
   const clang::VarDecl *local = nullptr;
   bool write = true;
   clang::SourceLocation at;
   /// Amendment: only the element at this loop counter's value, which each
   /// iteration of its loop lends anew from the same capture.
   const clang::VarDecl *slot = nullptr;
+  /// Amendment 57: only this part of the array.
+  ArrayParts::Given part = {};
+  /// Only its elements, through a view that the thread was given.
+  bool elements = false;
+  /// Of `auto [low, high]`, which `local` then is, only this name.
+  const clang::BindingDecl *half = nullptr;
+  /// Amendment 56: it is the caller's (`*this`, or what a parameter refers
+  /// to), to which other parameters may refer too: an object of this type.
+  clang::QualType given = {};
+  /// Only these members of `*this`; all of it, if there are none.
+  llvm::SmallVector<const clang::FieldDecl *, 2> members = {};
+  /// What holds it has given the result away (`std::future::share`).
+  bool kept = false;
   bool operator==(const Lend &) const = default;
 };
 using Lends = llvm::SmallVector<std::pair<const clang::VarDecl *, Lend>, 2>;
@@ -845,7 +863,7 @@ public:
     found.returnsPart = found.returns;
     if (kinds.tracked(type) || CxxKinds::pointerLike(type))
       found.returnsReached.emplace();
-    found.returnsOwn = found.returns.has_value();
+    found.returnsOwn = found.returnsHeld = found.returns.has_value();
     observed = &found;
     found.known = run();
     observed = nullptr;
@@ -872,6 +890,12 @@ private:
   /// RFC 0073: the function is a coroutine.
   bool suspendable;
   clang::ParentMap parents;
+  /// RFC 0046, amendment 57.
+  ArrayParts arrayParts{
+      ast, function, parents,
+      [this](const clang::ForStmt &loop, const clang::VarDecl &counter) {
+        return countsBy(loop, counter);
+      }};
   const clang::CFG *graph = nullptr;
   /// Where `facts` keeps what it finds.
   MemberFacts *observed = nullptr;
@@ -2922,6 +2946,15 @@ private:
             through(flow, call.object, namesView,
                     call.method != nullptr &&
                         CxxKinds::givesApart(*call.method, pointerType(call)));
+        // Amendment 180: `*list.begin()`, of an iterator of the program's that
+        // keeps a pointer: its body says that the result is what the pointer
+        // leads to, and no place in the iterator.
+        if (own.has_value() && call.method != nullptr &&
+            !isLibrary(*call.method) && kinds.tracked(objectType(call)) &&
+            // (One that owns something may point into that.)
+            !kinds.holdsOwners(objectType(call)) &&
+            !kinds.erased(objectType(call)) && own->returnsHeld)
+          given = viewOf(flow, objectOf(flow, call));
       }
       // RFC 0052 §3: a view a member function returns by value, whose type
       // could name nothing the object owns (a token's text, of a parser that
@@ -3752,7 +3785,7 @@ private:
 
   [[nodiscard]] static bool standardFunction(const Call &call,
                                              llvm::StringRef trait) {
-    if (call.callee == nullptr || !isStandard(*call.callee))
+    if (call.callee == nullptr || !isLibrary(*call.callee))
       return false;
     const core::LibrarySpec &table = core::LibrarySpec::shipped();
     if (!llvm::isa<clang::CXXMethodDecl>(call.callee))
@@ -5622,6 +5655,11 @@ private:
     const auto outside = [](const Loan &loan) {
       return loan.root.kind != RootKind::This;
     };
+    if (value.shared || (value.loans.empty() && !value.reference) ||
+        llvm::any_of(value.loans, [&](const Loan &loan) {
+          return outside(loan) || !loan.root.beyond;
+        }))
+      observed->returnsHeld = false;
     if (value.loans.empty() || llvm::any_of(value.loans, outside)) {
       observed->returnsOwn = false;
       observed->returnsReached.reset();
@@ -5855,6 +5893,10 @@ private:
     const auto *callee = llvm::dyn_cast<clang::FunctionDecl>(
         argument.parameter->getDeclContext());
     const clang::QualType given = argument.expression->getType();
+    // (`weavec::chunk(v, i, size)` says where elements are.)
+    if (callee != nullptr && standardFunction(call, "reaches") &&
+        standardFunction(call, "reads") && onlyReaches(call))
+      return Change::Nothing;
     if (callee == nullptr || !isStandard(*callee) || given->isPointerType())
       return Change::Everything;
     const bool reads = standardFunction(call, "reads");
@@ -11070,6 +11112,31 @@ private:
            facts->leaves.empty();
   }
 
+  /// Amendment 179: `Iterator begin() { return Iterator(head_.get()); }`: the
+  /// constructor of a class that owns nothing, which only keeps what it is
+  /// given, of the object that a function that is not `const` returns. It gives
+  /// access, as `return head_.get();` does.
+  [[nodiscard]] bool returnsIterator(const Call &call, bool constructs,
+                                     const clang::Expr &expression) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&enclosing());
+    const auto *made =
+        llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(call.callee);
+    if (!constructs || made == nullptr || method == nullptr ||
+        method->isConst() || !made->getParent()->hasTrivialDestructor() ||
+        kinds.holdsOwners(ast.getCanonicalTagType(made->getParent())))
+      return false;
+    if (const std::optional<MemberFacts> facts = factsOf(*made);
+        !facts.has_value() || facts->runs || facts->changesGiven ||
+        facts->changesHeld)
+      return false;
+    const clang::Stmt *up = parents.getParentIgnoreParens(&expression);
+    while (llvm::isa_and_nonnull<
+           clang::ImplicitCastExpr, clang::CXXFunctionalCastExpr,
+           clang::ExprWithCleanups, clang::MaterializeTemporaryExpr>(up))
+      up = parents.getParentIgnoreParens(up);
+    return llvm::isa_and_nonnull<clang::ReturnStmt>(up);
+  }
+
   /// Amendment 62: a constructor of the program, called in `call` or by the
   /// library's function that makes an object from its arguments
   /// (`std::make_unique`, `emplace_back`), may change what a view it is given
@@ -14332,6 +14399,8 @@ private:
     const clang::VarDecl *local = nullptr;
     const clang::FieldDecl *member = nullptr;
     bool replaces = false;
+    /// The function returns it.
+    bool returned = false;
   };
 
   [[nodiscard]] static bool contains(const clang::Stmt *statement,
@@ -14374,7 +14443,7 @@ private:
       if (const clang::VarDecl *variable = variableOf(*named);
           variable != nullptr && ownLocal(*variable) &&
           !variable->getType()->isReferenceType() &&
-          kinds.holdsThread(variable->getType()))
+          kinds.holdsRun(variable->getType()))
         return {.kind = Holder::Local,
                 .local = variable->getCanonicalDecl(),
                 .replaces = replaces};
@@ -14420,8 +14489,14 @@ private:
       }
       if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(up)) {
         const clang::Expr *object = member->getImplicitObjectArgument();
-        if (contains(object, &start))
+        if (contains(object, &start)) {
+          // (`std::async(...).share()`: what that returns waits for it.)
+          if (kinds.holdsRun(member->getType()) && member->isPRValue()) {
+            at = up;
+            continue;
+          }
           return {.kind = Holder::Temporary};
+        }
         return holderFor(object, false);
       }
       if (const auto *operation =
@@ -14430,8 +14505,10 @@ private:
           operation->getNumArgs() == 2 &&
           !contains(operation->getArg(0), &start))
         return holderFor(operation->getArg(0), true);
-      return llvm::isa<clang::Expr>(up) ? Start{}
-                                        : Start{.kind = Holder::Temporary};
+      if (llvm::isa<clang::Expr>(up))
+        return {};
+      return {.kind = Holder::Temporary,
+              .returned = llvm::isa<clang::ReturnStmt>(up)};
     }
     return {};
   }
@@ -14446,8 +14523,30 @@ private:
   /// object, of an immutable one, or of a local, which is lent.
   void cross(Flow &flow, const Value &value, clang::QualType type, bool write,
              clang::SourceLocation at, const std::string &what,
-             const Start &holder, const clang::VarDecl *slot = nullptr) {
+             const Start &holder, const clang::VarDecl *slot = nullptr,
+             const clang::Expr *view = nullptr,
+             const clang::BindingDecl *half = nullptr) {
     type = type.getNonReferenceType();
+    // Amendment 57: the part of `variable`, or of the member, that is lent.
+    const bool elementsOnly =
+        view != nullptr && CxxKinds::tableIs(type, "checked");
+    unsigned cut = view == nullptr ? 0 : arrayParts.partOf(*view);
+    if (cut != 0) {
+      // (Elements of two parts may refer to one object.)
+      const auto *of =
+          llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+              view->getType().getNonReferenceType()->getAsCXXRecordDecl());
+      const auto elements = of == nullptr
+                                ? llvm::SmallVector<clang::QualType, 4>()
+                                : CxxKinds::typeArguments(*of);
+      if (elements.empty() || kinds.leadsOut(elements.front()))
+        cut = 0;
+    }
+    const auto partOfArray = [&](const clang::VarDecl *variable,
+                                 const clang::FieldDecl *member) {
+      return ArrayParts::Given{
+          .part = arrayParts.isOf(cut, variable, member) ? cut : 0};
+    };
     const bool fine = kinds.shareableBehind(type) ||
                       (type.isConstQualified() && kinds.frozenBehind(type) &&
                        value.loans.empty());
@@ -14482,10 +14581,17 @@ private:
             immutable(*variable))
           continue;
         if (holder.kind == Holder::Local) {
-          const Lend lend{.local = variable->getCanonicalDecl(),
-                          .write = write || !kinds.frozen(variable->getType()),
-                          .at = at,
-                          .slot = slot};
+          const Lend lend{
+              .local = variable->getCanonicalDecl(),
+              .write = write || (readOnlyView(variable->getType())
+                                     ? changesBehind(variable->getType())
+                                     : !kinds.frozen(variable->getType())),
+              .at = at,
+              .slot = slot,
+              .part = partOfArray(variable->getCanonicalDecl(), nullptr),
+              .elements = elementsOnly,
+              .half = llvm::isa<clang::DecompositionDecl>(variable) ? half
+                                                                    : nullptr};
           if (!llvm::is_contained(flow.lends, std::pair(holder.local, lend)))
             flow.lends.emplace_back(holder.local, lend);
         } else if (holder.kind == Holder::Elsewhere) {
@@ -14505,14 +14611,32 @@ private:
             method != nullptr && !method->isStatic()
                 ? method->getFunctionObjectParameterType()
                 : type;
-        if (holder.kind != Holder::Member && !kinds.shareableBehind(self) &&
-            !kinds.shareableBehind(type)) {
+        if (holder.kind == Holder::Member || kinds.shareableBehind(self) ||
+            kinds.shareableBehind(type))
+          continue;
+        if (loan.root.beyond || !lendsGiven(holder) ||
+            CxxKinds::shared(type->getAsCXXRecordDecl())) {
           error(at, rule::ThreadShare,
                 "'this' is shared with a thread, and " + typeName(self) +
                     " is not safe to share",
                 at, why(self, true));
           return;
         }
+        Lend lend{.write = write || !kinds.frozenBehind(type) ||
+                           changesBehind(loan.root.field != nullptr
+                                             ? loan.root.field->getType()
+                                             : self),
+                  .at = at,
+                  .slot = slot,
+                  .part = partOfArray(
+                      nullptr, loan.root.field == nullptr
+                                   ? nullptr
+                                   : loan.root.field->getCanonicalDecl()),
+                  .elements = elementsOnly,
+                  .given = type};
+        if (loan.root.field != nullptr)
+          lend.members.push_back(loan.root.field);
+        lendGiven(flow, holder, std::move(lend));
         continue;
       }
       // What a shared pointer points to: shareable, or `const` and frozen.
@@ -14522,6 +14646,27 @@ private:
         continue;
       if (fine)
         continue;
+      // Amendment 56: what a parameter refers to, to a thread that ends here.
+      if (variable != nullptr && llvm::isa<clang::ParmVarDecl>(variable) &&
+          ownLocal(*variable) && lendsGiven(holder) &&
+          !CxxKinds::shared(type->getAsCXXRecordDecl()) &&
+          !CxxKinds::shared(
+              typeOf(*variable).getNonReferenceType()->getAsCXXRecordDecl())) {
+        lendGiven(flow, holder,
+                  {.local = variable->getCanonicalDecl(),
+                   .write = write || changesBehind(type) ||
+                            changesBehind(typeOf(*variable)),
+                   .at = at,
+                   .slot = slot,
+                   .part = partOfArray(variable->getCanonicalDecl(), nullptr),
+                   .elements = elementsOnly,
+                   .given = kinds.view(type) &&
+                                    !kinds.leadsOut(
+                                        typeOf(*variable).getNonReferenceType())
+                                ? typeOf(*variable).getNonReferenceType()
+                                : type});
+        continue;
+      }
       if (variable != nullptr && llvm::isa<clang::ParmVarDecl>(variable) &&
           !loan.root.beyond) {
         bool shares = true;
@@ -14534,14 +14679,53 @@ private:
                                                cause->getParent()))) +
                                        " at once, and a parameter"
                                  : std::string("a parameter")) +
-               " is not lent to a thread; share it as a "
-               "'std::shared_ptr<const T>', or start the threads in the "
-               "function that owns it");
+               " is lent only to a thread that a local of this function "
+               "holds, which ends before the function does; keep the thread "
+               "object in one, or share a 'std::shared_ptr<const T>'");
         return;
       }
       refuse("");
       return;
     }
+  }
+
+  /// Whether something that an object of `type` leads to may change through it.
+  [[nodiscard]] bool changesThrough(clang::QualType type) {
+    llvm::SmallVector<clang::QualType, 4> named;
+    return kinds.holdsErased(type) || CxxKinds::anyCallable(type) ||
+           !kinds.leadsTo(type, named) ||
+           llvm::any_of(named, [&](clang::QualType each) {
+             return !each.isConstQualified() || !kinds.frozenBehind(each);
+           });
+  }
+
+  /// Whether what an object of `type` is, or leads to as a view, may change
+  /// where it is only read.
+  [[nodiscard]] bool changesBehind(clang::QualType type) {
+    type = type.getNonReferenceType();
+    if (type->isPointerType())
+      type = type->getPointeeType();
+    if (!kinds.view(type))
+      return !kinds.frozenBehind(type);
+    llvm::SmallVector<clang::QualType, 2> named;
+    return !readOnlyView(type) || !kinds.namedBy(type, named) ||
+           !llvm::all_of(named, [&](clang::QualType each) {
+             return kinds.frozenBehind(each);
+           });
+  }
+
+  /// Amendment 56: whether the caller's objects may be lent to the thread that
+  /// `holder` holds: it ends before the function does, whose caller has them
+  /// for itself until then. (A coroutine's caller goes on while it waits.)
+  [[nodiscard]] bool lendsGiven(const Start &holder) const {
+    return writtenAs == nullptr && !holder.returned &&
+           (holder.kind == Holder::Local || holder.kind == Holder::Temporary) &&
+           !llvm::isa_and_nonnull<clang::CoroutineBodyStmt>(function.getBody());
+  }
+  static void lendGiven(Flow &flow, const Start &holder, Lend lend) {
+    if (holder.kind == Holder::Local &&
+        !llvm::is_contained(flow.lends, std::pair(holder.local, lend)))
+      flow.lends.emplace_back(holder.local, std::move(lend));
   }
 
   /// Whether `given` is an erased callable made under a guard, of a lambda
@@ -14562,6 +14746,40 @@ private:
         return true;
       }
     return false;
+  }
+
+  /// Amendment 56: `what`, of `type`, is lent to a thread, and holds a
+  /// `std::shared_ptr` to something that others may have.
+  void refuseShared(clang::SourceLocation at, const std::string &what,
+                    clang::QualType type) {
+    error(at, rule::ThreadShare,
+          what + " is shared with a thread, and " +
+              (CxxKinds::shared(type->getAsCXXRecordDecl())
+                   ? "what it points to is not safe to share"
+                   : "a 'std::shared_ptr' that it may hold points to what "
+                     "others can change"),
+          at, why(kinds.sharesIn(type), false));
+  }
+
+  /// Amendment 56: `closure`, a thread's, uses a part of `captured` that holds
+  /// a `std::shared_ptr` to what others may have.
+  [[nodiscard]] bool usesShared(const clang::LambdaExpr &closure,
+                                const clang::ValueDecl &captured) {
+    const auto uses = [&](const clang::Stmt *statement,
+                          const auto &self) -> bool {
+      if (statement == nullptr)
+        return false;
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement);
+          named != nullptr &&
+          named->getDecl()->getCanonicalDecl() == captured.getCanonicalDecl())
+        return kinds.sharesUnsent(partNamed(*named)->getType());
+      return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+        return self(child, self);
+      });
+    };
+    return llvm::any_of(bodiesOf(closure), [&](const clang::Stmt *instance) {
+      return uses(instance, uses);
+    });
   }
 
   /// §3, rule 1: a value that crosses by copy.
@@ -14620,10 +14838,14 @@ private:
           type->isPointerType() ? pointee(flow, given) : points(flow, given);
       const clang::QualType object =
           type->isPointerType() ? type->getPointeeType() : type;
+      if (type->isPointerType() && kinds.sharesUnsent(object)) {
+        refuseShared(at, what, object);
+        return;
+      }
       cross(flow, value, object,
             !readOnlyView(type) ||
                 (type->isPointerType() && !kinds.frozen(object)),
-            at, what, holder);
+            at, what, holder, /*slot=*/nullptr, given);
       return;
     }
     if (kinds.sendable(type))
@@ -14674,6 +14896,9 @@ private:
          const clang::ValueDecl &container) {
     const clang::VarDecl *counter = nullptr;
     bool only = true;
+    bool chunks = false;
+    unsigned constants = 0;
+    const clang::VarDecl *sized = nullptr;
     const clang::ValueDecl *index = nullptr;
     const auto visit = [&](const clang::Stmt *statement,
                            const auto &self) -> void {
@@ -14685,6 +14910,16 @@ private:
         const clang::Expr *at = named;
         const clang::Stmt *up = above(at);
         const clang::Expr *subscript = nullptr;
+        // Amendment 57: `weavec::chunk(v, i, size)`.
+        const auto *part = llvm::dyn_cast_or_null<clang::CallExpr>(up);
+        const bool chunk = part != nullptr && part->getNumArgs() == 3 &&
+                           part->getArg(0)->IgnoreParenImpCasts() == named &&
+                           standardFunction(describe(*part), "part");
+        if (index != nullptr && chunk != chunks) {
+          only = false;
+          return;
+        }
+        chunks = chunk;
         if (const auto *operation =
                 llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(up);
             operation != nullptr &&
@@ -14698,6 +14933,22 @@ private:
         } else if (const auto *array =
                        llvm::dyn_cast_or_null<clang::ArraySubscriptExpr>(up)) {
           subscript = array->getIdx();
+        } else if (chunk) {
+          subscript = part->getArg(1);
+          const clang::Expr *size = part->getArg(2)->IgnoreParenImpCasts();
+          const auto *given = llvm::dyn_cast<clang::DeclRefExpr>(size);
+          const auto *number =
+              given == nullptr
+                  ? nullptr
+                  : llvm::dyn_cast<clang::VarDecl>(given->getDecl());
+          if ((index != nullptr && number != sized) ||
+              (number == nullptr
+                   ? !size->isIntegerConstantExpr(ast) || constants++ != 0
+                   : !arrayParts.staysOutside(*number, start))) {
+            only = false;
+            return;
+          }
+          sized = number;
         }
         const auto *key = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
             subscript == nullptr ? nullptr : widened(subscript));
@@ -14789,7 +15040,9 @@ private:
     const auto *declaration =
         llvm::dyn_cast_or_null<clang::DeclStmt>(loop.getInit());
     if (declaration == nullptr ||
-        !llvm::is_contained(declaration->decls(), &counter))
+        !llvm::is_contained(declaration->decls(), &counter) ||
+        !counter.getType()->isIntegerType() ||
+        ast.getTypeSize(counter.getType()) < 32)
       return false;
     const clang::Expr *increment = loop.getInc();
     const clang::Expr *stepped = nullptr;
@@ -14802,10 +15055,14 @@ private:
                      increment == nullptr ? nullptr
                                           : increment->IgnoreParens());
              compound != nullptr &&
-             compound->getOpcode() == clang::BO_AddAssign &&
-             compound->getRHS()->getIntegerConstantExpr(ast).value_or(
-                 llvm::APSInt()) != 0)
-      stepped = compound->getLHS();
+             compound->getOpcode() == clang::BO_AddAssign) {
+      // (A large step comes back to the same number after a few turns.)
+      const std::optional<llvm::APSInt> by =
+          compound->getRHS()->getIntegerConstantExpr(ast);
+      if (by.has_value() && by->isStrictlyPositive() &&
+          by->getLimitedValue() <= 4096)
+        stepped = compound->getLHS();
+    }
     const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
         stepped == nullptr ? nullptr : stepped->IgnoreParenImpCasts());
     if (named == nullptr || named->getDecl() != &counter)
@@ -14876,9 +15133,7 @@ private:
             ? holderFor(container->getImplicitObjectArgument(), false)
             : holderOf(start);
     if (holder.kind == Holder::Local && holder.replaces)
-      llvm::erase_if(flow.lends, [&](const auto &entry) {
-        return entry.first == holder.local;
-      });
+      joined(flow, holder.local);
     if (holder.kind == Holder::Member && reachThis(flow, crossing))
       threadMember(start, *holder.member);
     flow.started = true;
@@ -14912,11 +15167,16 @@ private:
           if (capture.getCaptureKind() == clang::LCK_StarThis)
             crossCopy(flow, nullptr, self, at, "'*this'", holder);
           else if (holder.kind != Holder::Member &&
-                   !kinds.shareableBehind(self))
-            error(at, rule::ThreadShare,
-                  "'this' is shared with a thread, and " + typeName(self) +
-                      " is not safe to share",
-                  at, why(self, true));
+                   !kinds.shareableBehind(self)) {
+            Lend lend{.write = false, .at = at, .given = self};
+            if (lendsGiven(holder) && lendsThis(*closure, lend))
+              lendGiven(flow, holder, std::move(lend));
+            else
+              error(at, rule::ThreadShare,
+                    "'this' is shared with a thread, and " + typeName(self) +
+                        " is not safe to share",
+                    at, why(self, true));
+          }
           continue;
         }
         if (!capture.capturesVariable() || expression == nullptr)
@@ -14933,10 +15193,48 @@ private:
           // iteration: its loan is where that expression begins.
           if (madeUnderLock(flow, expression, at, what, holder))
             continue;
-          cross(flow, object(flow, expression), type,
-                !(readsLent(*closure, *variable) && kinds.frozen(type)),
+          if (kinds.sharesUnsent(type) && !kinds.holdsRun(type) &&
+              usesShared(*closure, *variable)) {
+            if (!kinds.erased(type)) {
+              refuseShared(at, what, type);
+              continue;
+            }
+            // (A callable may be lent if it may be sent.)
+            crossCopy(flow, expression, type, at, what, holder);
+          }
+          const bool leads =
+              type->isPointerType() ||
+              (kinds.view(type) && !CxxKinds::anyCallable(type) &&
+               !kinds.holdsRun(type));
+          const bool reads =
+              readsLent(*closure, *variable) &&
+              (kinds.frozen(type) || (leads && !changesBehind(type)));
+          cross(flow, object(flow, expression), type, !reads,
                 slot != nullptr ? expression->getBeginLoc() : at, what, holder,
-                slot);
+                slot, /*view=*/nullptr,
+                llvm::dyn_cast<clang::BindingDecl>(variable));
+          // (What a view leads to, which the thread reaches through it.)
+          const auto *local = llvm::dyn_cast<clang::VarDecl>(variable);
+          // (Or one of `auto [low, high]`.)
+          const auto *half = llvm::dyn_cast<clang::BindingDecl>(variable);
+          const auto *halves = half == nullptr
+                                   ? nullptr
+                                   : llvm::dyn_cast<clang::DecompositionDecl>(
+                                         half->getDecomposedDecl());
+          if (leads &&
+              ((local != nullptr && ownLocal(*local)) ||
+               (halves != nullptr && !halves->getType()->isReferenceType())))
+            crossCopy(flow, expression, type, at, what, holder);
+          // (And what a callable that it holds captured.)
+          else if ((CxxKinds::anyCallable(type) || kinds.leadsOut(type)) &&
+                   !kinds.holdsRun(type)) {
+            Value value = points(flow, expression);
+            llvm::erase_if(value.loans, [&](const Loan &loan) {
+              return loan.root.variable() == local;
+            });
+            if (!value.loans.empty())
+              cross(flow, value, type, changesThrough(type), at, what, holder);
+          }
           continue;
         }
         crossCopy(flow, expression, variable->getType(), at, what, holder);
@@ -15050,27 +15348,43 @@ private:
   void lentUse(const Flow &flow, const clang::VarDecl &variable,
                const clang::Expr &named, bool pointerBorrow,
                std::optional<bool> reads = std::nullopt) {
+    if (refers(variable))
+      givenUse(flow, &variable, named, reads);
     for (const auto &[holder, lend] : flow.lends) {
       if (lend.local != variable.getCanonicalDecl())
         continue;
       const auto readsOnly = [&] {
         const llvm::SaveAndRestore<bool> shares(sharesObjects, true);
-        const auto *of = llvm::dyn_cast<clang::DeclRefExpr>(&named);
-        const bool itself = of != nullptr && variableOf(*of) == &variable;
+        const auto *whole = llvm::dyn_cast<clang::DeclRefExpr>(&named);
+        const bool itself = whole != nullptr && variableOf(*whole) == &variable;
         const llvm::SaveAndRestore<const clang::Expr *> by(
             ofOwned, itself ? nullptr : &named);
         return constUse(&named, false, pointerBorrow);
       };
       if (!lend.write && (reads.has_value() ? *reads : readsOnly()))
         continue;
+      const auto *of = llvm::dyn_cast<clang::DeclRefExpr>(&named);
+      const auto *half =
+          of == nullptr ? nullptr
+                        : llvm::dyn_cast<clang::BindingDecl>(of->getDecl());
+      if (lend.half != nullptr && half != nullptr && half != lend.half)
+        continue;
       // The same capture, lending the next element in the loop's next
       // iteration.
-      if (lend.slot != nullptr && named.getBeginLoc() == lend.at)
+      if ((lend.slot != nullptr &&
+           (named.getBeginLoc() == lend.at || onlyCounts(named))) ||
+          besidePart(lend, named))
         continue;
       if (!emit ||
           !reportedLends.emplace(&variable, lend.at.getRawEncoding()).second)
         return;
-      const std::string name = "'" + variable.getNameAsString() + "'";
+      const std::string name =
+          "'" +
+          (half != nullptr && variableOf(*of) == &variable ? half->getName()
+           : lend.half != nullptr ? lend.half->getName()
+                                  : variable.getName())
+              .str() +
+          "'";
       const std::string thread = "'" + holder->getNameAsString() + "'";
       std::string message = name;
       message += lend.write ? " is used while the thread "
@@ -15082,13 +15396,389 @@ private:
       note += name;
       note += " by reference here; join ";
       note += thread;
-      note += " or end its scope first, or give each thread its own data and "
-              "collect the results";
+      note += " or end its scope first, or give each thread ";
+      note += hasParts(variable.getType())
+                  ? "a part of its own: 'weavec::chunk(" +
+                        variable.getName().str() +
+                        ", i, size)', 'weavec::split_at' (<weavec/parts.h>)"
+                  : std::string("its own data and collect the results");
       report(named.getExprLoc(), rule::ThreadLent, message, lend.at, note);
       return;
     }
   }
   std::set<std::pair<const clang::VarDecl *, unsigned>> reportedLends;
+
+  /// An object of `type` has its elements in one array, of which
+  /// `weavec::chunk` gives a part.
+  [[nodiscard]] static bool hasParts(clang::QualType type) {
+    type = type.getNonReferenceType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return type->isArrayType() ||
+           (record != nullptr &&
+            core::LibrarySpec::shipped()
+                .countOf(CxxKinds::qualifiedName(*record), "data")
+                .has_value());
+  }
+
+  /// `named.size()`: the number of elements, which a thread that was lent one
+  /// of them does not change.
+  [[nodiscard]] bool onlyCounts(const clang::Expr &named) const {
+    const auto *member =
+        llvm::dyn_cast_or_null<clang::MemberExpr>(above(&named));
+    const auto *method =
+        member == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::CXXMethodDecl>(member->getMemberDecl());
+    return method != nullptr && method->getDeclName().isIdentifier() &&
+           core::LibrarySpec::shipped().countOf(
+               CxxKinds::qualifiedName(*method->getParent()), "data") ==
+               method->getName();
+  }
+
+  /// Amendment 57: a thread was lent only the elements of an array, and `named`
+  /// is used for the number of them, or to make a view of some, whose uses are
+  /// asked about; or it was lent a part, and `named` is used for another.
+  [[nodiscard]] bool besidePart(const Lend &lend, const clang::Expr &named) {
+    return (lend.elements &&
+            (arrayParts.onlyCuts(named) || onlyCounts(named))) ||
+           (lend.part.part != 0 && arrayParts.apart(lend.part, named));
+  }
+  /// `variable` is declared, or is a counter that is stepped.
+  void turnParts(Flow &flow, const clang::VarDecl &variable, bool stepped) {
+    for (auto &[holder, lend] : flow.lends) {
+      arrayParts.turn(lend.part, variable, stepped);
+      // (The loop that lent an element each turn begins again.)
+      if (!stepped && lend.slot == variable.getCanonicalDecl())
+        lend.slot = nullptr;
+    }
+  }
+
+  /// Amendment 56: `variable`, one of the function's own, stands for what its
+  /// caller has: a reference, a pointer, a view, or a callable.
+  [[nodiscard]] bool refers(const clang::VarDecl &variable) {
+    const clang::QualType type = variable.getType();
+    return llvm::isa<clang::ParmVarDecl>(variable) &&
+           (kinds.leadsOut(type) || kinds.tracked(type));
+  }
+
+  /// The members of `*this` that `closure`, a thread's, uses, in `lend`, and
+  /// whether it changes one; false if it may do anything else with `*this`.
+  [[nodiscard]] bool lendsThis(const clang::LambdaExpr &closure, Lend &lend) {
+    bool known = true;
+    bool whole = false;
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr || !known)
+        return;
+      if (const auto *object = llvm::dyn_cast<clang::CXXThisExpr>(statement);
+          object != nullptr && !llvm::isa_and_nonnull<clang::LambdaExpr>(
+                                   parents.getParent(object))) {
+        const auto [member, reads] = usedOf(*object);
+        // (What a reference, a pointer or a view leads to is not in it.)
+        known = member != nullptr &&
+                !CxxKinds::pointerLike(member->getType()) &&
+                !kinds.tracked(member->getType()) &&
+                !kinds.sharesUnsent(member->getType());
+        if (known && !kinds.shareable(member->getType())) {
+          lend.write |= !reads;
+          if (!llvm::is_contained(lend.members, member))
+            lend.members.push_back(member);
+        }
+        if (member == nullptr && reads) {
+          known = true;
+          // (What a function that only reads its object reads of it.)
+          const auto *call =
+              llvm::dyn_cast_or_null<clang::MemberExpr>(above(object));
+          llvm::SmallVector<const clang::FieldDecl *, 4> read;
+          if (call != nullptr && membersRead(*call->getMemberDecl(), read)) {
+            for (const clang::FieldDecl *each : read)
+              if (!kinds.shareable(each->getType()) &&
+                  !llvm::is_contained(lend.members, each))
+                lend.members.push_back(each);
+          } else {
+            whole = true;
+          }
+        }
+      }
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    for (const clang::Stmt *instance : bodiesOf(closure))
+      visit(instance, visit);
+    if (whole)
+      lend.members.clear();
+    return known;
+  }
+
+  /// The members of `*this` that `called`, a member function that is given it
+  /// as `const`, uses, in `read`; false if it may use others, or what a pointer
+  /// or a view in one leads to.
+  [[nodiscard]] bool
+  membersRead(const clang::ValueDecl &called,
+              llvm::SmallVectorImpl<const clang::FieldDecl *> &read) {
+    llvm::SmallPtrSet<const clang::Decl *, 8> seen;
+    const auto visit = [&](const clang::Stmt *statement, bool within,
+                           const auto &self) -> bool {
+      if (statement == nullptr)
+        return true;
+      if (llvm::isa<clang::CXXThisExpr>(statement))
+        return within;
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(statement);
+      const bool own =
+          member != nullptr && llvm::isa<clang::CXXThisExpr>(
+                                   member->getBase()->IgnoreParenImpCasts());
+      if (own) {
+        if (const auto *field =
+                llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl())) {
+          if (CxxKinds::pointerLike(field->getType()) ||
+              kinds.tracked(field->getType()) ||
+              kinds.sharesUnsent(field->getType()))
+            return false;
+          if (!llvm::is_contained(read, field))
+            read.push_back(field);
+          return true;
+        }
+        const auto *method =
+            llvm::dyn_cast<clang::CXXMethodDecl>(member->getMemberDecl());
+        const clang::FunctionDecl *defined = nullptr;
+        if (method == nullptr || method->isVirtual() || !method->isConst() ||
+            !method->hasBody(defined))
+          return false;
+        return !seen.insert(defined->getCanonicalDecl()).second ||
+               self(defined->getBody(), false, self);
+      }
+      return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
+        return self(child, llvm::isa<clang::LambdaExpr>(statement), self);
+      });
+    };
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&called);
+    const clang::FunctionDecl *defined = nullptr;
+    if (method == nullptr || method->isVirtual() || !method->isConst() ||
+        !method->hasBody(defined))
+      return false;
+    seen.insert(defined->getCanonicalDecl());
+    return visit(defined->getBody(), false, visit);
+  }
+
+  /// The member that a use of `*this` is of, null for all of it, and whether
+  /// it only reads that, and what is read is `const` with all it leads to.
+  [[nodiscard]] std::pair<const clang::FieldDecl *, bool>
+  usedOf(const clang::CXXThisExpr &object) {
+    const auto *access = llvm::dyn_cast_or_null<clang::MemberExpr>(
+        parents.getParentIgnoreParens(&object));
+    const auto *member =
+        access == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FieldDecl>(access->getMemberDecl());
+    const bool reads = constUse(&object, /*pointer=*/true);
+    if (member == nullptr)
+      return {nullptr,
+              reads && kinds.frozenBehind(object.getType()->getPointeeType())};
+    return {member, reads && (kinds.frozen(member->getType()) ||
+                              kinds.shareable(member->getType()))};
+  }
+
+  /// `written`, which one side changes, and `other` may be, or be parts of,
+  /// one object, and no caller is told so by `call-alias`: what is written, or
+  /// the part of it that both are, is numbers and no container.
+  [[nodiscard]] bool mayMeet(clang::QualType written, clang::QualType other) {
+    const auto objects = [&](clang::QualType type,
+                             llvm::SmallVectorImpl<clang::QualType> &found) {
+      type = type.getNonReferenceType();
+      if (type->isPointerType())
+        type = type->getPointeeType();
+      if (kinds.view(type) && !kinds.namedBy(type, found))
+        return false;
+      if (found.empty())
+        found.push_back(type);
+      return true;
+    };
+    llvm::SmallVector<clang::QualType, 2> one;
+    llvm::SmallVector<clang::QualType, 2> two;
+    for (const clang::QualType type : {written, other})
+      if (kinds.holdsErased(type) || CxxKinds::anyCallable(type))
+        return true;
+    if (!objects(written, one) || !objects(other, two))
+      return true;
+    const bool view = kinds.view(written.getNonReferenceType());
+    const bool views = view && kinds.view(other.getNonReferenceType());
+    return llvm::any_of(one, [&](clang::QualType changed) {
+      const bool out = kinds.leadsOut(changed);
+      return llvm::any_of(two, [&](clang::QualType read) {
+        // (Two objects that refer to one other may be passed together.)
+        const bool other = kinds.leadsOut(read);
+        if (out || other || views)
+          return (out && other) || kinds.reaches(read, changed) ||
+                 kinds.reaches(changed, read) || kinds.leadsTo(read, changed) ||
+                 kinds.leadsTo(changed, read);
+        return (kinds.reaches(read, changed) && !kinds.lends(changed)) ||
+               (kinds.reaches(changed, read) && !kinds.lends(read) &&
+                (view || kinds.holdsInside(changed, read)));
+      });
+    });
+  }
+
+  /// Amendment 56: a use of what the caller has (`variable`; null: `*this`)
+  /// while a thread was lent something else of the caller's that may be the
+  /// same, or `*this` itself.
+  void givenUse(const Flow &flow, const clang::VarDecl *variable,
+                const clang::Expr &named,
+                std::optional<bool> only = std::nullopt, bool own = false) {
+    for (const auto &[holder, lend] : flow.lends) {
+      if (lend.given.isNull())
+        continue;
+      const clang::FieldDecl *member = nullptr;
+      clang::QualType type;
+      bool reads = false;
+      if (variable != nullptr) {
+        if (lend.local == variable->getCanonicalDecl())
+          continue;
+        const clang::Expr *part = partNamed(named);
+        type = part->getType();
+        if (type->isDependentType())
+          continue;
+        reads = only.value_or(constUse(part, false, type->isPointerType())) &&
+                !changesBehind(type);
+      } else if (!llvm::isa<clang::CXXThisExpr>(named)) {
+        // (A local that points into a part of `*this`, `own`: `partOfLent`; or
+        // to what a pointer in memory did.)
+        if (own && lend.local == nullptr)
+          continue;
+        type = named.getType();
+        reads = only.value_or(constUse(&named, false, type->isPointerType())) &&
+                !changesBehind(type);
+      } else if (const auto *closure =
+                     llvm::dyn_cast_or_null<clang::LambdaExpr>(
+                         parents.getParent(&named))) {
+        Lend used;
+        used.write = false;
+        const bool known = lendsThis(*closure, used);
+        reads = known && !used.write;
+        // (All the members it uses are others than those the thread was lent.)
+        if (known && lend.local == nullptr && !used.members.empty() &&
+            !lend.members.empty() &&
+            llvm::none_of(used.members, [&](const clang::FieldDecl *each) {
+              return llvm::is_contained(lend.members, each);
+            }))
+          continue;
+        if (used.members.size() == 1)
+          member = used.members.front();
+        type = named.getType()->getPointeeType();
+      } else {
+        std::tie(member, reads) = usedOf(llvm::cast<clang::CXXThisExpr>(named));
+        const auto *call =
+            llvm::dyn_cast_or_null<clang::MemberExpr>(above(&named));
+        if (member == nullptr && reads && call != nullptr &&
+            lend.local == nullptr && !lend.members.empty())
+          if (llvm::SmallVector<const clang::FieldDecl *, 4> read;
+              membersRead(*call->getMemberDecl(), read) &&
+              llvm::none_of(read, [&](const clang::FieldDecl *each) {
+                return llvm::is_contained(lend.members, each);
+              }))
+            continue;
+        type = member != nullptr ? member->getType()
+                                 : named.getType()->getPointeeType();
+        if (member != nullptr && kinds.shareable(type))
+          continue;
+      }
+      if (reads && !lend.write)
+        continue;
+      const bool same =
+          lend.local == nullptr && llvm::isa<clang::CXXThisExpr>(named);
+      const auto meets = [&](clang::QualType given) {
+        return (lend.write && mayMeet(given, type)) ||
+               (!reads && mayMeet(type, given));
+      };
+      if (same ? member != nullptr && !lend.members.empty() &&
+                     !llvm::is_contained(lend.members, member)
+          : lend.local != nullptr || lend.members.empty()
+              ? !meets(lend.given)
+              : llvm::none_of(lend.members, [&](const clang::FieldDecl *each) {
+                  return meets(each->getType());
+                }))
+        continue;
+      if ((lend.slot != nullptr && named.getBeginLoc() == lend.at) ||
+          besidePart(lend, named))
+        continue;
+      if (!emit ||
+          !reportedLends.emplace(variable, lend.at.getRawEncoding()).second)
+        return;
+      const std::string name =
+          variable != nullptr ? "'" + variable->getNameAsString() + "'"
+          : !llvm::isa<clang::CXXThisExpr>(named) ? spell(&named, ast)
+          : member != nullptr ? "'" + member->getNameAsString() + "'"
+                              : "'*this'";
+      const std::string lent =
+          lend.local != nullptr ? "'" + lend.local->getNameAsString() + "'"
+          : lend.members.size() == 1
+              ? "'" + lend.members.front()->getNameAsString() + "'"
+              : "'*this'";
+      const std::string thread = "'" + holder->getNameAsString() + "'";
+      const bool calls =
+          !reads && (CxxKinds::anyCallable(type) || kinds.erased(type));
+      std::string message = name +
+                            (reads   ? " is read"
+                             : calls ? " is called"
+                                     : " is changed") +
+                            " while the thread " + thread +
+                            (lend.write ? " may be changing " : " reads ") +
+                            (same ? "it" : lent);
+      if (calls)
+        message += ", which it may change";
+      else if (!same)
+        message += ", which may be the same object";
+      report(named.getExprLoc(), rule::ThreadLent, message, lend.at,
+             thread + " was given " + lent + " by reference here; join " +
+                 thread + " or end its scope first" +
+                 (same || calls
+                      ? ""
+                      : ", or give the thread a copy (a caller may pass one "
+                        "object for both)"));
+      return;
+    }
+  }
+
+  /// A use of a local that points into `root`, a part of `*this`, a member of
+  /// which a thread was lent.
+  void partOfLent(const Flow &flow, const Root &root, const clang::Expr &named,
+                  bool pointer, std::optional<bool> only) {
+    givenUse(flow, /*variable=*/nullptr, named, only, /*own=*/true);
+    const bool reads = only.value_or(constUse(&named, false, pointer));
+    for (const auto &[holder, lend] : flow.lends)
+      if (!lend.given.isNull() && lend.local == nullptr &&
+          (lend.write || !reads) &&
+          (root.field == nullptr || lend.members.empty() ||
+           llvm::is_contained(lend.members, root.field)) &&
+          !(lend.slot != nullptr && named.getBeginLoc() == lend.at) &&
+          !besidePart(lend, named) && emit &&
+          reportedLends.emplace(nullptr, lend.at.getRawEncoding()).second) {
+        const std::string thread = "'" + holder->getNameAsString() + "'";
+        report(named.getExprLoc(), rule::ThreadLent,
+               spell(&named, ast) + (reads ? " is read" : " is changed") +
+                   " while the thread " + thread +
+                   (lend.write ? " may be changing " : " reads ") +
+                   "the object that it is a part of",
+               lend.at,
+               thread + " was given it by reference here; join " + thread +
+                   " or end its scope first");
+        return;
+      }
+  }
+
+  /// `named`, or the part of it that is used, by its members that hold no
+  /// pointer: `limits.first` of `limits`.
+  [[nodiscard]] const clang::Expr *partNamed(const clang::Expr &named) {
+    const clang::Expr *part = &named;
+    while (const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(
+               parents.getParentIgnoreParens(part))) {
+      if (member->isArrow() ||
+          !llvm::isa<clang::FieldDecl>(member->getMemberDecl()) ||
+          member->getMemberDecl()->getType()->isReferenceType())
+        break;
+      part = member;
+    }
+    return part;
+  }
 
   /// §5: the loans of the thread object `from` names move to `to`.
   static void moveLends(Flow &flow, const clang::Expr *from,
@@ -16020,10 +16710,14 @@ private:
       const clang::QualType type = objectType(call);
       const clang::VarDecl *holder = viewLocal(call.object);
       if (listed(*call.method, type, "joins") && holder != nullptr) {
-        llvm::erase_if(flow.lends, [&](const auto &entry) {
-          return entry.first == holder;
-        });
+        joined(flow, holder);
         flow.borrows[holder].loans.clear();
+      } else if (holder != nullptr && CxxKinds::future(type) &&
+                 expression.isPRValue() &&
+                 CxxKinds::future(expression.getType())) {
+        // (`result.share()`: every copy of that waits for the thread.)
+        for (auto &[of, lend] : flow.lends)
+          lend.kept |= of == holder;
       } else if (listed(*call.method, type, "detaches")) {
         // §5: a detached thread outlives everything it borrowed.
         const Value held = points(flow, call.object);
@@ -16035,27 +16729,23 @@ private:
                 call.at,
                 "capture by value what the thread needs, or keep the thread "
                 "object and join it");
-      } else if (holder != nullptr && kinds.holdsThread(type) &&
+      } else if (holder != nullptr && kinds.holdsRun(type) &&
                  (listed(*call.method, type, "resets") ||
                   call.method->getOverloadedOperator() == clang::OO_Equal)) {
         if (call.method->getOverloadedOperator() == clang::OO_Equal &&
             !call.arguments.empty() &&
             kinds.startOf(*strip(call.arguments.front().expression)) ==
                 std::nullopt)
-          llvm::erase_if(flow.lends, [&](const auto &entry) {
-            return entry.first == holder;
-          });
+          joined(flow, holder);
         if (call.method->getOverloadedOperator() == clang::OO_Equal &&
             !call.arguments.empty())
           moveLends(flow, call.arguments.front().expression, holder);
         else
-          llvm::erase_if(flow.lends, [&](const auto &entry) {
-            return entry.first == holder;
-          });
-      } else if (holder != nullptr && kinds.holdsThread(type) &&
+          joined(flow, holder);
+      } else if (holder != nullptr && kinds.holdsRun(type) &&
                  !call.method->isConst()) {
         for (const Call::Argument &argument : call.arguments)
-          if (kinds.holdsThread(argument.expression->getType()))
+          if (kinds.holdsRun(argument.expression->getType()))
             moveLends(flow, argument.expression, holder);
       }
     }
@@ -16663,7 +17353,8 @@ private:
              clang::SourceLocation at) {
     if (CxxKinds::guardClass(variable.getType()))
       unlock(flow, &variable, at, /*ends=*/true);
-    if (!kinds.holdsThread(variable.getType()))
+    if (variable.getType()->isReferenceType() ||
+        !kinds.holdsRun(variable.getType()))
       return;
     if (const auto found = flow.borrows.find(&variable);
         found != flow.borrows.end() &&
@@ -16679,15 +17370,32 @@ private:
              nameOf(found->second.end.root) +
                  " ends here; declare it before the thread object, or join "
                  "the thread first");
-    llvm::erase_if(flow.lends,
-                   [&](const auto &entry) { return entry.first == &variable; });
+    joined(flow, &variable);
+  }
+
+  /// The threads that `holder` holds have ended, unless it gave away what
+  /// waits for one.
+  static void joined(Flow &flow, const clang::VarDecl *holder) {
+    llvm::erase_if(flow.lends, [&](const auto &entry) {
+      return entry.first == holder && !entry.second.kept;
+    });
   }
 
   /// §5: the container of thread objects a range-for joins element by
   /// element, when its body does nothing but that (perhaps under a test of
-  /// the element's own `const` member function, `joinable()`).
+  /// the element's own `const` member function, `joinable()`), or, amendment
+  /// 56, does that first (`sum += result.get();`) and uses nothing else that
+  /// the threads were lent.
   [[nodiscard]] const clang::VarDecl *
-  joinsEach(const clang::CXXForRangeStmt &loop) {
+  joinsEach(const Flow &flow, const clang::CXXForRangeStmt &loop) {
+    const auto *range = llvm::dyn_cast<clang::DeclRefExpr>(
+        loop.getRangeInit()->IgnoreParenImpCasts());
+    const clang::VarDecl *holder =
+        range == nullptr ? nullptr : variableOf(*range);
+    if (holder == nullptr || !ownLocal(*holder) ||
+        !kinds.holdsRun(holder->getType()))
+      return nullptr;
+    holder = holder->getCanonicalDecl();
     const clang::VarDecl *element = loop.getLoopVariable();
     const auto single = [](const clang::Stmt *statement) {
       while (const auto *block =
@@ -16703,6 +17411,14 @@ private:
           llvm::dyn_cast<clang::DeclRefExpr>(object->IgnoreParenImpCasts());
       return named != nullptr && named->getDecl() == element;
     };
+    const auto joins = [&](const clang::Stmt *statement) {
+      const auto *join =
+          llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(statement);
+      return join != nullptr && join->getMethodDecl() != nullptr &&
+             onElement(join->getImplicitObjectArgument()) &&
+             listed(*join->getMethodDecl(),
+                    join->getImplicitObjectArgument()->getType(), "joins");
+    };
     const clang::Stmt *step = single(loop.getBody());
     if (const auto *test = llvm::dyn_cast_or_null<clang::IfStmt>(step)) {
       const auto *condition = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(
@@ -16714,21 +17430,58 @@ private:
         return nullptr;
       step = single(test->getThen());
     }
-    const auto *expression = llvm::dyn_cast_or_null<clang::Expr>(step);
-    const auto *join = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(
-        expression == nullptr ? nullptr : strip(expression));
-    if (join == nullptr || join->getMethodDecl() == nullptr ||
-        !onElement(join->getImplicitObjectArgument()) ||
-        !listed(*join->getMethodDecl(),
-                join->getImplicitObjectArgument()->getType(), "joins"))
-      return nullptr;
-    const auto *range = llvm::dyn_cast<clang::DeclRefExpr>(
-        loop.getRangeInit()->IgnoreParenImpCasts());
-    const clang::VarDecl *holder =
-        range == nullptr ? nullptr : variableOf(*range);
-    return holder != nullptr && ownLocal(*holder) &&
-                   kinds.holdsThread(holder->getType())
-               ? holder->getCanonicalDecl()
+    if (const auto *expression = llvm::dyn_cast_or_null<clang::Expr>(step);
+        expression != nullptr && joins(strip(expression)) &&
+        !CxxKinds::future(element->getType()))
+      return holder;
+    // (What a task threw leaves the loop, and the others run on.)
+    for (const clang::Stmt *up = parents.getParent(&loop); up != nullptr;
+         up = parents.getParent(up))
+      if (llvm::isa<clang::CXXTryStmt>(up))
+        return nullptr;
+    const clang::Stmt *first = loop.getBody();
+    if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(first))
+      first = block->body_empty() ? nullptr : block->body_front();
+    const auto always = [&](const clang::Stmt *statement,
+                            const auto &self) -> bool {
+      if (statement == nullptr)
+        return false;
+      if (joins(statement))
+        return true;
+      const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(statement);
+      return (
+          llvm::isa<clang::Expr, clang::DeclStmt>(statement) &&
+          !llvm::isa<clang::AbstractConditionalOperator, clang::LambdaExpr>(
+              statement) &&
+          (binary == nullptr || !binary->isLogicalOp()) &&
+          llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+            return self(child, self);
+          }));
+    };
+    const auto leavesLent = [&](const clang::Stmt *statement,
+                                const auto &self) -> bool {
+      if (statement == nullptr)
+        return true;
+      if (llvm::isa<clang::BreakStmt, clang::ReturnStmt, clang::GotoStmt,
+                    clang::CoroutineSuspendExpr, clang::CXXThisExpr>(statement))
+        return false;
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement))
+        if (const clang::VarDecl *variable = variableOf(*named);
+            variable != nullptr && variable != element) {
+          const auto found = flow.borrows.find(variable->getCanonicalDecl());
+          if (refers(*variable) ||
+              (found != flow.borrows.end() && !found->second.loans.empty()) ||
+              llvm::any_of(flow.lends, [&](const auto &entry) {
+                return entry.second.local == variable->getCanonicalDecl();
+              }))
+            return false;
+        }
+      return llvm::all_of(statement->children(), [&](const clang::Stmt *child) {
+        return self(child, self);
+      });
+    };
+    return always(first, always) && leavesLent(loop.getBody(), leavesLent)
+               ? holder
                : nullptr;
   }
 
@@ -19451,8 +20204,16 @@ private:
     const llvm::SmallVector<clang::QualType, 4> parts =
         CxxKinds::typeArguments(*container);
     const clang::QualType given = argument.expression->getType();
-    if (parts.empty() ||
-        !(CxxKinds::related(parts[0], given) || takesOver(parts[0], given)))
+    // (A map takes a key and what stands at it: RFC 0052, amendment 29.)
+    const std::size_t part =
+        CxxKinds::memberIs(*call.method, pointerType(call), "places") &&
+                call.arguments.size() == 2 &&
+                call.arguments[1].expression == argument.expression &&
+                parts.size() > 1 && !CxxKinds::related(parts[0], given)
+            ? 1
+            : 0;
+    if (part >= parts.size() || !(CxxKinds::related(parts[part], given) ||
+                                  takesOver(parts[part], given)))
       return {};
     return objectOf(flow, call).inside();
   }
@@ -20158,7 +20919,8 @@ private:
       if (!argument.parameter->getType()->getPointeeType().isConstQualified())
         owners(objects, given->getExprLoc(), spell(given, ast), call.callee,
                given, argument.parameter->getType()->getPointeeType(),
-               onlyMakesView(call));
+               onlyMakesView(call) ||
+                   returnsIterator(call, constructs, *expression));
       Ends ends = Ends::Into;
       if (standardFunction(call, "moves") &&
           kinds.movesPlainly(given->getType()))
@@ -20812,6 +21574,22 @@ private:
       collectAssigned(child);
   }
 
+  /// A borrow of `type` is of thread objects: to use one is not to use what
+  /// their threads were lent.
+  [[nodiscard]] bool namesRun(clang::QualType type) {
+    llvm::SmallVector<clang::QualType, 2> named;
+    static_cast<void>(kinds.namedBy(type, named));
+    // (An iterator says it in its arguments.)
+    if (const auto *made =
+            llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                type->getAsCXXRecordDecl()))
+      for (const clang::QualType argument : CxxKinds::typeArguments(*made))
+        named.push_back(argument->isPointerType() ? argument->getPointeeType()
+                                                  : argument);
+    return llvm::any_of(
+        named, [&](clang::QualType each) { return kinds.holdsRun(each); });
+  }
+
   void use(Flow &flow, const clang::DeclRefExpr &named) {
     const clang::VarDecl *variable = variableOf(named);
     if (variable == nullptr)
@@ -20823,12 +21601,18 @@ private:
       const std::optional<bool> reads = rangeReads(*variable);
       lentUse(flow, *variable, named, false, reads);
       if (const auto found = flow.borrows.find(variable->getCanonicalDecl());
-          found != flow.borrows.end() && kinds.view(variable->getType()))
+          found != flow.borrows.end() && kinds.view(variable->getType()) &&
+          !namesRun(variable->getType())) {
+        const bool pointer = variable->getType()->isPointerType();
         for (const Loan &loan : found->second.loans)
           if (const clang::VarDecl *root = loan.root.variable();
               root != nullptr && root != variable->getCanonicalDecl())
-            lentUse(flow, *root, named, variable->getType()->isPointerType(),
-                    reads);
+            lentUse(flow, *root, named, pointer, reads);
+          else if (loan.root.kind == RootKind::This)
+            partOfLent(flow, loan.root, named, pointer, reads);
+        if (found->second.reference)
+          givenUse(flow, /*variable=*/nullptr, named, reads);
+      }
     }
     // Assigning a reference writes what it names: a use of the borrow
     // (RFC 0047 amendment; RFC 0044's flow skipped it).
@@ -20971,8 +21755,9 @@ private:
       if (CxxKinds::guardClass(variable.getType()))
         declareGuard(flow, variable);
       // §5: a thread object moved into a new local brings its loans.
-      if (kinds.holdsThread(variable.getType()) &&
-          variable.getInit() != nullptr)
+      // (A reference to one is another name for it.)
+      if (!variable.getType()->isReferenceType() &&
+          kinds.holdsRun(variable.getType()) && variable.getInit() != nullptr)
         moveLends(flow, variable.getInit(), canonical);
       const clang::QualType type = typeOf(variable);
       llvm::erase(flow.sent, canonical);
@@ -23957,6 +24742,24 @@ private:
          statement.getKeywordLoc(), "returns");
   }
 
+  /// The variable that `statement` steps: `++i`, `i += 2`.
+  [[nodiscard]] static const clang::VarDecl *
+  countedUp(const clang::Stmt *statement) {
+    const clang::Expr *target = nullptr;
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(statement);
+        unary != nullptr && unary->isIncrementDecrementOp())
+      target = unary->getSubExpr();
+    else if (const auto *compound =
+                 llvm::dyn_cast<clang::CompoundAssignOperator>(statement))
+      target = compound->getLHS();
+    const auto *named =
+        target == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::DeclRefExpr>(target->IgnoreParens());
+    return named == nullptr ? nullptr
+                            : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+  }
+
   void transfer(Flow &flow, const clang::Stmt *statement) {
     if (suspendable) {
       if (implicit.contains(statement))
@@ -23976,6 +24779,12 @@ private:
         half != nullptr && halfOf(*half) != nullptr && !assigned.contains(half))
       if (const std::optional<Place> place = placeOf(half))
         usePlace(flow, *place, half->getExprLoc(), spell(half, ast), nullptr);
+    if (const auto *object = llvm::dyn_cast<clang::CXXThisExpr>(statement);
+        object != nullptr && !flow.lends.empty())
+      givenUse(flow, nullptr, *object);
+    if (!flow.lends.empty())
+      if (const clang::VarDecl *counter = countedUp(statement))
+        turnParts(flow, *counter, /*stepped=*/true);
     if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement)) {
       use(flow, *named);
     } else if (const auto *member =
@@ -23990,18 +24799,18 @@ private:
     } else if (const auto *declaration =
                    llvm::dyn_cast<clang::DeclStmt>(statement)) {
       for (const clang::Decl *declared : declaration->decls())
-        if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(declared))
+        if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(declared)) {
+          turnParts(flow, *variable, /*stepped=*/false);
           declare(flow, *variable);
+        }
       // RFC 0046 §5: a loop that only joins each thread of a container
       // ends them all before anything else runs.
       if (const auto *loop = llvm::dyn_cast_or_null<clang::CXXForRangeStmt>(
               parents.getParent(declaration));
           kinds.threadRules && loop != nullptr &&
           loop->getRangeStmt() == declaration)
-        if (const clang::VarDecl *holder = joinsEach(*loop)) {
-          llvm::erase_if(flow.lends, [&](const auto &entry) {
-            return entry.first == holder;
-          });
+        if (const clang::VarDecl *holder = joinsEach(flow, *loop)) {
+          joined(flow, holder);
           flow.borrows[holder].loans.clear();
         }
     } else if (const auto *binary =

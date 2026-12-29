@@ -110,8 +110,8 @@ int no17() {
   return r; // expected-error {{'r' was taken from 'v' before the call of 'f', which changes 'v' [weavec-safe:stale-borrow]}}
 }
 void no21(W &w) {
-  std::jthread t([&] { w.v->clear(); }); // expected-error {{'w' is shared with a thread, and 'W' is not safe to share [weavec-safe:thread-share]}}
-  (void)w.v->size();
+  std::jthread t([&] { w.v->clear(); });
+  (void)w.v->size(); // expected-error {{'w' is used while the thread 't' may be changing it [weavec-safe:thread-lent]}}
 }
 struct R {
   std::unique_ptr<std::vector<int>> v;

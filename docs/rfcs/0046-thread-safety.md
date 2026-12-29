@@ -1073,7 +1073,8 @@ and `scripts/run-cases.py` need no new kind.
   lifetime bounds every borrow; `static` items that must be `Sync`. §2,
   §3, §5 and §6 are each one of these in C++'s spelling. What does not
   carry over is exclusivity as a property of every reference, which is
-  why a parameter cannot be lent here.
+  why a parameter could not be lent here (amendment 56 lends it where
+  types keep the others apart).
 - **Clang's thread safety analysis** (Hutchins, Ballman and Sutherland,
   2014) and Abseil's annotated `Mutex`: capabilities, `guarded_by`,
   scoped lockables. It got right that lock discipline is checkable per
@@ -1122,7 +1123,7 @@ and `scripts/run-cases.py` need no new kind.
 4. **Loans through views.** A `std::span` over half of a vector lends
    the whole vector. Is a split that gives two disjoint spans (a guarded
    helper the rules trust, as Rust's `split_at_mut` is `unsafe` inside)
-   needed in this RFC for parallel loops, or can it wait?
+   needed in this RFC for parallel loops, or can it wait? (Amendment 57.)
 5. **Erased values that leave a locked member.** A task popped from one
    pool's queue and submitted to another is a local `std::function`,
    which §8 does not let cross. Does the flow need to remember that a
@@ -1637,6 +1638,87 @@ building it and from what the gates found. They override the body.
     says it of calls). A lambda that captures a `std::shared_ptr` by copy, and
     changes what it owns, now ends the borrows into that. Test
     `test/Safe/cxx-lock-owners.cpp`.
+56. **What the caller has is lent too.** §5 lends locals alone, because only a
+    function's own locals can be kept off. So `double sum(const
+    std::vector<double> &values)` could not start the threads that it waits for,
+    which is what `std::thread::scope` is for in Rust and how most parallel C++
+    is written; the way out was to copy the data. A function has what a
+    reference, a pointer or a view parameter names, and `*this`, until it
+    returns: its caller waits. A thread object that is a local (or a temporary)
+    ends before that, by §5's own rules, and so may be lent them. Everything
+    else (a thread object in a member, one that is returned or given away, a
+    coroutine, a lambda) stays `thread-share`.
+
+    A function cannot see which of its parameters are one object. X-A2 takes
+    them for apart because `call-alias` holds callers to it, but that rule lets
+    a caller pass a number beside the object it is in, or two spans of numbers
+    (no block can end, so nothing dangles). It could be a race. So while
+    something of the caller's is lent, a use of another parameter, of `*this` or
+    of a borrow of either is `thread-lent` where one side writes and their types
+    may meet in a way that `call-alias` allows (`mayMeet`: what is written, or
+    read, can be in the other, and holds no container). A callable that the
+    function was given may change anything, and is not called. Of `*this`, a
+    lambda lends the members it names; if it uses `this` otherwise (a call of a
+    member function), all of the object, and only to read it. That a
+    `thread_local` which a caller passes is not changed by a function that this
+    one calls is X-A2, as it is without threads.
+
+    A container of `std::future`s holds what its elements hold, as one of
+    threads does (`holdsRun`); it was "kept where the rules stop following it".
+    A result that `share()` was called on is lent until the end of the function,
+    since a copy may wait elsewhere.
+
+    What is lent is the object and what it owns, and no more. A
+    `std::shared_ptr` inside it leads to what others may change, so what a
+    thread uses of a lent object may hold none whose object is not safe to share
+    (`sharesUnsent`), and none that its type hides: a callable's captures, a
+    derived class's members. A view, a pointer or a callable that the thread's
+    lambda captured by reference lends what it leads to; a callable must be one
+    that may be sent. A loop that starts threads and is run again while they
+    live has lent the same elements twice. A `std::jthread &` names a thread
+    and is not its holder, so that its end ends no loan. Tests
+    `test/Safe/cxx-thread-parameters.cpp`, `cxx-thread-lent.cpp`.
+57. **Threads may each have a part of one array.** Question 4 of *Unresolved
+    questions* was left open, and only `v[i]` of a loop's own `i` was known to
+    be one thread's (amendment 4). To cut an array in two, or in blocks, is the
+    first thing that a parallel program does, and Rust has `split_at_mut` and
+    `chunks_mut` for it. Two views of one array are now known to share no
+    element where this can be read from how they were made
+    (`lib/Frontend/SafeParts.cpp`):
+
+    - `v.first(n)` and `v.subspan(n)`, or `subspan(n, m)`, with one `n`: the
+      same constant, or the same local that nothing changes;
+    - `v.subspan(i * size, size)` in different turns of a loop that counts `i`
+      by one, `size` being what no turn changes, where the length is `size`,
+      the least of it and what is left, or what is left in the last turn alone.
+      The product is one of 64 bits: one of 32 bits comes back to an offset;
+    - the parts that `<weavec/parts.h>` makes: `weavec::split_at(v, n)`,
+      `weavec::chunks(v, size)` in a range-based `for`, and
+      `weavec::chunk(v, i, size)` by its index.
+
+    The header is plain C++20, returns `std::span`s, and is in the library table
+    by three clauses (`halves`, `parts`, `part`); `heads` and `tails` name the
+    two member functions of `std::span`, and `least` is `std::min`. A part that
+    is cut again is within the first one. A thread that has a part lends that
+    part: another part of the same cut may go to another thread or be used by
+    the function, and the whole array may not, except to cut it (`chunk` reads
+    no element) and to ask for its size.
+
+    Nothing is trusted of elements that lead elsewhere: two spans in an array of
+    spans may be of one array, so parts of such an array are lent as the whole
+    is. What these forms do not say stays `thread-lent`: iterators
+    (`v.begin() + half`), a `rest = rest.subspan(n)` that is cut in a loop, and
+    numbers such as `begin` and `end` with `out[k]` in the thread. The error's
+    note names `weavec::chunk` and `weavec::split_at`. An iterator that steps
+    out of its part into the next one is still in the array, and the rules do
+    not see it. An `i * size` of 64 bits comes back to an offset only after more
+    turns than a program can run.
+
+    Of an array that is lent, or of a member that is an array, a `const` member
+    function of the object reads the members that its body names, and those it
+    calls (`membersRead`). Tests `test/Safe/cxx-thread-array-parts.cpp`,
+    `test/Guards/array-parts.cpp`,
+    `LibrarySpecTest.ClassRowsNameThreadsAndLocks`.
 
 ## Measured gates
 

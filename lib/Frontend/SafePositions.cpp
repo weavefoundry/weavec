@@ -102,6 +102,8 @@ static bool callable(clang::QualType type) {
          });
 }
 
+namespace {
+
 /// `call` of a function of the library: what it calls, by name, and what it is
 /// given (without the object that it calls a member function of).
 struct LibraryCall {
@@ -110,6 +112,8 @@ struct LibraryCall {
   const clang::NamedDecl *named = nullptr;
   llvm::ArrayRef<const clang::Expr *> given;
 };
+
+} // namespace
 
 static LibraryCall calledBy(const clang::Expr &expression) {
   LibraryCall result;
@@ -602,12 +606,13 @@ static bool holdsPointer(clang::QualType type, const clang::ASTContext &ast) {
     record = record->getDefinition();
   if (record == nullptr || record->isInvalidDecl())
     return false;
-  if (const auto *made = llvm::dyn_cast<clang::CXXRecordDecl>(record))
-    if (made->isPolymorphic() ||
-        llvm::any_of(made->bases(), [&](const clang::CXXBaseSpecifier &base) {
-          return holdsPointer(base.getType(), ast);
-        }))
-      return true;
+  if (const auto *made = llvm::dyn_cast<clang::CXXRecordDecl>(record);
+      made != nullptr &&
+      (made->isPolymorphic() ||
+       llvm::any_of(made->bases(), [&](const clang::CXXBaseSpecifier &base) {
+         return holdsPointer(base.getType(), ast);
+       })))
+    return true;
   return llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
     return holdsPointer(field->getType(), ast);
   });

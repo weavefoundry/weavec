@@ -81,13 +81,12 @@ std::size_t longest_of_all(std::vector<std::vector<std::string>> batches) {
 }
 ```
 
-## Lend a local
+## Lend a local, a parameter or a member
 
 A `const` local can be read by any number of threads. One that is not `const` can be lent to one thread, and is yours again when that thread has ended. Threads that each write their own element of a vector are fine too, as long as each uses the index of the loop that started it.
 
 ```cpp accepted
-long sum_in_parallel(const std::vector<int> &input) {
-  const std::vector<int> data = input;      // an immutable copy
+long sum_in_parallel(const std::vector<int> &data) {
   std::vector<long> parts(4);
   {
     std::vector<std::jthread> workers;
@@ -107,9 +106,9 @@ long sum_in_parallel(const std::vector<int> &input) {
 std::size_t count_words(const std::string &text) {
   std::size_t words = 0;
   {
-    std::jthread counter([&words, copy = text] {
+    std::jthread counter([&words, &text] {
       bool in = false;
-      for (const char c : copy) {
+      for (const char c : text) {
         if (c != ' ' && !in)
           ++words;
         in = c != ' ';
@@ -119,6 +118,36 @@ std::size_t count_words(const std::string &text) {
   return words;
 }
 ```
+
+To let several threads change one array, give each a part of it. `<weavec/parts.h>` cuts an array into parts that share no element:
+
+```cpp accepted
+#include <weavec/parts.h>
+
+void scale(std::vector<double> &values, double factor) {
+  std::vector<std::jthread> workers;
+  for (const std::span<double> part : weavec::chunks(values, 10'000))
+    workers.emplace_back([part, factor] {
+      for (double &value : part)
+        value *= factor;
+    });
+}
+
+void sort_halves(std::span<int> numbers) {
+  const auto [low, high] = weavec::split_at(numbers, numbers.size() / 2);
+  std::jthread worker([low] { std::ranges::sort(low); });
+  std::ranges::sort(high);
+}
+```
+
+`weavec::chunk(values, i, size)` is the part at the index `i`, for a loop that counts. `first` and `subspan` of a `std::span` are followed as well, when both parts are cut at the same number. Two iterators into the array say nothing about what lies between them, so a thread that is given those has the whole array.
+
+What a parameter refers to is the caller's, and the caller waits for this function. So it can be lent in the same way, and members of the object too, to a thread that a local of the function holds. A thread that goes on after the function returns, such as one in a member, needs a `std::shared_ptr<const T>`, a copy or a lock.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not lend parameters or members.
+<!-- /since -->
 
 ## Put the lock and the data in one class
 

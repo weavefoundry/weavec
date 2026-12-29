@@ -2584,6 +2584,24 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      already. A call that may run a polymorphic object of the class, or change
      what it is given, is an error as before. Test
      `test/Safe/cxx-memoized-members.cpp`.
+179. **Accessors that make an iterator of the program's.** (2026-12-29) A member
+     function with a `const` twin only gives access (§7, D7), and `Iterator
+     begin() { return Iterator(head_.get()); }` was taken to change what `head_`
+     owns, since the constructor takes a pointer to something it could change. A
+     constructor whose body changes nothing it is given, of a class that owns
+     nothing and does nothing when it ends, gives access as `return
+     head_.get();` does, if the object is what the function returns. Test:
+     `test/Safe/cxx-program-iterators.cpp`.
+180. **What an accessor of a temporary returns** (§5). `std::string &s =
+     *list.begin();` was an error, as the iterator is gone at the end of the
+     statement: what a member function returns points where the views in its
+     object do *and* into the object, and only a body that shows that the
+     result is in the object said otherwise. A body now also says that the
+     result is what a pointer or a view in the object leads to (`return
+     at_->value;`: `MemberFacts::returnsHeld`), and the result is then a borrow
+     of that alone. A class that owns something is left as it was: its pointer
+     may lead into what it owns (`at = own.get()`). Test:
+     `test/Safe/cxx-program-iterators.cpp`.
 
 ## Measured gates
 

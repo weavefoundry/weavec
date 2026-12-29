@@ -33,6 +33,8 @@
 #include "weavec/Frontend/RuleFix.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
@@ -55,6 +57,7 @@ class DeclRefExpr;
 class Expr;
 class FieldDecl;
 class MemberExpr;
+class ParmVarDecl;
 class VarDecl;
 class Stmt;
 class Type;
@@ -491,6 +494,14 @@ struct SafeUnit {
   /// files call that could say that they only borrow the pointers they point
   /// to.
   llvm::StringSet<> lends;
+  /// RFC 0069 amendment 6 (C): the parameters of the functions that this file
+  /// defines of which a function gives its caller, or keeps, only what the
+  /// struct that they point to holds, and never the address of a part of it.
+  llvm::DenseSet<const clang::ParmVarDecl *> onlyHeld;
+  /// Of the others, those of a function that may see what one points to as
+  /// bytes, and the cast: a pointer into it may be one to characters, whatever
+  /// the types of its members are.
+  llvm::DenseMap<const clang::ParmVarDecl *, const clang::Expr *> seenAsBytes;
   /// RFC 0045 §4, §5 (C++): the symbols of the unit's safe functions (their
   /// lambdas and the implicit members of its safe classes), of the unit's
   /// other functions, and of the library functions its safe functions call
@@ -526,6 +537,10 @@ struct SafeUnit {
   /// whether the unit was compiled with -fweavec-safe, whose options define
   /// the rest of its code too.
   llvm::StringSet<> definedSafe;
+  /// RFC 0043 amendment 216 (C): the functions of which some paths return a
+  /// pointer into what a parameter owns, and others a reference: the pass marks
+  /// what they return (RFC 0058).
+  llvm::StringSet<> marksResult;
   bool defined = false;
   /// RFC 0041 amendment 20: for each safe C function the unit defines whose
   /// result is a struct or a union, the offsets of its pointers (the first
@@ -806,8 +821,9 @@ struct SafeUnit {
     Read,
     /// Cleared once it was stored: a local has the block that was there.
     Stored,
-    /// The mark is on the address of an owner whose block was given up, which
-    /// a call is given to fill it again: cleared before the call.
+    /// The mark is on the address of an owner whose block was given up, or of
+    /// a struct that holds such ones, which a call is given to fill it again:
+    /// cleared before the call.
     Filled,
   };
   struct TakenElement {
@@ -816,12 +832,16 @@ struct SafeUnit {
     /// Stored by a later assignment, whose mark in `given` this is, plus one:
     /// `last = a[n - 1]; a[0] = last;`.
     std::size_t after = 0;
+    /// Of a struct that is `Filled`, where the owners are that are cleared.
+    std::vector<std::uint64_t> owners;
   };
   std::vector<TakenElement> takenElements;
   struct Takes {
     const clang::Expr *element = nullptr;
     Taken how = Taken::No;
     const clang::BinaryOperator *after = nullptr;
+    /// Where the owner is in a struct whose address `element` is.
+    std::optional<std::uint64_t> offset = std::nullopt;
 
     bool operator==(const Takes &) const = default;
   };

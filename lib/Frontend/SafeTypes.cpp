@@ -2494,7 +2494,8 @@ void TypeMarks::takes(clang::Expr *value) {
     takenReads.insert(cast);
     unit.takenElements.push_back(
         {.size = static_cast<std::uint64_t>(
-             ast.getTypeSizeInChars(type).getQuantity())});
+             ast.getTypeSizeInChars(type).getQuantity()),
+         .owners = {}});
     return;
   }
 }
@@ -2503,8 +2504,16 @@ void TypeMarks::fills(clang::CallExpr &call) {
   for (clang::Stmt *&child : llvm::drop_begin(call.children())) {
     auto *argument = llvm::cast<clang::Expr>(child);
     const clang::QualType type = argument->getType()->getPointeeType();
-    if (type.isNull() || !type->isPointerType() || type.isVolatileQualified() ||
-        type.isConstQualified() || type->isFunctionPointerType() ||
+    // (`&job`, of a struct with owners: RFC 0043, amendment 211.)
+    const auto *address =
+        llvm::dyn_cast<clang::UnaryOperator>(argument->IgnoreParenImpCasts());
+    if (type.isNull() || type.isVolatileQualified() ||
+        type.isConstQualified() ||
+        !(type->isPointerType() ||
+          (type->isRecordType() && address != nullptr &&
+           address->getOpcode() == clang::UO_AddrOf &&
+           ownsWithin(type, ast))) ||
+        type->isFunctionPointerType() ||
         argument->isNullPointerConstant(
             ast, clang::Expr::NPC_ValueDependentIsNotNull) ||
         !taking
@@ -2521,7 +2530,8 @@ void TypeMarks::fills(clang::CallExpr &call) {
     rewrites.back().apply();
     unit.takenElements.push_back(
         {.size = static_cast<std::uint64_t>(
-             ast.getTypeSizeInChars(type).getQuantity())});
+             ast.getTypeSizeInChars(type).getQuantity()),
+         .owners = {}});
   }
 }
 
@@ -2531,6 +2541,8 @@ void TypeMarks::taken(const SafeUnit::Takes &each) {
     return;
   SafeUnit::TakenElement &known = unit.takenElements[at->second];
   known.taken = std::max(known.taken, each.how);
+  if (each.offset && !llvm::is_contained(known.owners, *each.offset))
+    known.owners.push_back(*each.offset);
   if (const auto store = giving.find(each.after); store != giving.end())
     known.after = store->second + 1;
 }
@@ -3594,11 +3606,12 @@ public:
         bound = cast->getSubExpr();
       } else if (auto *full = llvm::dyn_cast<clang::FullExpr>(bound)) {
         bound = full->getSubExpr();
-      } else if (auto *either =
+      } else if (const auto *either =
                      llvm::dyn_cast<clang::ConditionalOperator>(bound)) {
         refers(either->getTrueExpr());
         bound = either->getFalseExpr();
-      } else if (auto *two = llvm::dyn_cast<clang::BinaryOperator>(bound)) {
+      } else if (const auto *two =
+                     llvm::dyn_cast<clang::BinaryOperator>(bound)) {
         if (two->getOpcode() != clang::BO_Comma)
           return;
         bound = two->getRHS();

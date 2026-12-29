@@ -59,86 +59,146 @@ struct Synonym {
 
 /// The first that is in a name decides.
 constexpr std::array Synonyms{
-    Synonym{"NONNULL", "",
-            "write nothing: an access through a pointer that is null stops "
-            "the program"},
-    Synonym{"NOT_NULL", "",
-            "write nothing: an access through a pointer that is null stops "
-            "the program"},
-    Synonym{"NULLABLE", "", "write nothing: any pointer may be null"},
-    Synonym{"NOESCAPE", "",
-            "write nothing: a function keeps a parameter only if it says "
-            "'WEAVEC_ESCAPES'"},
-    Synonym{"NO_ESCAPE", "",
-            "write nothing: a function keeps a parameter only if it says "
-            "'WEAVEC_ESCAPES'"},
-    Synonym{"SINGLE", "",
+    Synonym{.word = "NONNULL",
+            .means = "",
+            .text =
+                "write nothing: an access through a pointer that is null stops "
+                "the program"},
+    Synonym{.word = "NOT_NULL",
+            .means = "",
+            .text =
+                "write nothing: an access through a pointer that is null stops "
+                "the program"},
+    Synonym{.word = "NULLABLE",
+            .means = "",
+            .text = "write nothing: any pointer may be null"},
+    Synonym{.word = "NOESCAPE",
+            .means = "",
+            .text =
+                "write nothing: a function keeps a parameter only if it says "
+                "'WEAVEC_ESCAPES'"},
+    Synonym{.word = "NO_ESCAPE",
+            .means = "",
+            .text =
+                "write nothing: a function keeps a parameter only if it says "
+                "'WEAVEC_ESCAPES'"},
+    Synonym{
+        .word = "SINGLE",
+        .means = "",
+        .text =
             "write nothing: the bound of a pointer without an annotation is "
             "found when the program runs"},
-    Synonym{"CSTR", "NULL_TERMINATED", "a string is 'WEAVEC_NULL_TERMINATED'"},
-    Synonym{"CSTRING", "NULL_TERMINATED",
-            "a string is 'WEAVEC_NULL_TERMINATED'"},
-    Synonym{"STRING", "NULL_TERMINATED",
-            "a string is 'WEAVEC_NULL_TERMINATED'"},
-    Synonym{"NUL", "NULL_TERMINATED", "a string is 'WEAVEC_NULL_TERMINATED'"},
-    Synonym{"TERMINATED", "NULL_TERMINATED",
-            "a string is 'WEAVEC_NULL_TERMINATED'"},
-    Synonym{"END", "ENDED_BY",
-            "a pointer to an array's end bounds another with "
-            "'WEAVEC_ENDED_BY(end)'"},
-    Synonym{"BYTES", "SIZED_BY",
-            "a number of bytes is 'WEAVEC_SIZED_BY(size)'"},
-    Synonym{"SIZE", "SIZED_BY", "a number of bytes is 'WEAVEC_SIZED_BY(size)'"},
-    Synonym{"SIZED", "SIZED_BY",
-            "a number of bytes is 'WEAVEC_SIZED_BY(size)'"},
-    Synonym{"COUNTED", "COUNTED_BY",
-            "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
-    Synonym{"COUNT", "COUNTED_BY",
-            "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
-    Synonym{"LEN", "COUNTED_BY",
-            "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
-    Synonym{"LENGTH", "COUNTED_BY",
-            "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
-    Synonym{"ARRAY", "COUNTED_BY",
-            "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
-    Synonym{"LIFETIME", "LIFETIMEBOUND",
-            "a parameter that the result points into is "
-            "'WEAVEC_LIFETIMEBOUND'"},
-    Synonym{"BORROW", "BORROWED",
-            "a member that points to what something else owns is "
-            "'WEAVEC_BORROWED'"},
-    Synonym{"BORROWS", "BORROWED",
-            "a member that points to what something else owns is "
-            "'WEAVEC_BORROWED'"},
-    Synonym{"OWNER", "OWNED",
-            "a pointer that releases its block is 'WEAVEC_OWNED'"},
-    Synonym{"OWNS", "OWNED",
-            "a pointer that releases its block is 'WEAVEC_OWNED'"},
-    Synonym{"OWNERSHIP", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"TAKES", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"CONSUMES", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"CONSUMED", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"MOVED", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"MOVES", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"RELEASES", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"FREES", "OWNED",
-            "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
-    Synonym{"ESCAPING", "ESCAPES",
-            "a parameter that the function keeps is 'WEAVEC_ESCAPES'"},
-    Synonym{"KEEPS", "ESCAPES",
-            "a parameter that the function keeps is 'WEAVEC_ESCAPES'"},
-    Synonym{"TRUSTED", "UNSAFE",
-            "a function or a block that is not checked is 'WEAVEC_UNSAFE'"},
-    Synonym{"UNCHECKED", "UNSAFE",
-            "a function or a block that is not checked is 'WEAVEC_UNSAFE'"},
-    Synonym{"GUARDED_BY", "LOCKED",
+    Synonym{.word = "CSTR",
+            .means = "NULL_TERMINATED",
+            .text = "a string is 'WEAVEC_NULL_TERMINATED'"},
+    Synonym{.word = "CSTRING",
+            .means = "NULL_TERMINATED",
+            .text = "a string is 'WEAVEC_NULL_TERMINATED'"},
+    Synonym{.word = "STRING",
+            .means = "NULL_TERMINATED",
+            .text = "a string is 'WEAVEC_NULL_TERMINATED'"},
+    Synonym{.word = "NUL",
+            .means = "NULL_TERMINATED",
+            .text = "a string is 'WEAVEC_NULL_TERMINATED'"},
+    Synonym{.word = "TERMINATED",
+            .means = "NULL_TERMINATED",
+            .text = "a string is 'WEAVEC_NULL_TERMINATED'"},
+    Synonym{.word = "END",
+            .means = "ENDED_BY",
+            .text = "a pointer to an array's end bounds another with "
+                    "'WEAVEC_ENDED_BY(end)'"},
+    Synonym{.word = "BYTES",
+            .means = "SIZED_BY",
+            .text = "a number of bytes is 'WEAVEC_SIZED_BY(size)'"},
+    Synonym{.word = "SIZE",
+            .means = "SIZED_BY",
+            .text = "a number of bytes is 'WEAVEC_SIZED_BY(size)'"},
+    Synonym{.word = "SIZED",
+            .means = "SIZED_BY",
+            .text = "a number of bytes is 'WEAVEC_SIZED_BY(size)'"},
+    Synonym{.word = "COUNTED",
+            .means = "COUNTED_BY",
+            .text = "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
+    Synonym{.word = "COUNT",
+            .means = "COUNTED_BY",
+            .text = "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
+    Synonym{.word = "LEN",
+            .means = "COUNTED_BY",
+            .text = "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
+    Synonym{.word = "LENGTH",
+            .means = "COUNTED_BY",
+            .text = "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
+    Synonym{.word = "ARRAY",
+            .means = "COUNTED_BY",
+            .text = "a number of elements is 'WEAVEC_COUNTED_BY(count)'"},
+    Synonym{.word = "LIFETIME",
+            .means = "LIFETIMEBOUND",
+            .text = "a parameter that the result points into is "
+                    "'WEAVEC_LIFETIMEBOUND'"},
+    Synonym{.word = "BORROW",
+            .means = "BORROWED",
+            .text = "a member that points to what something else owns is "
+                    "'WEAVEC_BORROWED'"},
+    Synonym{.word = "BORROWS",
+            .means = "BORROWED",
+            .text = "a member that points to what something else owns is "
+                    "'WEAVEC_BORROWED'"},
+    Synonym{.word = "OWNER",
+            .means = "OWNED",
+            .text = "a pointer that releases its block is 'WEAVEC_OWNED'"},
+    Synonym{.word = "OWNS",
+            .means = "OWNED",
+            .text = "a pointer that releases its block is 'WEAVEC_OWNED'"},
+    Synonym{.word = "OWNERSHIP",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "TAKES",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "CONSUMES",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "CONSUMED",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "MOVED",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "MOVES",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "RELEASES",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "FREES",
+            .means = "OWNED",
+            .text =
+                "a parameter whose block the function takes is 'WEAVEC_OWNED'"},
+    Synonym{.word = "ESCAPING",
+            .means = "ESCAPES",
+            .text = "a parameter that the function keeps is 'WEAVEC_ESCAPES'"},
+    Synonym{.word = "KEEPS",
+            .means = "ESCAPES",
+            .text = "a parameter that the function keeps is 'WEAVEC_ESCAPES'"},
+    Synonym{.word = "TRUSTED",
+            .means = "UNSAFE",
+            .text =
+                "a function or a block that is not checked is 'WEAVEC_UNSAFE'"},
+    Synonym{.word = "UNCHECKED",
+            .means = "UNSAFE",
+            .text =
+                "a function or a block that is not checked is 'WEAVEC_UNSAFE'"},
+    Synonym{
+        .word = "GUARDED_BY",
+        .means = "LOCKED",
+        .text =
             "a value that a lock guards needs no annotation in a struct with "
             "its lock; a function that is called under one says "
             "'WEAVEC_LOCKED(lock)'"},
@@ -159,7 +219,8 @@ public:
   void read(const clang::Token &token) {
     if (token.is(clang::tok::identifier) && !stopped &&
         isUnknown(token.getIdentifierInfo()) && standsAsAnnotation(token))
-      report({token.getIdentifierInfo()->getName().str(), token.getLocation()});
+      report({.name = token.getIdentifierInfo()->getName().str(),
+              .at = token.getLocation()});
     beforeLast = std::exchange(last, token);
   }
 
@@ -288,7 +349,7 @@ private:
       if ((next &&
            next->isOneOf(clang::tok::raw_identifier, clang::tok::star)) ||
           synonymOf(name) != nullptr || !nearest(name).empty())
-        found.push_back({name.str(), at});
+        found.push_back({.name = name.str(), .at = at});
     }
     return found;
   }

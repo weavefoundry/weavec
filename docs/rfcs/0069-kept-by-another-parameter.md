@@ -234,6 +234,52 @@ calls it and says so itself; the body of the template is then checked with that.
    or was assigned parts of itself, is still a part of what the caller gave, and
    may be stored where `WEAVEC_KEPT_BY` says. One whose address was taken may
    not. Test `test/Safe/parameters-assigned.c`.
+5. **What a local struct holds** (§1, §3). A parser takes its text apart with
+   small structs and a helper: `struct slice rest = input, line;
+   take_until(&rest, '\n', &line); take_until(&line, ' ', &out->method);`. Here
+   `take_until` keeps in its last argument what the first one holds, and the
+   parser keeps in `*out` what `input` holds, by way of `rest` and `line`. It
+   was `escape`, because the address of a local was given to a parameter that is
+   kept. If no pointer in the struct that keeps it may point to a struct of the
+   local's type, by the types, then what is kept is what the local holds, and
+   that is followed through its initializer, its assignments, the calls that
+   fill it and the functions that return a part of it. If one may, it is
+   `escape` as before. The members of what a parameter points to count as a
+   whole too (`v->copy = *s;`, `*out = from->lines[i];`), as each
+   `WEAVEC_BORROWED` member of them did, which replaces the last part of
+   amendment 1. An element of an array in the struct (`out->headers[n] = line;`)
+   is a part of the struct.
+
+   A struct taken by value is what the caller lent, unless the function stores
+   something else in it. That was not looked at: `in = (struct slice){text, 3};
+   return in;`, with `text` an array of the function, compiled, and the caller
+   read a local that had ended (its own block, zeroed, since the array is placed
+   for that). Now what is stored in such a parameter is followed as in a local,
+   a borrow of another parameter is that parameter's, and one that holds
+   something of the function's own may not be returned or kept: `escape`. Tests
+   `test/Safe/kept-by-contents.c`, `kept-by-value-filled.c`,
+   `test/Guards/slices-kept.c`.
+6. **What a struct holds, and what is in it** (§1, §3, amendment 5). `p->now =
+   lex(&p->lexer);` keeps in a parser the token that its lexer read, a slice of
+   the text that both were given. It was `escape`: the token is of the lexer,
+   and the lexer is a part of what `p` points to, which the function may not
+   keep. But the token points to what the lexer *holds*, not into it. For a
+   function that the file defines, that is read in its body: a parameter is used
+   only to read and to write what it points to, or is given to functions of
+   which the same is known; its address, and that of a part of the struct, is in
+   nothing that the function returns, stores or keeps. For a function of another
+   file the types say it, as in amendment 5: no pointer in the result, or in
+   what keeps it, may point to a part of the struct. What a call returns, or
+   keeps, is then what the struct holds, so it may be stored where that may be,
+   and returned if the struct is a local that was given nothing of the
+   function's own (`struct lexer l = {.source = "abc"}; return lex(&l);`).
+   Neither is said of a struct with an owner: what that owns ends with it. The
+   types do not see a cast (`(const char *)r->words`), so a function that keeps
+   or returns the bytes of a struct that also holds a borrow is `escape` where
+   other files call it, and one that only its file calls is taken to give out
+   the struct itself. A pointer made from a member of a local struct
+   (`{.at = word.at + 1}`) is of what the struct holds too. Tests
+   `test/Safe/kept-by-held.c`, `held-as-bytes.c`, `kept-by-parts.c`.
 
 ## Measured gates
 

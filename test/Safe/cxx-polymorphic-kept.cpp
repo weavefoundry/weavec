@@ -42,7 +42,7 @@ struct Task { virtual ~Task() = default; virtual void run() = 0; };
 struct Counts : Task { std::shared_ptr<int> n; explicit Counts(std::shared_ptr<int> n) : n(std::move(n)) {} void run() override { ++*n; } };
 void crosses(std::unique_ptr<Task> t) { std::jthread j([t = std::move(t)]() mutable { t->run(); }); } // expected-error {{'t' is copied into a thread, and 'std::unique_ptr<Task>' can be changed by two threads at once [weavec-safe:thread-send]}}
 class Queue { std::mutex mu_; std::vector<std::unique_ptr<Task>> tasks_; public: void add(std::unique_ptr<Task> t) { const std::lock_guard lock(mu_); tasks_.push_back(std::move(t)); } };
-void queued(Queue &q) { std::jthread j([&q] { q.add(nullptr); }); } // expected-error {{'q' is shared with a thread, and 'Queue' is not safe to share [weavec-safe:thread-share]}}
+void queued(Queue &q) { std::jthread j([&q] { q.add(nullptr); }); } // expected-error {{'q' is shared with a thread, and a 'std::shared_ptr' that it may hold points to what others can change [weavec-safe:thread-share]}}
 struct Shape { virtual ~Shape() = default; virtual int area() const = 0; };
 struct Square final : Shape { int side = 1; int area() const override { return side * side; } };
 struct Both final : Shape { std::vector<std::unique_ptr<Shape>> of; int area() const override { return of[0]->area(); } };

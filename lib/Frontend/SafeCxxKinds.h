@@ -224,13 +224,134 @@ public:
                                     qualifiedName(*record), "joins", "get");
   }
 
-  /// §7: an object of `type` is, or holds as an element, a thread object.
-  [[nodiscard]] bool holdsThread(clang::QualType type, unsigned depth = 0) {
+  /// RFC 0046, amendment 56: an object of `type`, or one that it owns, has a
+  /// way to what others may have a way to: a pointer, a reference, a shared
+  /// pointer, or something that does not say what it holds.
+  [[nodiscard]] bool leadsOut(clang::QualType type, unsigned depth = 0) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (pointerLike(type) || depth > 8)
+      return true;
+    if (type->isScalarType() || type->isDependentType())
+      return type->isDependentType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return true;
+    record = record->getDefinition();
+    if (shared(record) || erased(type) || view(type) ||
+        (record->isPolymorphic() && !record->isEffectivelyFinal()))
+      return true;
+    const auto [found, isNew] = leading.try_emplace(record, false);
+    if (!isNew)
+      return found->second;
+    const auto out = [&](clang::QualType part) {
+      return leadsOut(part, depth + 1);
+    };
+    bool leads = false;
+    if (isLibrary(*record)) {
+      const auto *made =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      leads = made != nullptr && llvm::any_of(typeArguments(*made), out);
+    } else {
+      leads =
+          record->isLambda() ||
+          llvm::any_of(record->bases(),
+                       [&](const clang::CXXBaseSpecifier &base) {
+                         return out(base.getType());
+                       }) ||
+          llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+            return out(field->getType());
+          });
+    }
+    return leading[record] = leads;
+  }
+
+  /// Amendment 56: an object of `type`, or one that it owns, holds a shared
+  /// pointer whose object two threads could change at once, or may hold one
+  /// that its type does not show (a callable's captures, a derived class's
+  /// members): to lend the holder does not lend what others share.
+  [[nodiscard]] bool sharesUnsent(clang::QualType type, unsigned depth = 0) {
     type = type.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
-    if (threadClass(type))
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition() || depth > 8)
+      return false;
+    record = record->getDefinition();
+    if (shared(record))
+      return !sendable(type);
+    // (One that is shareable is asked about where it is made.)
+    if (lockedClass(*record).lock != nullptr)
+      return !shareable(type);
+    if (fact(Fact::Sendable, type))
+      return record->isPolymorphic() && !behind(Fact::Sendable, type);
+    if (erased(type))
       return true;
+    const auto [found, isNew] = unsent.try_emplace(record, false);
+    if (!isNew)
+      return found->second;
+    const auto part = [&](clang::QualType of) {
+      return sharesUnsent(of, depth + 1);
+    };
+    bool shares = false;
+    if (isLibrary(*record)) {
+      const auto *made =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+      shares = made != nullptr && llvm::any_of(typeArguments(*made), part);
+    } else {
+      shares =
+          llvm::any_of(record->bases(),
+                       [&](const clang::CXXBaseSpecifier &base) {
+                         return part(base.getType());
+                       }) ||
+          llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+            return !pointerLike(field->getType()) && part(field->getType());
+          });
+    }
+    return unsent[record] = shares;
+  }
+
+  /// What `sharesUnsent` says it of: `type`, or what a container or an owner of
+  /// the library holds.
+  [[nodiscard]] clang::QualType sharesIn(clang::QualType type) {
+    for (unsigned depth = 0; depth < 8; ++depth) {
+      type = type.getNonReferenceType();
+      const auto *made =
+          llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+              type->getAsCXXRecordDecl());
+      if (made == nullptr || !isLibrary(*made) || shared(made) || erased(type))
+        break;
+      const llvm::SmallVector<clang::QualType, 4> arguments =
+          typeArguments(*made);
+      const auto *const inner =
+          llvm::find_if(arguments, [&](clang::QualType argument) {
+            return sharesUnsent(argument);
+          });
+      if (inner == arguments.end())
+        break;
+      type = *inner;
+    }
+    return type;
+  }
+
+  /// Amendment 56: an object of `type` is, or holds as an element, a thread
+  /// object or the result of one that a `spawns` function started.
+  [[nodiscard]] bool holdsRun(clang::QualType type) {
+    return holdsThread(type, 0, /*results=*/true);
+  }
+
+  /// §7: an object of `type` is, or holds as an element, a thread object
+  /// (`results`: or a `std::future`).
+  [[nodiscard]] bool holdsThread(clang::QualType type, unsigned depth = 0,
+                                 bool results = false) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (threadClass(type) || (results && future(type)))
+      return true;
+    // (An iterator over some holds none.)
+    if (pointerClass(type))
+      return false;
     const auto *specialization =
         llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
             type->getAsCXXRecordDecl());
@@ -239,7 +360,7 @@ public:
            llvm::any_of(
                typeArguments(*specialization),
                [&](clang::QualType argument) {
-                 return holdsThread(argument, depth + 1);
+                 return holdsThread(argument, depth + 1, results);
                });
   }
 
@@ -2797,8 +2918,7 @@ public:
                                  bool written = false) {
     const llvm::SaveAndRestore<bool> as(asWritten, written);
     llvm::SmallVector<clang::QualType, 4> named;
-    if (!namedBy(borrow, named))
-      return true;
+    const bool known = namedBy(borrow, named);
     llvm::SmallVector<clang::QualType, 8> objects;
     {
       Seen seen;
@@ -2812,6 +2932,9 @@ public:
       if (object->isFunctionType() || tableIs(object, "context"))
         continue;
       if (object->isVoidType() || object->isIncompleteType())
+        return true;
+      // (Whatever a borrow of a type that hides it is of, a number owns none.)
+      if (!known && !object->isArithmeticType() && !object->isEnumeralType())
         return true;
       if (!object.isConstQualified() || mutableOwners(object))
         for (const clang::QualType target : named)
@@ -5224,6 +5347,10 @@ private:
   /// And past no pointer that stands apart (`movesInside`).
   llvm::DenseMap<std::pair<const clang::Type *, const clang::Type *>, bool>
       moving;
+  /// What `leadsOut` said.
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> leading;
+  /// And `sharesUnsent`.
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> unsent;
   /// RFC 0052 §2: how many classes deep a question about types is followed
   /// before it is taken to reach everything. Each class is visited once per
   /// question, so this bounds only the recursion; the library's own classes

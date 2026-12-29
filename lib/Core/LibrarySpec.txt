@@ -231,6 +231,7 @@
 #              | 'function' NAME { '::' NAME } ':' fclause { ',' fclause } ';'
 #   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
 #              | 'swaps' | 'keeps' | 'compares' | 'adopts' | 'signal-safe'
+#              | 'halves' | 'part' | 'parts' | 'least'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -243,6 +244,7 @@
 #              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
 #              | 'finishes' '(' NAME { ',' NAME } ')'
+#              | 'heads' '(' NAME ')' | 'tails' '(' NAME ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
 #   RFC 0044. erased (section 2): a C++ class that can hold an object of a
 #   type its own type does not name (a callable, a value of any type);
@@ -297,6 +299,11 @@
 #   object whose type does not show it (std::basic_ios::rdbuf).
 #   compares (RFC 0048, amendment 26): what a parameter that refers to const
 #   names is compared with the elements, and is not stored (std::remove).
+#   halves, part, parts (RFC 0046, amendment 57): the function cuts the array
+#   that it is given in two at a number, gives the part at an index of those
+#   with so many elements, or all of those. heads(...) and tails(...), of a
+#   view: the member functions that give its first elements, and those from an
+#   offset on. least: the function gives the least of two numbers (std::min).
 #   finishes(...) (RFC 0073, amendment 3): the member functions of a class
 #   whose objects run coroutines that return, or whose results are done when
 #   they are awaited, once the object runs none.
@@ -342,8 +349,8 @@
 #   move them to other storage and destroy none, so that what a pointer in
 #   the container owns stays where it is (operator[] too).
 #   takes(...): those that make what they are given an element, always
-#   (push_back; not a map's insert, which destroys what it is given when the
-#   key is there). function NAME :
+#   (push_back, or a map's insert_or_assign; not its insert, which destroys
+#   what it is given when the key is there). function NAME :
 #   moves: the function moves the elements of a range within it
 #   (std::sort); writes: it assigns or destroys what the elements of every
 #   range it is given own (std::remove, std::fill); fills: of the last range
@@ -2067,11 +2074,11 @@ class std::vector : values, resets(clear, assign), makes(emplace_back), moves(pu
 class std::deque : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), rehashes(push_back, push_front, emplace_back, emplace_front);
 class std::list : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace);
 class std::forward_list : values, resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after), adds(push_front, emplace_front, insert_after, emplace_after);
-class std::map : values, positions, resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
+class std::map : values, positions, resets(clear), takes(insert_or_assign), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
 class std::multimap : values, positions, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
 class std::set : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
 class std::multiset : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
-class std::unordered_map : values, positions, resets(clear), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash), rehashes(insert, emplace, emplace_hint, try_emplace, operator[], reserve, rehash);
+class std::unordered_map : values, positions, resets(clear), takes(insert_or_assign), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace, reserve, rehash), rehashes(insert, emplace, emplace_hint, try_emplace, operator[], reserve, rehash);
 class std::unordered_multimap : values, positions, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
 class std::unordered_set : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
 class std::unordered_multiset : values, resets(clear), moves(insert, emplace, emplace_hint, reserve, rehash), rehashes(insert, emplace, emplace_hint, reserve, rehash);
@@ -2556,6 +2563,13 @@ class std::barrier : shareable;
 class std::counting_semaphore : shareable;
 # weavec/cell.h (RFC 0060): `const` functions count the uses.
 class weavec::cell : unsynchronized;
+# weavec/parts.h (RFC 0046, amendment 57): parts of one array, which threads may
+# have at the same time.
+function std::min : least;
+function weavec::split_at : halves, reads, reaches;
+function weavec::chunk : part, reads, reaches;
+function weavec::chunks : parts, reads, reaches;
+class std::span : heads(first), tails(subspan);
 # weavec/task.h (RFC 0073): so do a channel's.
 class weavec::channel : unsynchronized;
 class weavec::event : unsynchronized;

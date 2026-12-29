@@ -1368,6 +1368,11 @@ void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
   const char *kind = site != NULL && (site->flags & WeavecRtSiteConvert) != 0
                          ? "bounds-conversion"
                          : "pointer-out-of-bounds";
+  /* (RFC 0056 amendment 74: a pointer that is only copied may be to a block
+   * that was released: it reaches that block's bytes alone, RFC 0058.) */
+  if (site != NULL && (site->flags & WeavecRtSiteBelieved) != 0 &&
+      weavecRtBoundRecord(address) == 2)
+    return;
   if (reportsOnce(site) && seenSite(kind, site))
     return;
   if (begin(kind, site)) {

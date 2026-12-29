@@ -112,9 +112,8 @@ struct Parameter {
   void add() { tagged.names.push_back("x"); }
 };
 // CHECK: error: 'parameter' is shared with a thread, and 'Parameter' is not safe to share
-// CHECK-NEXT: worker
-// CHECK: note: two threads could change 'tagged' of 'Parameter' at once, and a parameter is not lent to a thread
-void lendsParameter(Parameter &parameter) {
-  std::thread worker([&parameter] { parameter.add(); });
-  worker.join();
+// CHECK-NEXT: return
+// CHECK: note: two threads could change 'tagged' of 'Parameter' at once, and a parameter is lent only to a thread that a local of this function holds
+std::jthread lendsParameter(Parameter &parameter) {
+  return std::jthread([&parameter] { parameter.add(); });
 }

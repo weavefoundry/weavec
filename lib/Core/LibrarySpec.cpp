@@ -1330,11 +1330,14 @@ bool LibrarySpecParser::parseClass(bool function) {
           clause != "swaps" && clause != "keeps" && clause != "compares" &&
           clause != "adopts" && clause != "signal-safe" &&
           clause != "searches" && clause != "starts" && clause != "ends" &&
-          clause != "walks" && clause != "counts")
-        return fail("expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
-                    "'writes', 'fills', 'locks', 'reaches', 'swaps', 'keeps', "
-                    "'compares', 'adopts', 'signal-safe', 'searches', "
-                    "'starts', 'ends', 'walks' or 'counts'");
+          clause != "walks" && clause != "counts" && clause != "halves" &&
+          clause != "least" && clause != "part" && clause != "parts")
+        return fail(
+            "expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
+            "'writes', 'fills', 'locks', 'reaches', 'swaps', 'keeps', "
+            "'compares', 'adopts', 'signal-safe', 'searches', "
+            "'starts', 'ends', 'walks', 'counts', 'halves', 'least', 'part' or "
+            "'parts'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "reenters" ||
@@ -1397,7 +1400,7 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "rends" || clause == "places" || clause == "puts" ||
                clause == "keyed" || clause == "removes" ||
                clause == "nonempty" || clause == "unchecked" ||
-               clause == "elements") {
+               clause == "elements" || clause == "heads" || clause == "tails") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {
@@ -1426,7 +1429,8 @@ bool LibrarySpecParser::parseClass(bool function) {
           "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)', "
           "'rehashes(...)', 'holds(...)', 'searches(...)', 'starts(...)', "
           "'ends(...)', 'rstarts(...)', 'rends(...)', 'places(...)', "
-          "'puts(...)', 'keyed(...)' or 'removes(...)'");
+          "'puts(...)', 'keyed(...)', 'removes(...)', 'heads(...)' or "
+          "'tails(...)'");
     }
   } while (accept(','));
   if (!expect(';', "at the end of the entry") || !atEnd())

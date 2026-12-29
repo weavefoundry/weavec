@@ -69,8 +69,9 @@ struct parser {
 void step_parser(struct parser *p) {
   p->previous = p->current;
 }
+// (`*other` then holds what `*p` did: RFC 0069 amendment 5.)
 void step_other(struct parser *p, struct parser *other) {
-  other->previous = p->current; // expected-error {{'p' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]}}
+  other->previous = p->current;
 }
 // Not a pointer into the struct, nor one from elsewhere.
 void inside(struct lexer *l) {
