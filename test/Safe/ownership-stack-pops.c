@@ -126,11 +126,12 @@ int push_and_look(void) {
   return 1;
 }
 
+// (To read a number of it is no harm: the block is still there.)
 int push_and_read(void) {
   struct stk *n = malloc(sizeof *n);
   if (n == NULL)
     return 0;
-  n->next = list; // expected-error {{'list' is moved out and still holds the pointer}}
+  n->next = list;
   n->digit = list->digit;
   list = n;
   return 1;
@@ -140,7 +141,7 @@ int push_and_read_through(struct stk *WEAVEC_OWNED *at) {
   struct stk *n = malloc(sizeof *n);
   if (n == NULL)
     return 0;
-  n->next = list; // expected-error {{'list' is moved out and still holds the pointer}}
+  n->next = list;
   n->digit = (*at)->digit;
   list = n;
   return 1;

@@ -200,8 +200,15 @@ void run_reads(struct pair *WEAVEC_COUNTED_BY(n) p, size_t n, size_t i, size_t j
   p[i].a = NULL;
   p[j].a = NULL;
 }
+void released(const char *WEAVEC_NULL_TERMINATED what);
 void run_calls(struct pair *WEAVEC_COUNTED_BY(n) p, size_t n, size_t i) {
   free(p[i].a); // expected-error {{'p[i].a' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  released("a");
+  p[i].a = NULL;
+}
+// (A library function that is given only text reads nothing else.)
+void run_prints(struct pair *WEAVEC_COUNTED_BY(n) p, size_t n, size_t i) {
+  free(p[i].a);
   puts("released");
   p[i].a = NULL;
 }

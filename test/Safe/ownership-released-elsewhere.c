@@ -33,7 +33,7 @@ static void bad1(struct pool *p, struct job *job) {
 }
 static void bad2(struct pool *p, struct job *job) {
   if (p->room) {
-    free(p->jobs[0]->result); // expected-error {{'p->jobs[0]->result' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+    free(p->jobs[0]->result);
     free(p->jobs[0]);
     p->jobs[0] = NULL;
   }

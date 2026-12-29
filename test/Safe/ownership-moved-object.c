@@ -24,16 +24,15 @@ void up(struct timers *t, int at, long due) {
     at = (at - 1) / 2;
   }
 }
-// The old place is read before it is cleared, or it is not cleared.
+// A number may be read and set in between (amendment 229); an owner may not, and
+// the old place is cleared.
 void reads(struct timers *t, int a, int b) {
-// expected-error@+1 {{'t->heap[b]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-  t->heap[a] = t->heap[b]; // bad
+  t->heap[a] = t->heap[b];
   t->heap[a]->due = t->heap[b]->due;
   t->heap[b] = NULL;
 }
 void other(struct timers *t, int a, int b, int c) {
-// expected-error@+1 {{'t->heap[b]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-  t->heap[a] = t->heap[b]; // bad
+  t->heap[a] = t->heap[b];
   t->heap[c]->slot = a;
   t->heap[b] = NULL;
 }
@@ -48,11 +47,16 @@ void never(struct timers *t, int a, int b) {
   t->heap[a] = t->heap[b]; // bad
   t->heap[a]->slot = a;
 }
-// The number says which place the old one is.
+// The number that is set may not say which place the old one is.
 void by_member(struct timers *t, struct timers *u) {
+  t->heap[t->at] = t->heap[u->at];
+  t->heap[u->at + 0]->slot = 0;
+  t->heap[u->at] = NULL;
+}
+void by_other(struct timers *t, struct timers *u) {
 // expected-error@+1 {{'t->heap[u->at]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   t->heap[t->at] = t->heap[u->at]; // bad
-  t->heap[u->at + 0]->slot = 0;
+  u->at = 0;
   t->heap[u->at] = NULL;
 }
 struct ring {

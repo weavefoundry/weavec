@@ -805,7 +805,6 @@ void past_the_node(Node *WEAVEC_OWNED a, Node *WEAVEC_OWNED *t) {
 // expected-error@+1 {{'t' points into what 'a->next' owned before it was moved into 'a' [weavec-safe:stale-borrow]}}
     *t = a;
     t = &a->next->next;
-// expected-error@+1 {{'a->next' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
     a = a->next;
     free(a);
     a = NULL;
@@ -887,7 +886,7 @@ void split_thrice(Node *WEAVEC_OWNED a, int k) {
     h->next = NULL;
   }
   drop(g);
-// expected-error@+1 {{'t' points into what 'a->next' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'t' points into what 'h->next' owned before it was replaced [weavec-safe:stale-borrow]}}
   use(t);
   drop(a);
   drop(h);

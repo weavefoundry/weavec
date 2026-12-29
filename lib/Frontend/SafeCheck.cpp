@@ -52,6 +52,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 
+#include <list>
 #include <optional>
 #include <set>
 #include <string>
@@ -2066,9 +2067,14 @@ public:
                "'" + annotation.argument +
                    "' in the bound names no integer parameter of '" +
                    function.getName().str() + "'",
-               "name an integer parameter of the function, an integer "
-               "literal, a macro that expands to one, or a constant of an "
-               "enum (an expression is not read)");
+               isName(annotation.argument)
+                   ? "name an integer parameter of the function, an integer "
+                     "literal, a macro that expands to one, or a constant of "
+                     "an enum"
+                   : "a bound is a parameter or a constant, and is not "
+                     "computed: take the number of elements as a parameter of "
+                     "its own, or leave the bound out, and the program finds "
+                     "it when it runs");
         bounds.kind = PointerBounds::Kind::Single;
         continue;
       }
@@ -2118,6 +2124,12 @@ public:
     return false;
   }
 
+  /// Whether a bound is one name, not something to compute.
+  [[nodiscard]] static bool isName(llvm::StringRef bound) {
+    return llvm::all_of(
+        bound, [](char each) { return llvm::isAlnum(each) || each == '_'; });
+  }
+
   /// What the bound `name` is, where it names no member and no parameter.
   [[nodiscard]] std::optional<std::uint64_t>
   constantNamed(llvm::StringRef name) const {
@@ -2131,11 +2143,50 @@ public:
   macroConstant(llvm::StringRef name) const {
     if (ambiguousMacro(name))
       return std::nullopt;
+    if (name.find_first_of("+-*/%<>(") != llvm::StringRef::npos)
+      return constantWritten(name);
     const clang::IdentifierInfo *identifier = identifierOf(name);
     const clang::MacroInfo *macro =
         identifier == nullptr ? nullptr
                               : preprocessor->getMacroInfo(identifier);
     return macro == nullptr ? std::nullopt : literalOf(*macro);
+  }
+
+  /// RFC 0041 amendment 44: the value of a bound that is written as a constant
+  /// expression of literals, macros and enumerators: `ROWS * 4`, `(MAX + 1)`.
+  [[nodiscard]] std::optional<std::uint64_t>
+  constantWritten(llvm::StringRef written) const {
+    if (preprocessor == nullptr)
+      return std::nullopt;
+    const std::string text = written.str();
+    clang::Lexer lexer({}, ast.getLangOpts(), text.data(), text.data(),
+                       text.data() + text.size());
+    std::vector<clang::Token> tokens;
+    // (The digits of an enumerator's value; a token points to them.)
+    std::list<std::string> digits;
+    clang::Token token;
+    for (bool last = false; !last && tokens.size() <= 256;) {
+      last = lexer.LexFromRawLexer(token);
+      if (token.is(clang::tok::eof))
+        break;
+      if (token.isNot(clang::tok::raw_identifier)) {
+        tokens.push_back(token);
+        continue;
+      }
+      const llvm::StringRef name = token.getRawIdentifier();
+      const std::optional<std::uint64_t> value = constantNamed(name);
+      if (!value)
+        return std::nullopt;
+      const std::string &spelled = digits.emplace_back(std::to_string(*value));
+      token.startToken();
+      token.setKind(clang::tok::numeric_constant);
+      token.setLiteralData(spelled.data());
+      token.setLength(static_cast<unsigned>(spelled.size()));
+      tokens.push_back(token);
+    }
+    llvm::ArrayRef<clang::Token> left = tokens;
+    const std::optional<std::uint64_t> value = constantOf(left, 0);
+    return left.empty() ? value : std::nullopt;
   }
 
   /// RFC 0041 amendment 38: a bound that names a constant of an `enum` which
@@ -2246,11 +2297,7 @@ public:
           report(field->getLocation(), rule::BadAnnotation,
                  "'" + annotation.argument + "' in the bound of field '" +
                      field->getName().str() + "' names no field of the struct",
-                 llvm::StringRef(annotation.argument)
-                             .find_first_not_of("_abcdefghijklmnopqrstuvwxyz"
-                                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                                "0123456789") ==
-                         llvm::StringRef::npos
+                 isName(annotation.argument)
                      ? "name an integer field of the same struct (a pointer "
                        "field for WEAVEC_ENDED_BY), an integer literal, a "
                        "macro that expands to one, or a constant of an enum"

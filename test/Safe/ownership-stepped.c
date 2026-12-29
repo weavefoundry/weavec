@@ -77,7 +77,7 @@ void stays(char *WEAVEC_OWNED *WEAVEC_OWNED v) {
   free(v);
 }
 void back(char *WEAVEC_OWNED *WEAVEC_OWNED v, int again) {
-  for (char **p = v; *p; p++) { // expected-error {{'*p' may be '*v', which may have been released by 'free' [weavec-safe:owner-moved]}}
+  for (char **p = v; *p; p++) {
     free(*p); // expected-error {{'*p' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
     if (p == v + 3 && again--)
       p = v;
@@ -86,7 +86,7 @@ void back(char *WEAVEC_OWNED *WEAVEC_OWNED v, int again) {
 }
 void sometimes(char *WEAVEC_OWNED *WEAVEC_OWNED v, int (*skip)(void)) {
   char **p = v;
-  while (*p) { // expected-error {{'*p' may be '*v', which may have been released by 'free' [weavec-safe:owner-moved]}}
+  while (*p) {
     free(*p); // expected-error {{'*p' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
     if (skip())
       p++;

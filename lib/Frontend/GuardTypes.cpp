@@ -325,7 +325,8 @@ private:
   /// RFC 0043 amendment 29: after the `memmove` whose destination `call`
   /// marks, the elements of its source that it did not write are cleared:
   /// their owners are at the destination. The first element written, if the
-  /// program released it just before, is cleared where there was none to move.
+  /// program released it just before, is cleared before the call: there may be
+  /// none to move, or it may be one of those that move (amendment 229).
   void move(llvm::CallInst &call) const {
     std::vector<llvm::CallBase *> copies;
     for (llvm::User *user : call.users())
@@ -340,6 +341,11 @@ private:
                                        : 0;
     eraseMarker(call, to);
     for (llvm::CallBase *copy : copies) {
+      if (released != 0) {
+        llvm::IRBuilder<> before(copy);
+        before.CreateMemSet(to, llvm::ConstantInt::get(module.i8, 0), released,
+                            llvm::MaybeAlign(1));
+      }
       llvm::IRBuilder<> builder(copy->getNextNode());
       builder.SetCurrentDebugLocation(copy->getDebugLoc());
       llvm::Value *from = copy->getArgOperand(1);
@@ -361,13 +367,6 @@ private:
       builder.CreateMemSet(builder.CreateGEP(module.i8, from, first),
                            llvm::ConstantInt::get(module.i8, 0), left,
                            llvm::MaybeAlign(1));
-      if (released != 0)
-        builder.CreateMemSet(
-            to, llvm::ConstantInt::get(module.i8, 0),
-            builder.CreateSelect(builder.CreateIsNull(size),
-                                 llvm::ConstantInt::get(module.i64, released),
-                                 llvm::ConstantInt::get(module.i64, 0)),
-            llvm::MaybeAlign(1));
     }
   }
 

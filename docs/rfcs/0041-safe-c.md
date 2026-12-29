@@ -1337,6 +1337,15 @@ They override the body.
     nothing. The annotation goes "after the '&'" of a reference, and of a type
     with neither (a `std::string_view`, a typedef of a pointer) "before the
     name", each with the edit. Test: `test/Safe/annotation-side.c`.
+44. **Bounds by constant expressions.** (2026-12-29) A bound was one name or one
+    number (amendment 39). `WEAVEC_COUNTED_BY(ROWS * COLS)` and
+    `WEAVEC_SIZED_BY((W + 1) << 1)` are read too, if every name in them is a
+    macro that expands to a number, or an enumerator: what they give is what the
+    array has. A bound that is computed from a parameter or a field stays an
+    error, `bad-annotation`: the pairs of a pointer and its count are kept store
+    by store, and a product has two counts. The note says what to write, for a
+    matrix most often nothing: the program finds the bound (RFC 0056). Test:
+    `test/Safe/bounds-by-expressions.c`.
 
 ## Measured gates
 

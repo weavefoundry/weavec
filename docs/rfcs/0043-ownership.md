@@ -2672,6 +2672,145 @@ conversion agents reported (S7). They override the body.
      one of two lists without assigning the link of the node that is taken.
      Tests: `test/Safe/ownership-links-refilled.c`,
      `test/Guards/links-refilled.c`.
+226. **Tables of records.** (2026-12-29) `M *k = t->at[i]; free(k->name);
+     free(k); t->at[i] = NULL;` was an error at `free(k->name)`: `k` borrows an
+     element, which no rule names, so what `k->name` gave up was forgotten
+     before `free(k)`. The rules follow it now:
+
+     - What a member of a lent element gave up is remembered as it is written,
+     up to the release of the element, whatever is called in between:
+     `endsWithBlock` has said that nothing reads it by then. The same for
+     `free(t->at[i]->name); free(t->at[i]);`, for a record that is copied out
+     whole (`*to = *k; free(k);`), for releases that are tested (`if (k->name)
+     free(k->name);`, `if (k) { … } free(k);`), and past the end of the `if`
+     they are in.
+
+     - While `k` is lent by such a place, a statement between the two may not
+     name a record of that type by another path: `free(k->a); log(t->at[j]);
+     free(k);` reads a pointer to a released block where `i == j`, and is
+     `owner-slot`. A parameter may be named: a caller that gives both is
+     `call-alias`.
+
+     - An array's elements may be released under a test before the array is:
+     `for (…) if (t->at[i]) { free(t->at[i]->name); free(t->at[i]); }
+     free(t->at);`, with `continue`, `break` and `else` too. Each statement of
+     the turn, in either arm, names this element alone, and the turn steps once.
+
+     - An element that is a record itself may be closed over by its address, or
+     by a local that was made that address and nothing changed since: `struct
+     item *it = &v->at[i]; free(it->name); memmove(&v->at[i], &v->at[i + 1],
+     …);`, and cleared by `memset(it, 0, sizeof *it)`. A function of the program
+     may release its members, as `free` may.
+
+     - An index that reads memory (`t->kids[*w - 'a']`) names the same element
+     further on, unless something in between may change a number of the type
+     that it reads: a store of one, a record that may hold one, a call that is
+     given a pointer that leads to one. Where it may, the error says to keep the
+     index in a local, and has no fix that writes `NULL` beside an assignment
+     that is there already.
+
+     An error at the slot is the only one: that the record is released with the
+     member in it follows from it. Tests:
+     `test/Safe/ownership-element-members.c`, `ownership-index-again.c`.
+227. **Trees and cursors.** (2026-12-29) Found by a generator of functions that
+     change binary trees, which were run with AddressSanitizer too:
+
+     - A release ends a borrow only if the types say that the block may hold
+     what is borrowed: `free(x->text)` ends no pointer to a node, and
+     `free(x->left)` ends one to a node below it. A pointer to a slot may point
+     to the slot that is stale now, and ends.
+
+     - What a cursor may lead to counts the node that it started at: `b = a;
+     while (b->next) b = b->next;` may still be `a`, so a store through `b` may
+     change what is known of `a`. The rules remember which roots a cursor is
+     certainly below (`at = &(*at)->left;`), and those keep what is known of the
+     node itself.
+
+     - An assignment to a member of one type changes no slot of another:
+     `(*pp)->text = t;` leaves what is known below `*pp`.
+
+     - `text = a->text; a->text = b->text; if (text) b->text = text;` leaves
+     `b->text` with the block that `a->text` has now where `text` was null. It
+     is `owner-moved`; a program that did so released the block twice.
+
+     Tests: `test/Safe/ownership-trees.c`.
+228. **What a loop gave before it settled.** (2026-12-29) The dataflow joins
+     what the paths into a block give, and a loop's paths give more with each
+     turn. What the first turn said of a place by one name stayed beside what
+     the settled one says by another, so a correct function that takes a node
+     out of a list was told that `(*head)->text` may be moved. Where a function
+     with a loop has errors, the dataflow is started again from what the ends of
+     the loops give, once it settled, and that reading is taken if it leaves
+     fewer. It is sound from any start: only a state that no path into its block
+     changes any more is reported from.
+
+     - `prev = l; cur = prev->next;` (or `cur = l->next;`) starts a walk with
+     one node behind it as `prev = NULL; cur = l->head;` does (amendment 34):
+     the list that keeps a first node which is never taken out.
+
+     - `free(cur->text);` may be followed by an `if` whose arms each release
+     `cur`: `if (prev) { prev->next = cur->next; free(cur); return; }`.
+
+     - A cursor `at = &n->next;` points into what `n` was borrowed from once `n`
+     is given another node or goes out of scope, and not into what `n` has next.
+
+     - `next = n->next; free(n); l->next = next;` is still `owner-leak`: the
+     note says to store `next` before `n` is released.
+
+     - Where paths meet on which a local borrows two different places, a cursor
+     that was made from the local keeps what the local was a borrow of on its
+     own path: a walk along `s->sleeping` that moves a node to `s->ready` goes
+     on along the first list.
+
+     Tests: `test/Safe/ownership-list-removal.c`, `test/Safe/ownership-trees.c`.
+229. **Removals from tables, continued.** (2026-12-29) Found by a second
+     generator, which changes the ways C removes an element:
+
+     - `r = a[i]; drop(r); a[i] = a[--n];` left `a[i]` with the released block
+     where `i` was the last: the element that moves was cleared before it was
+     stored, and not after, as it is where the call names the element itself
+     (amendment 136). It is cleared after the store now, in each arm of an `if`
+     too.
+
+     - `memmove(&a[i], &a[k + 1], …)` closes the gap at `a[i]` for any `k`, and
+     where the released element is one of those that move, its stale pointer
+     moved too. The compiler clears that element before the call.
+
+     - `drop(r); last = n - 1; if (i != last) a[i] = a[last]; n = last;` leaves
+     the last element for the program to clear, `a[last] = NULL;`, where the
+     block was released through a local: there is no read of the element that
+     the compiler could clear it after. Without that it is `owner-slot`.
+
+     - Correct forms that were errors compile: a number computed between the two
+     (`int last = t->n - 1;`), an `if` whose arms both assign the element, and a
+     record that goes to another owner before the last one takes its place
+     (`u->at[u->n++] = r; t->at[i] = t->at[--t->n];`).
+
+     - What only sets a number may stand between a move and the statement that
+     clears the place it left, or before the move in the arm that makes it:
+     `t->at[i] = t->at[last]; t->at[i]->pos = i;`, `t->moves++;`. A number that
+     says which element is meant may not.
+
+     - `free(a[i]); memmove(&a[i + 1], &a[i + 2], …); n--;`, and a loop that
+     starts behind the gap, are `owner-slot`: the gap stays, and the element
+     behind it is lost. The compiler clears an element that leaves its array
+     only where the others move up from it.
+
+     - A pointer to an element names it: `Rec *r = &a[i], *l = &a[n - 1]; …
+     if (r != l) *r = *l; l->name = NULL;`. A filter in place may walk the
+     records that way: `Rec *r = &a[k]; if (is(r)) { free(r->name); continue; }
+     a[w++] = *r;`. The compiler clears each record after it was copied, as it
+     does for `a[k]`, and a loop after the filter may clear the rest
+     (`while (w < n) a[w++] = NULL;`).
+
+     - Where an `if` assigns the released element in one arm and not in the
+     other, what follows the `if` may assign it too, and the element that moves
+     there is cleared as well. Before, only the first was, and an `i` that was
+     the last kept a released block in the table.
+
+     Tests: `test/Safe/ownership-table-removals.c`,
+     `test/Safe/ownership-table-filters.c`, `test/Guards/table-remove.c`,
+     `test/Guards/table-remove-pointers.c`, `test/Guards/table-filters.c`.
 
 ## Measured gates
 

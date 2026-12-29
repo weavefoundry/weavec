@@ -2281,15 +2281,41 @@ void TypeMarks::moved(const clang::CallExpr &copy, clang::Stmt **slot) {
   rewrites.back().apply();
 }
 
-/// Whether `place` is `a[i]`, or a part of it.
+/// Whether `place` is `a[i]`, or a part of it, or is reached from a local that
+/// may be the address of one: `r->name`, `*r`.
 static bool ofElement(const clang::Expr &place) {
   const clang::Expr *part = place.IgnoreParens();
+  const clang::Expr *pointer = nullptr;
   while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(part)) {
-    if (member->isArrow())
-      return false;
     part = member->getBase()->IgnoreParens();
+    if (member->isArrow()) {
+      pointer = part;
+      break;
+    }
   }
-  return llvm::isa<clang::ArraySubscriptExpr>(part);
+  if (const auto *load = llvm::dyn_cast<clang::UnaryOperator>(part);
+      pointer == nullptr && load != nullptr &&
+      load->getOpcode() == clang::UO_Deref)
+    pointer = load->getSubExpr();
+  if (pointer == nullptr)
+    return llvm::isa<clang::ArraySubscriptExpr>(part);
+  const auto *reference =
+      llvm::dyn_cast<clang::DeclRefExpr>(pointer->IgnoreParenImpCasts());
+  const auto *local =
+      reference == nullptr
+          ? nullptr
+          : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+  if (local == nullptr || !local->hasLocalStorage() ||
+      llvm::isa<clang::ParmVarDecl>(local))
+    return false;
+  const auto *address = local->getInit() == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::UnaryOperator>(
+                                  local->getInit()->IgnoreParenCasts());
+  return local->getInit() == nullptr ||
+         (address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
+          llvm::isa<clang::ArraySubscriptExpr>(
+              address->getSubExpr()->IgnoreParens()));
 }
 
 void TypeMarks::starts(clang::MemberExpr &member) {
@@ -2571,6 +2597,9 @@ void TypeMarks::fills(clang::CallExpr &call) {
 
 void TypeMarks::taken(const SafeUnit::Takes &each) {
   const auto at = taking.find(each.element);
+  assert(
+      (at != taking.end() || each.element->getType().isVolatileQualified()) &&
+      "what the rules say is cleared has a mark");
   if (at == taking.end())
     return;
   SafeUnit::TakenElement &known = unit.takenElements[at->second];

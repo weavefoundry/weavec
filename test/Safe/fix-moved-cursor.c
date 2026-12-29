@@ -17,9 +17,6 @@ void rename_all(struct node *head) {
     if (e->name != NULL)
       e->other = change(e->name);
 }
-// CHECK: 'head->name' is left moved when 'rename_all' returns
-// CHECK-NEXT: }
-// CHECK: write 'e->name = NULL;' next
 // CHECK: 'e->name' is moved out and still holds the pointer
 // CHECK: write 'e->name = NULL;' next
 
