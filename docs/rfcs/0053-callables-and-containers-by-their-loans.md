@@ -2771,6 +2771,21 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      object is a container, which leaves an empty one for the next turn.
 
      Tests: `test/Safe/cxx-refilled.cpp`, `test/Safe/cxx-iterators-apart.cpp`.
+193. **Pointers as iterators.** `std::vector<std::string> args(argv + 1, argv +
+     argc);` was an `escape` of `argv`: each pointer was taken for a place in
+     which the constructor stores the other. A pointer that a function template
+     of the library takes as an iterator (a parameter whose type is a parameter
+     of that template) is now what a `begin()` is: only a function of the
+     table's `fills` and `writes` stores anything where it points, and
+     `std::uninitialized_copy` and its kind are among them.
+
+     What such a function stores through an iterator was checked less than what
+     an assignment stores. `std::copy(names.begin(), names.end(), out)`, `out` a
+     parameter `std::string_view *` and `names` a `const
+     std::vector<std::string> &`, left borrows of `names` where callers do not
+     expect them. It is an `escape` now, as `out[0] = names[0]` is. Tests:
+     `test/Safe/cxx-pointers-as-iterators.cpp`,
+     `test/Safe/cxx-out-of-const-references.cpp`.
 
 ## Measured gates
 

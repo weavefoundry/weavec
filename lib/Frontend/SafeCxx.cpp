@@ -4678,6 +4678,13 @@ private:
       return found;
     }
     if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      // (`const auto &[low, high] = pair;`: a part of what it was made from.)
+      if (const auto *part =
+              llvm::dyn_cast<clang::BindingDecl>(named->getDecl()))
+        return objectOrigins(part->getHoldingVar() != nullptr
+                                 ? part->getHoldingVar()->getInit()
+                                 : part->getBinding(),
+                             depth + 1);
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
       if (variable == nullptr)
         return found;
@@ -4747,6 +4754,15 @@ private:
       for (const Origin &origin : returnedBy(*definition)) {
         const auto *parameter =
             llvm::dyn_cast_or_null<clang::ParmVarDecl>(origin.variable);
+        // (What a lambda returns of a local that it captured.)
+        if (const std::optional<bool> referred =
+                capturedIn(method, origin.variable)) {
+          if (*referred)
+            found.insert(origin);
+          else if (object != nullptr)
+            found.merge(from(*object));
+          continue;
+        }
         if (origin.kind == Origin::Kind::This && object != nullptr)
           found.merge(from(*object));
         else if (origin.kind == Origin::Kind::Parameter &&
@@ -4762,11 +4778,16 @@ private:
       return into == nullptr ? found : from(*into);
     }
     CxxKinds kinds(ast);
-    if (object != nullptr) {
+    // (`std::ranges::find` is an object with nothing in it.)
+    if (object != nullptr && !(isLibrary(*callee) && method != nullptr &&
+                               method->getParent()->isEmpty())) {
       const clang::QualType type = object->getType()->isPointerType()
                                        ? object->getType()->getPointeeType()
                                        : object->getType();
-      return inside(kinds, type, pointee) ? from(*object) : found;
+      if (!object->getType()->isPointerType() && kinds.tracked(type))
+        found = viewOrigins(*object, pointee, depth + 1);
+      return found.empty() && inside(kinds, type, pointee) ? from(*object)
+                                                           : found;
     }
     // (`std::get_if<int>(&v)`; `std::find(p, q, x)` returns no `x`.)
     bool pointers = false;
@@ -4782,6 +4803,79 @@ private:
           found.merge(from(*call.getArg(i)));
         }
       }
+    return found;
+  }
+
+  /// Whether `method`, of a lambda, captured `variable`, and by reference.
+  static std::optional<bool> capturedIn(const clang::CXXMethodDecl *method,
+                                        const clang::VarDecl *variable) {
+    if (method == nullptr || variable == nullptr ||
+        !method->getParent()->isLambda())
+      return std::nullopt;
+    for (const clang::LambdaCapture &capture : method->getParent()->captures())
+      if (capture.capturesVariable() && capture.getCapturedVar() == variable)
+        return capture.getCaptureKind() == clang::LCK_ByRef;
+    return std::nullopt;
+  }
+
+  /// RFC 0048, amendment 33: what a `pointee` that `given`, a view, leads to
+  /// is an address in: the bytes of what the view was made from
+  /// (`std::span(names)`, `names | std::views::reverse`, their iterators).
+  std::set<Origin> viewOrigins(const clang::Expr &given,
+                               clang::QualType pointee, unsigned depth) const {
+    std::set<Origin> found;
+    if (depth > 12)
+      return found;
+    const clang::Expr *view = given.IgnoreParenImpCasts();
+    for (;;) {
+      if (const auto *made =
+              llvm::dyn_cast<clang::MaterializeTemporaryExpr>(view))
+        view = made->getSubExpr()->IgnoreParenImpCasts();
+      else if (const auto *bound =
+                   llvm::dyn_cast<clang::CXXBindTemporaryExpr>(view))
+        view = bound->getSubExpr()->IgnoreParenImpCasts();
+      else if (const auto *cleanups =
+                   llvm::dyn_cast<clang::ExprWithCleanups>(view))
+        view = cleanups->getSubExpr()->IgnoreParenImpCasts();
+      else if (const auto *cast =
+                   llvm::dyn_cast<clang::CXXFunctionalCastExpr>(view))
+        view = cast->getSubExpr()->IgnoreParenImpCasts();
+      else
+        break;
+    }
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(view)) {
+      const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+      return variable != nullptr && variable->hasLocalStorage() &&
+                     variable->hasInit() &&
+                     !llvm::isa<clang::ParmVarDecl>(variable)
+                 ? viewOrigins(*variable->getInit(), pointee, depth + 1)
+                 : found;
+    }
+    CxxKinds kinds(ast);
+    const auto from = [&](const clang::Expr &part) {
+      const clang::QualType type = part.getType();
+      if (type->isPointerType()) {
+        if (inside(kinds, type->getPointeeType(), pointee))
+          found.merge(valueOrigins(&part, depth + 1));
+      } else {
+        std::set<Origin> led;
+        if (kinds.tracked(type))
+          led = viewOrigins(part, pointee, depth + 1);
+        if (led.empty() && part.IgnoreParenImpCasts()->isGLValue() &&
+            inside(kinds, type, pointee))
+          led = objectOrigins(&part, depth + 1);
+        found.merge(led);
+      }
+    };
+    if (const auto *construct = llvm::dyn_cast<clang::CXXConstructExpr>(view))
+      for (const clang::Expr *argument : construct->arguments())
+        from(*argument);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(view)) {
+      if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call))
+        from(*member->getImplicitObjectArgument());
+      for (const clang::Expr *argument : call->arguments())
+        from(*argument);
+    }
     return found;
   }
 

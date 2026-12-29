@@ -1389,6 +1389,16 @@ building it and from what the gates found. They override the body.
     over the components of an entity, `for (auto [position, velocity] : view)`,
     took 6 times as long as with plain Clang and takes the same time now. Tests:
     `test/Guards/ir-held-references.cpp`, `held-references.cpp`.
+33. **Addresses found through a view.** What keeps the address of a part of a
+    parameter has to say so (§4), and a local whose address is kept is placed.
+    The origin of the address was followed through references, members and the
+    library's accessors, and not through a structured binding (`const auto
+    &[low, high] = pair; out.push_back(&low);`), a view (`for (const Item &item
+    : items | std::views::reverse) out.push_back(&item);`, `std::span`,
+    `std::reference_wrapper`, their iterators), an algorithm of `std::ranges`
+    (an object whose call operator is the function), or the result of a lambda
+    that returns a reference to what it captured. Each leads back to what it was
+    made from. Test: `test/Safe/cxx-kept-through-views.cpp`.
 
 ## Measured gates
 

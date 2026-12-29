@@ -7882,6 +7882,26 @@ private:
            !kinds.tracked(named) && !kinds.holdsErased(named);
   }
 
+  /// Amendment 193: a pointer that a template of the library takes as an
+  /// iterator (`std::vector<std::string>(argv, argv + argc)`): what is stored
+  /// where one points, `fillsViews` and `fillsWith` say.
+  [[nodiscard]] static bool givenAsIterator(const clang::ParmVarDecl &given) {
+    const auto *callee =
+        llvm::dyn_cast<clang::FunctionDecl>(given.getDeclContext());
+    const clang::FunctionDecl *pattern =
+        callee == nullptr || !isLibrary(*callee)
+            ? nullptr
+            : callee->getTemplateInstantiationPattern();
+    if (pattern == nullptr || !given.getType()->isPointerType() ||
+        given.getFunctionScopeIndex() >= pattern->getNumParams())
+      return false;
+    const auto *written = pattern->getParamDecl(given.getFunctionScopeIndex())
+                              ->getType()
+                              ->getAs<clang::TemplateTypeParmType>();
+    // (One of the function, not `T` of `std::vector<T>`.)
+    return written != nullptr && callee->getPrimaryTemplate() != nullptr;
+  }
+
   /// Amendment 20: what `argument` names, when it holds a borrow the callee
   /// may assign, may hold any borrow the call is given: a local then holds
   /// them, and what outlives the function's locals keeps none of theirs.
@@ -7900,7 +7920,8 @@ private:
         (takesRange(*argument.parameter) && !standardFunction(call, "writes")))
       return;
     if (byMember(call, argument) || kinds.onlyRefers(into) ||
-        CxxKinds::tableIs(into, "context"))
+        CxxKinds::tableIs(into, "context") ||
+        givenAsIterator(*argument.parameter))
       return;
     // (No function assigns a lambda; its body stores in what it captured.)
     if (const clang::CXXRecordDecl *closure = into->getAsCXXRecordDecl();
@@ -8146,9 +8167,16 @@ private:
       ofElements(lent, given, element);
     }
     keepWithin(flow, target, lent);
+    // (What a pointer parameter points to is said to be kept: `keptInside`.)
+    const bool views =
+        kinds.view(element) && llvm::none_of(lent.loans, [](const Loan &loan) {
+          return llvm::isa_and_nonnull<clang::ParmVarDecl>(
+                     loan.root.variable()) &&
+                 loan.root.variable()->getType()->isPointerType();
+        });
     if (outside(target))
       storedOutside(target, lent, call.at, spell(argument.expression, ast),
-                    /*viewTarget=*/false, element, /*fix=*/{},
+                    /*viewTarget=*/views, element, /*fix=*/{},
                     /*pointer=*/false, call.callee);
   }
 

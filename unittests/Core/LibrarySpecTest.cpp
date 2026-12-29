@@ -826,6 +826,16 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
       table.classMember("std::unordered_map", "takes", "insert_or_assign"));
   EXPECT_TRUE(table.functionIs("std::sort", "moves"));
   EXPECT_TRUE(table.functionIs("std::remove", "writes"));
+  for (const char *name :
+       {"std::uninitialized_copy", "std::uninitialized_copy_n",
+        "std::uninitialized_move", "std::uninitialized_move_n",
+        "std::ranges::uninitialized_copy", "std::ranges::uninitialized_copy_n",
+        "std::ranges::uninitialized_move", "std::ranges::uninitialized_move_n"})
+    EXPECT_TRUE(table.functionIs(name, "fills")) << name;
+  for (const char *name :
+       {"std::uninitialized_fill", "std::uninitialized_fill_n",
+        "std::ranges::uninitialized_fill", "std::ranges::uninitialized_fill_n"})
+    EXPECT_TRUE(table.functionIs(name, "writes")) << name;
   EXPECT_TRUE(table.functionIs("std::copy", "fills"));
   EXPECT_TRUE(table.functionIs("std::lock", "locks"));
   EXPECT_TRUE(table.classIs("std::defer_lock_t", "deferred"));
