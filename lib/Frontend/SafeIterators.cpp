@@ -1229,7 +1229,7 @@ private:
     const std::string object = said(member->getCallee()->getSourceRange());
     std::string key = said(member->getArg(0)->getSourceRange());
     // (A key of another type, `std::less<>`: neither takes one in C++20.)
-    if (method->isTemplateInstantiation()) {
+    if (method->getPrimaryTemplate() != nullptr) {
       const auto *map = llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(
           method->getParent());
       const auto keys = map == nullptr ? llvm::SmallVector<clang::QualType, 4>()

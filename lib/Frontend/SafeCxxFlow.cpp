@@ -19775,8 +19775,9 @@ private:
                                        !given.isConstQualified() &&
                                        kinds.tracked(given) &&
                                        writable(borrowed(argument.expression));
-                              }))
+                              })) {
         return true;
+      }
     }
     return llvm::any_of(expression->children(), [&](const clang::Stmt *child) {
       return leavesPointer(child);
