@@ -39,6 +39,7 @@ static void n2(struct params *p, struct holder *h, struct holder *k) { struct st
 static void n3(struct params *p, const struct holder *h) { struct str b = h->s; char buf[4] = "ab"; if (p->count) b = (struct str){.p = buf, .len = 2}; p->at[0].name = (struct str){.p = b.p + 1, .len = b.len - 1}; }
 void n4(struct params *p, const char *WEAVEC_NULL_TERMINATED s) { struct str b = {.p = s, .len = strlen(s)}; p->at[0].name = (struct str){.p = b.p + 1, .len = b.len - 1}; }
 void n5(struct params *p, const char *WEAVEC_KEPT_BY(p) WEAVEC_NULL_TERMINATED s) { struct str b = {.p = s, .len = strlen(s)}; p->at[0].name = (struct str){.p = b.p + 1, .len = b.len - 1}; }
+// expected-error@+1 {{'p.at[...].name.p' points to 'buf', which is gone: its scope has ended [weavec-safe:stale-borrow]}}
 static int c1(void) { struct params p = {0}; { char buf[8] = "abc"; m3(buf, &p); } return p.at[0].name.p[0]; }
 static void c2(struct params *q) { char buf[8] = "abc"; m3(buf, q); }
 // expected-error@+1 {{'s' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be passed to 'm7', which keeps it in a struct that is not this function's [weavec-safe:escape]}}

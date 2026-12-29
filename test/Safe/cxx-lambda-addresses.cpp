@@ -173,7 +173,7 @@ int ended8(std::vector<User> v) {
   std::string_view n = v[0].name;
   auto at = [&]() -> User & { return v[0]; };
   at().name = "x";
-  return (int)n.size(); // expected-error {{'n' was taken from 'v' before the call of 'at', which changes 'v' [weavec-safe:stale-borrow]}}
+  return (int)n.size(); // expected-error {{'n' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }
 
 int ended9(std::vector<User> v) {

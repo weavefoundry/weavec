@@ -2612,6 +2612,53 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      stored in a pointer or a reference member, and takes it as said
      (`lib/Frontend/SafeCursors.cpp`). A constructor that is only declared has
      to say it as before. Test: `test/Safe/cxx-own-cursors.cpp`.
+182. **Elements made from numbers, beside callables, and by `new`** (amends 98,
+     132 and 171). An element that a container makes from its arguments
+     (`rows.emplace_back(n)`) keeps of each what its class could, and three
+     cases were not followed: an argument that is a number, which a member `int
+     &id` or a `std::reference_wrapper<int>` refers to; an element that also
+     holds a callable (`std::pair<std::string_view, std::function<…>>`), whose
+     container was asked only for callables, and not asked at all where the
+     callable is an argument that says itself that it is kept; and an object
+     made by `new` that a smart pointer adopts at once (`row.reset(new
+     Row(text))`), which now holds what `std::make_unique`'s does. A `std::any`
+     or a `std::function` has a copy of what it is given. A number is no
+     callable that a container of them could keep (`all.emplace_back(++last,
+     std::move(f))`), and what is in a container is no news to it
+     (`all.insert(all.begin(), value)`). Test:
+     `test/Safe/cxx-elements-made.cpp`.
+183. **Pointers that are moved** (amends 98 and 132). `std::move(p)`,
+     `std::forward`, `std::as_const` and `std::exchange(p, nullptr)` of a
+     pointer point where `p` does: what was kept of `std::move(p)` was kept of
+     nothing. A member function of a class template keeps what it is given as
+     one of the template's own types (`void push(T value)`, `U &&`) if its body
+     stores it: `T` may be a pointer, and no annotation could say so, for the
+     author of the template does not know it. A lambda that copied something
+     with a pointer in it (`[c]`, a `std::vector<const char *>` or a
+     `std::shared_ptr<const char *>`) borrows what the pointer does, and a
+     reference to a local pointer, or a lambda that captured one by reference
+     and uses it before it gives it another place, is stale when the pointer is.
+     Test: `test/Safe/cxx-moved-pointers.cpp`.
+184. **A call of a lambda ends what its body ends** (amends 1, 94 and 106). A
+     lambda that the function wrote was taken to change all of what it captured
+     by reference and does not only read, so that the usual helper, `auto make =
+     [&](int v) { all.push_back(std::make_unique<Node>()); return
+     all.back().get(); }`, ended the node before with each node that it made,
+     where a member function with the same body does not (amendment 51). Its
+     body is read as a member function's is: each change of a captured variable,
+     or of `*this`, is recorded with the part that it is of and with what it
+     ends, and a call ends that. What the lambda returns, if its body returns a
+     part of what it captured or was given, is that part. A pointer or a view
+     that every call assigns, and that is good where the body returns, is good
+     after the call (`[&] { text += "x"; at = text.data(); }`). The old rule
+     holds where the body does not say: for a type that has a reference or a
+     view that writes in it, a callable, a class with virtual functions or an
+     aliased one, for a lambda that is reached in its own body, and for what a
+     lambda that is only passed may give. And a pointer or a reference to a
+     struct that has pointers itself (`struct Node { Node *next; }`), or a
+     container of such pointers, is no iterator: `all.push_back(…)` of a
+     `std::deque<Node>` leaves it. Tests: `test/Safe/cxx-lambda-ends.cpp`,
+     `cxx-plain-references.cpp`.
 
 ## Measured gates
 

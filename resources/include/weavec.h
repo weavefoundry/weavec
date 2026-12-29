@@ -170,8 +170,9 @@
  * WEAVEC_BORROWED member of what the parameter `p` points to, and nowhere
  * else (`void lexer_init(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx)
  * text)`). A caller may give what it only borrows, and uses its struct while
- * that is there. Before the name of a struct given by value, it says so of what
- * the struct's WEAVEC_BORROWED members point to.
+ * that is there. One that is kept by several names each: WEAVEC_KEPT_BY(key)
+ * WEAVEC_KEPT_BY(value). Before the name of a struct given by value, it says so
+ * of what the struct's WEAVEC_BORROWED members point to.
  */
 #define WEAVEC_KEPT_BY(p) WEAVEC_TYPE_ANNOTATE_("weavec.kept_by", #p)
 /**

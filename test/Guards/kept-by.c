@@ -1,6 +1,6 @@
 // RFC 0069 §2: what a callee keeps in a caller's struct may be a local whose
-// scope ended (the rules do not follow scopes there): it is placed on the
-// heap, and the read stops.
+// scope ended (`stale-borrow` says so when it compiles, but not of a struct
+// that is found at run time): it is placed on the heap, and the read stops.
 // RUN: %weavec_cc -O0 -fweavec-safe %s -o %t0 && not --crash %t0 2>&1 | FileCheck %s
 // RUN: %weavec_cc -O2 -fweavec-safe %s -o %t2 && not --crash %t2 2>&1 | FileCheck %s
 // RUN: %weavec_cc -O2 -fno-inline -fweavec-safe %s -o %t3 && not --crash %t3 2>&1 | FileCheck %s
@@ -23,13 +23,18 @@ static const char *skip(const char *s) {
   init(&lx, s, strlen(s));
   return lx.at;
 }
-int main(void) {
+static struct lexer *either(struct lexer *a, struct lexer *b, int which) {
+  return which != 0 ? a : b;
+}
+int main(int argc, char **argv) {
+  (void)argv;
   setvbuf(stdout, NULL, _IONBF, 0);
-  struct lexer lx;
+  struct lexer lx = {0};
+  struct lexer other = {0};
   {
     char b[4];
     strcpy(b, "abc");
-    init(&lx, b, 3);
+    init(either(&lx, &other, argc), b, 3);
   }
   {
     char c[4];

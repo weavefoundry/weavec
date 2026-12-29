@@ -19,7 +19,7 @@ struct Text {
       self.clear();
     };
     f();
-    use(line); // expected-error {{'line' was taken from 'this object' before the call of 'f', which changes 'this object' [weavec-safe:stale-borrow]}}
+    use(line); // expected-error {{'line' was taken from 'lines' before the call of 'f', which changes 'lines' [weavec-safe:stale-borrow]}}
   }
   void pointer() {
     auto &line = lines.front();
@@ -38,7 +38,7 @@ struct Text {
       self->lines.clear();
     };
     f();
-    use(line); // expected-error {{'line' was taken from 'this object' before the call of 'f', which changes 'this object' [weavec-safe:stale-borrow]}}
+    use(line); // expected-error {{'line' was taken from 'lines' before the call of 'f', which changes 'lines' [weavec-safe:stale-borrow]}}
   }
   void member() {
     auto &line = lines.front();

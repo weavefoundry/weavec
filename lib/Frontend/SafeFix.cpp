@@ -2056,9 +2056,15 @@ struct FixPlanner::Impl {
         // (One declaration may say it where the other does not.)
         if (!fact.signature &&
             (fact.kind == "kept_by" || fact.kind == "escapes") &&
-            hasAnnotation(
+            llvm::any_of(
                 annotationsOf(own->getTypeSourceInfo()->getType(), ast),
-                fact.kind == "kept_by" ? KeptByAnnotation : EscapesAnnotation))
+                [&](const TypeAnnotation &says) {
+                  return says.name == EscapesAnnotation ||
+                         (says.name == KeptByAnnotation &&
+                          (fact.kind == "escapes" ||
+                           llvm::StringRef(says.argument).trim() ==
+                               name(each)));
+                }))
           continue;
         if (!put(own->getTypeSourceInfo()->getTypeLoc(), name(each)))
           return false;

@@ -80,5 +80,5 @@ int lambda(Outer &outer) {
   change();
   const auto end = [&] { outer.state.order.clear(); };
   end();
-  return first; // expected-error {{'first' was taken from 'outer.state' before the call of 'change', which changes 'outer.state' [weavec-safe:stale-borrow]}}
+  return first; // expected-error {{'first' was taken from 'outer.state' before the call of 'end', which changes 'outer.state' [weavec-safe:stale-borrow]}}
 }

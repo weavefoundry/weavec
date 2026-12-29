@@ -223,7 +223,7 @@ void a10(std::vector<User> &v) {
 }
 void a11(std::vector<User> &v) {
   std::vector<std::vector<User> *> out{&v};
-  std::for_each(v.begin(), v.end(), [&](User &e) { out[0]->clear(); }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}} expected-error {{'out[0]' is reached through a pointer kept in memory, and 'clear' may change what it owns [weavec-safe:owner-path]}}
+  std::for_each(v.begin(), v.end(), [&](User &e) { out[0]->clear(); }); // expected-error {{'out[0]' is reached through a pointer kept in memory, and 'clear' may change what it owns [weavec-safe:owner-path]}}
 }
 void a12(std::vector<User> &v) {
   std::vector<User *> out;

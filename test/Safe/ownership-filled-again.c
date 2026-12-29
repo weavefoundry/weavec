@@ -171,7 +171,43 @@ static int add_page(struct cache *c, int number, struct page **out) {
 int cache_hit(struct cache *c, int number) {
   struct page *p = c->head;
   if (!p || p->number != number)
-    if (add_page(c, number, &p) != 0) // expected-note {{'add_page' may leave 'p' as it was: give it the address of another pointer, and assign 'p' from that one after the call}}
+    if (add_page(c, number, &p) != 0)
       return -1;
-  return ++p->hits; // expected-error {{'p' was taken from 'c' before the call to 'add_page'}}
+  return ++p->hits;
+}
+// One that sets it with some results only, or whose result nobody looks at.
+static int add_some(struct cache *c, int number, struct page **out) {
+  if (add_page(c, number, out) != 0)
+    return -1;
+  if (number > 3)
+    *out = NULL;
+  return 0;
+}
+int cache_some(struct cache *c, int number) {
+  struct page *p = c->head;
+  if (!p || p->number != number)
+    if (add_some(c, number, &p) != 0)
+      return -1;
+  return p ? ++p->hits : 0;
+}
+int cache_failed(struct cache *c, int number) {
+  struct page *p = c->head;
+  if (!p)
+    return 0;
+  if (add_page(c, number, &p) != 0) // expected-note {{'add_page' may leave 'p' as it was: give it the address of another pointer, and assign 'p' from that one after the call}}
+    return p->hits; // expected-error {{'p' was taken from 'c' before the call to 'add_page'}}
+  return ++p->hits;
+}
+static void add_quiet(struct cache *c, int number, struct page **out) {
+  free(c->head);
+  c->head = calloc(1, sizeof *c->head);
+  if (!c->head)
+    return;
+  c->head->number = number;
+  *out = c->head;
+}
+int cache_quiet(struct cache *c, int number) {
+  struct page *p = c->head;
+  add_quiet(c, number, &p);
+  return p ? ++p->hits : 0; // expected-error {{'p' was taken from 'c' before the call to 'add_quiet'}}
 }

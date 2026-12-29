@@ -112,7 +112,7 @@ WEAVEC_SAFE int *scoped_result(int x) {
 }
 
 // A static local lasts, and a pointer that may hold something else as well
-// is compared at run time (test/Guards/stack-escape-local.c).
+// is followed (RFC 0043 amendment 220).
 WEAVEC_SAFE int *static_result(int x) {
   static int v;
   v = x;
@@ -124,7 +124,7 @@ WEAVEC_SAFE int *mixed_result(int *q WEAVEC_LIFETIMEBOUND, int x) {
   int *p = &v;
   if (*p < 3)
     p = q;
-  return p;
+  return p; // expected-error {{'p' may point to local 'v', and cannot be returned: it is gone when 'mixed_result' returns}}
 }
 
 WEAVEC_SAFE int *cleared_result(int x) {

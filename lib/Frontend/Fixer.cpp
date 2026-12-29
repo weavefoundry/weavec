@@ -536,7 +536,7 @@ struct Fixer {
           (aspect == "escapes" || aspect == "lifetimebound") &&
           proposed.contains(declaration.str() + "|owned"))
         continue;
-      // (What is kept in more than one place escapes.)
+      // (What escapes may be kept anywhere.)
       if (const auto [declaration, aspect] = llvm::StringRef(key).rsplit('|');
           aspect.starts_with("kept_by") &&
           proposed.contains(declaration.str() + "|escapes" +
@@ -545,10 +545,14 @@ struct Fixer {
       std::map<std::string, const RuleFix *> facts;
       for (const RuleFix *fix : fixes)
         facts.emplace(fix->fact, fix);
-      // The values that each file reads one member of a union under.
-      if (facts.size() > 1 && llvm::all_of(facts, [](const auto &each) {
-            return llvm::StringRef(each.first).starts_with("when(");
-          })) {
+      // The values that each file reads one member of a union under; and each
+      // place that a parameter is kept in, one in a round.
+      const auto allAre = [&](llvm::StringRef kind) {
+        return llvm::all_of(facts, [&](const auto &fact) {
+          return llvm::StringRef(fact.first).starts_with(kind);
+        });
+      };
+      if (facts.size() > 1 && (allAre("when(") || allAre("kept_by("))) {
         const std::string first = facts.begin()->first;
         std::erase_if(facts,
                       [&](const auto &each) { return each.first != first; });

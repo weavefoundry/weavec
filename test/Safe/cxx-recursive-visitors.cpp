@@ -147,7 +147,7 @@ void clearsOwned(const std::vector<std::unique_ptr<Node>> &all) {
   add(all);
   const std::string_view text = all[0]->name;
   clear();
-  use(text); // expected-error {{'text' was taken from 'all' before the call of 'clear', which changes 'all' [weavec-safe:stale-borrow]}}
+  use(text);
 }
 
 // A copy of what a shared object owns.

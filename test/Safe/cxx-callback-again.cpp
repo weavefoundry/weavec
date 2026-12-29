@@ -96,8 +96,8 @@ void no2(R &r) {
 void no3(R &r) {
   r.rng([&](Nm &n) { n.n = r.get(1).n; }); // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
 }
-void no4(R &r) {
-  r.rng([&](Nm &n) { r.o.try_emplace(3); }); // expected-error {{the lambda may change 'r.o', which is passed with it [weavec-safe:call-alias]}}
+void ok4(R &r) {
+  r.rng([&](Nm &n) { r.o.try_emplace(3); });
 }
 void no5(R &r) {
   r.tup([&](Nm &) { r.get(1); }); // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
@@ -112,10 +112,10 @@ void ok8(R &r) {
   r.two([&](Nm &) { r.get(1); }, r.o[1]);
 }
 void no9(R &r) {
-  r.vecs([&](Nm &) { r.add(1); }); // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
+  r.vecs([&](Nm &) { r.add(1); }); // expected-error {{the lambda may change 'r.w', which is passed with it [weavec-safe:call-alias]}}
 }
 void no10(R &r) {
-  r.idx([&](Nm &n) { // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
+  r.idx([&](Nm &n) { // expected-error {{the lambda may change 'r.w', which is passed with it [weavec-safe:call-alias]}}
     r.add(1);
     n.n = "x";
   });
@@ -149,7 +149,7 @@ void no17(R &r) {
   r.hold([&](Nm &n) { r.v[0].d.push_back(1); }); // expected-error {{the lambda may change 'r.v', which is passed with it [weavec-safe:call-alias]}}
 }
 void no18(R &r) {
-  r.hold([&](Nm &n) { r.get(0).d.push_back(1); }); // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
+  r.hold([&](Nm &n) { r.get(0).d.push_back(1); }); // expected-error {{the lambda may change 'r.v', which is passed with it [weavec-safe:call-alias]}}
 }
 struct V {
   R r;
@@ -173,7 +173,7 @@ void ok22(V &v) {
   v.r.rng([&](Nm &) { v.e.push_back(1); });
 }
 void no23(V &v) {
-  v.r.vecs([&](Nm &) { // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
+  v.r.vecs([&](Nm &) { // expected-error {{the lambda may change 'v.r', which is passed with it [weavec-safe:call-alias]}}
     auto &q = v;
     q.r.w.clear();
   });
@@ -188,7 +188,7 @@ void no26(V &v) {
   v.r.vecs([&](Nm &) { v = V{}; }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
 }
 void no27(V &v) {
-  v.r.vecs([&](Nm &) { // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
+  v.r.vecs([&](Nm &) { // expected-error {{the lambda may change 'v.r', which is passed with it [weavec-safe:call-alias]}}
     auto in = [&] { v.r.w.clear(); };
     in();
   });

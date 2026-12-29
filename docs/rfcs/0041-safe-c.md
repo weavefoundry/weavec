@@ -1332,6 +1332,11 @@ They override the body.
     said once. `weavec fix` makes the edits, as a file with one does not compile
     and shows no other rule. The message of `weavec check` for the same (RFC
     0059, amendment 15) is this one. Test: `test/Safe/annotation-side.c`.
+43. **References, and types with no star.** (2026-12-29) Amendment 42 looked for
+    a `*` alone: `const std::string &name WEAVEC_ESCAPES` in C++ was told
+    nothing. The annotation goes "after the '&'" of a reference, and of a type
+    with neither (a `std::string_view`, a typedef of a pointer) "before the
+    name", each with the edit. Test: `test/Safe/annotation-side.c`.
 
 ## Measured gates
 

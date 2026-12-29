@@ -4499,20 +4499,27 @@ private:
            ", write WEAVEC_BORROWED after " + where + " instead";
   }
 
-  void argument(const clang::FunctionDecl &callee,
-                const clang::ParmVarDecl &parameter,
-                const clang::Expr &argument, clang::SourceLocation at) {
-    // (`std::move(x)` is a cast: what it is given to may keep it.)
-    switch (callee.getBuiltinID()) {
+  /// `std::move` and the library's other functions that return the object they
+  /// are given.
+  [[nodiscard]] static bool namesArgument(unsigned builtin) {
+    switch (builtin) {
     case clang::Builtin::BImove:
     case clang::Builtin::BImove_if_noexcept:
     case clang::Builtin::BIforward:
     case clang::Builtin::BIforward_like:
     case clang::Builtin::BIas_const:
-      return;
+      return true;
     default:
-      break;
+      return false;
     }
+  }
+
+  void argument(const clang::FunctionDecl &callee,
+                const clang::ParmVarDecl &parameter,
+                const clang::Expr &argument, clang::SourceLocation at) {
+    // (`std::move(x)` is a cast: what it is given to may keep it.)
+    if (namesArgument(callee.getBuiltinID()))
+      return;
     const clang::QualType type = parameter.getType();
     const std::string what = "'" + callee.getNameAsString() + "'";
     const clang::QualType given = argument.IgnoreParenImpCasts()->getType();
@@ -4605,6 +4612,10 @@ private:
                 call->getBuiltinCallee() ==
                     clang::Builtin::BI__builtin_addressof)) {
       found = objectOrigins(call->getArg(0), depth + 1);
+    } else if (const auto *same = llvm::dyn_cast<clang::CallExpr>(e);
+               same != nullptr && same->getNumArgs() == 1 &&
+               namesArgument(same->getBuiltinCallee())) {
+      found = valueOrigins(same->getArg(0), depth + 1);
     } else if (const auto *result = llvm::dyn_cast<clang::CallExpr>(e)) {
       found = callOrigins(*result, e->getType()->getPointeeType(), depth + 1);
       if (const clang::VarDecl *holder = holderOf(e))

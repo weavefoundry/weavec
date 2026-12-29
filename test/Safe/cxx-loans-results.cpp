@@ -87,7 +87,7 @@ void hole() {
   std::function<V &()> f = [&v]() -> V & { return v; };
   std::string &s = std::get<std::string>(v);
   f() = K;
-  s[0] = 'Z'; // expected-error {{'s' was taken from 'v' before the call of 'f', which changes 'v' [weavec-safe:stale-borrow]}}
+  s[0] = 'Z'; // expected-error {{'s' points into 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
   std::printf("long now %lx\n", std::get<long>(v));
 }
 } // namespace w13_fn_ref_result

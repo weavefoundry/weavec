@@ -497,32 +497,48 @@ constWant(const clang::CallExpr &call, unsigned index, clang::ASTContext &ast);
 [[nodiscard]] llvm::StringRef parameterName(const clang::FunctionDecl &function,
                                             unsigned index);
 
-/// RFC 0069: whether parameter `index` of `function` says `WEAVEC_KEPT_BY`,
-/// and the parameter that it names: -1 for one that names none.
-[[nodiscard]] std::optional<int> keeperOf(const clang::FunctionDecl &function,
-                                          unsigned index,
-                                          const clang::ASTContext &ast);
+/// RFC 0069: where a function keeps one of its parameters.
+struct Keepers {
+  /// In what these parameters point to (amendment 7: more than one).
+  llvm::SmallVector<unsigned, 1> in;
+  /// Or anywhere.
+  bool anywhere = false;
+
+  /// Nowhere but in what parameters point to.
+  [[nodiscard]] bool known() const { return !anywhere; }
+  [[nodiscard]] bool says(unsigned keeper) const {
+    return llvm::is_contained(in, keeper);
+  }
+  [[nodiscard]] static Keepers unknown() {
+    return {.in = {}, .anywhere = true};
+  }
+};
+/// Where parameter `index` of `function` says that it is kept, if it says
+/// `WEAVEC_KEPT_BY` (anywhere: it names no parameter).
+[[nodiscard]] std::optional<Keepers>
+keeperOf(const clang::FunctionDecl &function, unsigned index,
+         const clang::ASTContext &ast);
 /// What a call may keep of its argument `index`, by what the function, or the
-/// type of the pointer to it, says: nothing (null), a pointer in the struct
-/// that another argument points to (its number), or one anywhere (-1).
-[[nodiscard]] std::optional<int> keptAt(const clang::CallExpr &call,
-                                        unsigned index,
-                                        const clang::ASTContext &ast);
+/// type of the pointer to it, says: nothing (null), a pointer in the structs
+/// that other arguments point to, or one anywhere.
+[[nodiscard]] std::optional<Keepers> keptAt(const clang::CallExpr &call,
+                                            unsigned index,
+                                            const clang::ASTContext &ast);
 /// The bytes that the declaration of what `call` calls (the function's, or that
 /// of the pointer to it) says its result has, if one of its arguments or a
 /// constant says it.
 [[nodiscard]] std::optional<DeclaredSize>
 sizeOfResult(const clang::CallExpr &call, const clang::ASTContext &ast);
 /// The same of a function that `function`, an expression, names or points to.
-[[nodiscard]] std::optional<int> keptThrough(const clang::Expr &function,
-                                             unsigned index,
-                                             const clang::ASTContext &ast);
+[[nodiscard]] std::optional<Keepers> keptThrough(const clang::Expr &function,
+                                                 unsigned index,
+                                                 const clang::ASTContext &ast);
 /// The same of one that a pointer of `type`, which `declared` (or null) has,
 /// points to.
-[[nodiscard]] std::optional<int> keptThrough(clang::QualType type,
-                                             const clang::Decl *declared,
-                                             unsigned index,
-                                             const clang::ASTContext &ast);
+[[nodiscard]] std::optional<Keepers> keptThrough(clang::QualType type,
+                                                 const clang::Decl *declared,
+                                                 unsigned index,
+                                                 const clang::ASTContext &ast);
 /// Whether the result of a function that `function` names or points to may
 /// point into its argument `index`: the parameter says `WEAVEC_LIFETIMEBOUND`,
 /// there or in the type of the pointer.
@@ -779,6 +795,9 @@ struct OwnerSummary {
     /// The parameters that are no owners, and whose block it leaves, on some
     /// path, in the place that owns it (amendment 132).
     std::set<unsigned> stayed;
+    /// Amendment 220: the parameters through which it always stores a pointer
+    /// (`*out = p;`).
+    std::set<unsigned> outs;
     /// Of those in `kept`, those that are also, on some path, where no owner
     /// that the function knows of leads.
     std::set<unsigned> loose;
@@ -794,6 +813,10 @@ struct OwnerSummary {
   /// those (RFC 0061 amendment 6).
   std::set<unsigned> lends;
   bool unlent = false;
+  /// Amendment 221: the parameters that a result is beyond (`givesBeyond`);
+  /// `elsewhere`, on some path it is not.
+  std::set<unsigned> beyond;
+  bool elsewhere = false;
   /// Where it first returns what is below each.
   std::map<unsigned, clang::SourceLocation> lentAt;
   /// The parameters of which it keeps what they own in a WEAVEC_BORROWED member
@@ -810,6 +833,12 @@ struct OwnerSummary {
   [[nodiscard]] const std::set<unsigned> &lent() const {
     static const std::set<unsigned> None;
     return settled && !unlent ? lends : None;
+  }
+  /// Amendment 221: whether the result is what the struct that parameter
+  /// `index` points to refers to, by a WEAVEC_BORROWED member, or is below
+  /// that.
+  [[nodiscard]] bool givesBeyond(unsigned index) const {
+    return settled && !elsewhere && beyond.contains(index);
   }
 };
 /// RFC 0043 amendment 91: members of what a parameter points to: null,
@@ -920,6 +949,11 @@ struct Releases {
 class WholeObjects;
 
 struct OwnerSummaries {
+  /// The results of the function that is checked that the rules of `escape`
+  /// found to point into its own storage, by their places.
+  std::set<clang::SourceLocation> gone;
+  /// Whether they reported anything of it.
+  bool escapes = false;
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   std::map<const clang::FunctionDecl *, OwnerSummary> of;

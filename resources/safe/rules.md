@@ -983,6 +983,8 @@ void lexer_init(struct lexer *lx, const char *source) {
 }
 ```
 
+A function that takes a line apart keeps it in several places, and names each one: `void split(const char *WEAVEC_KEPT_BY(key) WEAVEC_KEPT_BY(value) line, const char *WEAVEC_BORROWED *key, const char *WEAVEC_BORROWED *value)`.
+
 A function that makes such an object on the heap says that the result refers to the text:
 
 ```c accepted
@@ -1151,7 +1153,21 @@ struct point make(int x, int y) {
 }
 ```
 
-The compiler sees this in the `return` itself, and in a pointer variable that only ever holds such an address. The rest is compared when the program runs: it stops at the `return` with `stack-escape`.
+The compiler follows the address through variables, `?:` and calls. A pointer that may hold it on some path is an error too:
+
+```c rejected
+const char *label(int n) {
+  char text[16];
+  const char *result = "none";
+  if (n > 0) {
+    snprintf(text, sizeof text, "%d", n);
+    result = text;
+  }
+  return result;
+}
+```
+
+Where code that is not safe hides the address, the program stops at the `return` with `stack-escape`.
 
 ### Locals that a library keeps
 
@@ -3980,6 +3996,46 @@ int first_byte(const char *WEAVEC_NULL_TERMINATED line) {
   struct part part = {copy};
   free(copy);
   return part.text ? part.text[0] : 0;
+}
+```
+
+A local ends with the block that it is declared in, which may be one turn of a loop. A pointer to it, or into it, ends there:
+
+```c rejected
+struct item { int size; };
+int largest(const int *WEAVEC_COUNTED_BY(n) sizes, int n) {
+  const struct item *best = NULL;
+  for (int i = 0; i < n; i++) {
+    struct item it = {sizes[i]};
+    if (best == NULL || it.size > best->size)
+      best = &it;
+  }
+  return best ? best->size : 0;
+}
+```
+
+Declare the object outside the loop, and copy into it: `if (it.size > best.size) best = it;`.
+
+What a call stores in your pointer or struct is a borrow of what you gave the call, and so is what an iterator over it returns:
+
+```c rejected
+struct entry { int id; };
+struct table { struct entry *WEAVEC_OWNED WEAVEC_COUNTED_BY(cap) at; size_t cap, count; };
+int table_add(struct table *t, int id);
+static bool find(const struct table *t, int id, const struct entry **out) {
+  for (size_t i = 0; i < t->count; i++)
+    if (t->at[i].id == id) {
+      *out = &t->at[i];
+      return true;
+    }
+  return false;
+}
+int next_id(struct table *t, int id) {
+  const struct entry *e;
+  if (!find(t, id, &e))
+    return -1;
+  table_add(t, id + 1);
+  return e->id + 1;
 }
 ```
 

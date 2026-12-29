@@ -94,14 +94,14 @@ $ weavec-c++ -std=c++20 -O2 -fweavec-safe-survey -fweavec-ledger=ledger/ -c log.
 ...
 $ weavec audit ledger/
 ...
-conversion: 0 of 10 functions safe (0%); 8 more have no error
-fixes: 2 certain, 1 likely ('weavec fix' applies them)
+conversion: 0 of 10 functions safe (0%); 9 more have no error
+fixes: 1 certain, 0 likely ('weavec fix' applies them)
 ...
-by rule: escape 2
+by rule: escape 1
 ...
 ```
 
-Eight of the ten functions could be marked safe as they are. That is typical of modern C++, and more so of code that already uses the standard library's owners.
+Nine of the ten functions could be marked safe as they are. That is typical of modern C++, and more so of code that already uses the standard library's owners.
 
 A project with a `compile_commands.json` needs no survey build. `weavec audit` and `weavec fix` read the files and their flags from it, whatever compiler it was made for:
 
@@ -116,7 +116,7 @@ This edits your files, so commit first. `--dry-run` shows the changes and writes
 
 ```console run
 $ weavec fix ledger/
-weavec: fix: round 1: 2 edits in 2 files (1 certain, 1 likely); no errors after
+weavec: fix: round 1: 1 edit in 1 file (1 certain, 0 likely); no errors after
 weavec: fix: round 2: nothing to apply
 weavec: fix: marked 2 files WEAVEC_SAFE_FILE
 ...
@@ -125,19 +125,14 @@ $ ./log
 5
 ```
 
-This project is done. The fixer made two changes, and marked both files:
-
-```diff lang="cpp"
--  const char *data_;
-+  const char *WEAVEC_BORROWED data_;
-```
+This project is done. The fixer changed one line, and marked both files:
 
 ```diff lang="cpp"
 -  void attach(Sink *sink) { sinks_.push_back(sink); }
 +  void attach(Sink *WEAVEC_ESCAPES sink) { sinks_.push_back(sink); }
 ```
 
-A `Slice` borrows its text, so the compiler now stops you from keeping one too long. `attach` keeps the pointer it is given, and now says so.
+`attach` keeps the pointer it is given, and now says so. A `Slice` needed nothing: the compiler reads in its constructor that it points into the text it was made from, and stops you from keeping one too long.
 
 The fixer edits every declaration, runs the rules again on each file that includes it, and repeats until nothing changes. If one of its guesses leads to an error it cannot fix, it takes the guess back. `--only=src/` keeps it out of other people's code, and `-j8` runs eight at a time. Review the result as you would a colleague's.
 

@@ -1423,6 +1423,11 @@ They override the body.
     else, and a member function had to say `[[clang::lifetimebound]]` of its
     object. In C++ the macro is that spelling now: `std::string_view name()
     const WEAVEC_LIFETIMEBOUND;`, and the errors that ask for it say so.
+27. **Reorders** (amendment 21). `list.sort()` and `list.reverse()` link the
+    nodes in another order: a reference and an iterator to an element are good
+    after them, as after `adds(...)`, and they were ended. The table's
+    `reorders(...)` says so of `std::list` and `std::forward_list`. Test:
+    `test/Safe/cxx-plain-references.cpp`.
 
 ## Measured gates
 

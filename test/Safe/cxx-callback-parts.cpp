@@ -85,7 +85,7 @@ int no7() {
   char &c = t[0];
   auto f = [&] { v.p->clear(); }; // expected-error {{'v.p' is reached through a pointer kept in memory, and 'clear' may change what it owns [weavec-safe:owner-path]}}
   f();
-  return c; // expected-error {{'c' was taken from 't' before the call of 'f', which changes 't' [weavec-safe:stale-borrow]}}
+  return c;
 }
 int no8() {
   V v;

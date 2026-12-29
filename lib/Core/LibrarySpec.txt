@@ -243,6 +243,7 @@
 #              | 'decays'
 #              | 'adds' '(' MEMBER { ',' MEMBER } ')'
 #              | 'rehashes' '(' MEMBER { ',' MEMBER } ')'
+#              | 'reorders' '(' NAME { ',' NAME } ')'
 #              | 'finishes' '(' NAME { ',' NAME } ')'
 #              | 'heads' '(' NAME ')' | 'tails' '(' NAME ')'
 #   MEMBER   ::= NAME | 'operator' '[' ']'
@@ -276,9 +277,11 @@
 #   element of a range (std::views::join). adds(...): the member functions of a
 #   container that add elements and neither move nor change one that is
 #   there, so that references and iterators to those stay valid;
-#   rehashes(...): the same, but iterators do not. function NAME : spawns: a library function
-#   that runs a callable on another thread (std::async); fresh: one whose
-#   result shares its object with no other handle (std::make_shared).
+#   rehashes(...): the same, but iterators do not; reorders(...): those that
+#   only link the elements in another order, and leave each and the iterators to
+#   it. function NAME : spawns: a library function that runs a callable on
+#   another thread (std::async); fresh: one whose result shares its object with
+#   no other handle (std::make_shared).
 #   cut: a struct of the C library whose objects may end before its last
 #   member does (struct dirent, only as long as its name; RFC 0042 amendment
 #   27), so that a pointer to one does not have the type's bytes.
@@ -2072,8 +2075,8 @@ class std::allocator : heap;
 class std::basic_string : resets(clear, assign);
 class std::vector : values, resets(clear, assign), makes(emplace_back), moves(push_back, emplace_back, insert, emplace, reserve, shrink_to_fit), takes(push_back, emplace_back, insert, emplace);
 class std::deque : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, shrink_to_fit), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), rehashes(push_back, push_front, emplace_back, emplace_front);
-class std::list : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace);
-class std::forward_list : values, resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after), adds(push_front, emplace_front, insert_after, emplace_after);
+class std::list : values, resets(clear, assign), makes(emplace_back, emplace_front), moves(push_back, emplace_back, push_front, emplace_front, insert, emplace, sort, reverse), takes(push_back, emplace_back, push_front, emplace_front, insert, emplace), adds(push_back, push_front, emplace_back, emplace_front, insert, emplace), reorders(sort, reverse);
+class std::forward_list : values, resets(clear, assign), makes(emplace_front), moves(push_front, emplace_front, insert_after, emplace_after, sort, reverse), takes(push_front, emplace_front, insert_after, emplace_after), adds(push_front, emplace_front, insert_after, emplace_after), reorders(sort, reverse);
 class std::map : values, positions, resets(clear), takes(insert_or_assign), makes(emplace, try_emplace), moves(insert, emplace, emplace_hint, try_emplace), adds(insert, emplace, emplace_hint, try_emplace, operator[]);
 class std::multimap : values, positions, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);
 class std::set : values, resets(clear), moves(insert, emplace, emplace_hint), adds(insert, emplace, emplace_hint);

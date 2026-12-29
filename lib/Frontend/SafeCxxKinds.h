@@ -2500,6 +2500,9 @@ public:
         llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&made);
     if (!isLibrary(made) && !made.isAggregate())
       return mayBorrowShown(made, given);
+    // (A `std::any` or a `std::function` has a copy of what it is given.)
+    if (classIs(made, "erased"))
+      return false;
     if (specialization == nullptr || !isStandard(made) || depth > 8 ||
         made.hasAttr<clang::PointerAttr>())
       return true;
@@ -2564,7 +2567,7 @@ public:
   [[nodiscard]] bool elementKeeps(const clang::CXXRecordDecl &container,
                                   clang::QualType given, unsigned index,
                                   unsigned count) {
-    if (!mayBorrow(&container, given))
+    if (!mayBorrow(&container, given) || classIs(container, "erased"))
       return false;
     const auto *specialization =
         llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&container);
@@ -3180,7 +3183,9 @@ public:
     // RFC 0053: a class deeper than the search follows may borrow.
     if (depth > Deepest || viewClass(record))
       return true;
-    if (record->isLambda() ||
+    // Amendment 183: a lambda, when what it copied does (a
+    // `std::vector<const char *>`, a struct with a pointer).
+    if (!record->isLambda() &&
         (isLibrary(*record)
              ? !record->hasTrivialDestructor() && !libraryOfViews(*record)
              : ownsBlocks(*record)))
@@ -3208,7 +3213,7 @@ public:
                                  holds(base.getType());
                         }) ||
            llvm::any_of(record.fields(), [&](const clang::FieldDecl *field) {
-             return shows(record, field->getAccess()) &&
+             return (record.isLambda() || shows(record, field->getAccess())) &&
                     holds(field->getType());
            });
   }

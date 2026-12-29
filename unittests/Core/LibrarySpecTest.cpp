@@ -806,6 +806,10 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.classMember("std::unordered_map", "rehashes", "insert"));
   EXPECT_FALSE(table.classMember("std::vector", "adds", "push_back"));
   EXPECT_FALSE(table.classMember("std::vector", "rehashes", "push_back"));
+  // Which only link the elements in another order (amendment 27).
+  EXPECT_TRUE(table.classMember("std::list", "reorders", "sort"));
+  EXPECT_TRUE(table.classMember("std::forward_list", "reorders", "reverse"));
+  EXPECT_FALSE(table.classMember("std::list", "reorders", "remove"));
   // What only moves elements, and what a pointer owns apart from them (RFC
   // 0052, amendments 17 and 18).
   EXPECT_TRUE(table.classIs("std::unique_ptr", "apart"));

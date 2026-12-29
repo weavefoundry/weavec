@@ -60,15 +60,17 @@ NOINLINE struct large nested(int x) {
   return l;
 }
 
+static char none[4];
+WEAVEC_GUARDED NOINLINE void *hidden(void *p) { return p; }
 NOINLINE char *found(int x) {
   char text[8] = "abc";
   text[x % 3] = 'z';
   // FOUND: weavec: stack-escape at {{.*}}stack-escape-local.c:{{[0-9]+}}:{{[0-9]+}}: result of 'found' points to its local 'text'
-  // (A pointer that may hold something else is no error when it compiles.)
-  char *at = strchr(text, 'z');
+  // (`escape` says so of a variable when it compiles, and not of a member.)
+  struct { char *at; } s = {strchr(text, 'z')};
   if (x < 0)
-    at = NULL;
-  return at;
+    s.at = none;
+  return s.at;
 }
 
 static int kept;
@@ -76,8 +78,8 @@ NOINLINE int *branch(int x) {
   int v = x;
   int *p = &kept;
   if (x > 1)
-    p = &v;
-  // BRANCH: weavec: stack-escape at {{.*}}stack-escape-local.c:{{[0-9]+}}:{{[0-9]+}}: result of 'branch' points to its local 'v'
+    p = hidden(&v);
+  // BRANCH: weavec: stack-escape at {{.*}}stack-escape-local.c:{{[0-9]+}}:{{[0-9]+}}: result of 'branch' points into its own frame at 0x{{[0-9a-f]+}}
   return p;
 }
 
@@ -85,18 +87,17 @@ NOINLINE int *scope(int x) {
   int *p = &kept;
   for (int i = 0; i < x; ++i) {
     int v = i;
-    p = &v;
+    p = hidden(&v);
     *p += 1;
   }
-  // SCOPE: weavec: stack-escape at {{.*}}stack-escape-local.c:{{[0-9]+}}:{{[0-9]+}}: result of 'scope' points to its local 'v'
+  // SCOPE: weavec: stack-escape at {{.*}}stack-escape-local.c:{{[0-9]+}}:{{[0-9]+}}: result of 'scope' points into its own frame at 0x{{[0-9a-f]+}}
   return p;
 }
 
-WEAVEC_GUARDED NOINLINE int *same(int *p) { return p; }
 NOINLINE int *guarded(int x) {
   int v = x;
   // GUARDED: weavec: stack-escape at {{.*}}stack-escape-local.c:{{[0-9]+}}:{{[0-9]+}}: result of 'guarded' points into its own frame at 0x{{[0-9a-f]+}}
-  return same(&v);
+  return hidden(&v);
 }
 
 // What is not the local's leaves: a value read through its address, another

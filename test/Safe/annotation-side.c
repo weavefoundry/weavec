@@ -3,6 +3,7 @@
 // RUN: rm -rf %t && split-file %s %t
 // RUN: %weavec_cc -std=gnu17 -fsyntax-only -fweavec-safe -Xclang -verify %t/places.h
 // RUN: %weavec_cxx -x c++ -std=c++20 -fsyntax-only -fweavec-safe -Xclang -verify %t/places.h
+// RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -Xclang -verify %t/references.cpp
 // RUN: not %weavec_cc -std=gnu17 -fsyntax-only -fweavec-safe -fdiagnostics-parseable-fixits %t/places.h 2>&1 | FileCheck %s --check-prefix=FIX
 // FIX: places.h":{5:9-5:9}:"WEAVEC_OWNED "
 // FIX: places.h":{5:13-5:26}:""
@@ -28,3 +29,16 @@ const char *part(const char *p, size_t at) WEAVEC_LIFETIMEBOUND; // expected-err
 /* Right. */
 int *WEAVEC_COUNTED_BY(n) make(size_t n);
 const char *rest(const char *p WEAVEC_LIFETIMEBOUND, size_t at);
+
+//--- references.cpp
+#include <string>
+#include <string_view>
+#include <weavec.h>
+
+class Names {
+public:
+  void keep(const std::string &name WEAVEC_ESCAPES) { last_ = &name; } // expected-error {{'WEAVEC_ESCAPES' goes after the '&', before the name: '&WEAVEC_ESCAPES name'}}
+  void keep_moved(WEAVEC_ESCAPES std::string &&name); // expected-error {{'&&WEAVEC_ESCAPES name'}}
+  void name(std::string_view text WEAVEC_ESCAPES); // expected-error {{'WEAVEC_ESCAPES' goes before the name: 'WEAVEC_ESCAPES text'}}
+  const std::string *WEAVEC_BORROWED last_ = nullptr;
+};

@@ -51,6 +51,7 @@ constexpr llvm::StringLiteral Prefix = "WEAVEC_";
 
 /// What the error of one that is in the wrong place says.
 constexpr llvm::StringLiteral GoesAfter = "' goes after the ";
+constexpr llvm::StringLiteral GoesBefore = "' goes before the name: '";
 
 /// What may follow the parameters of a function.
 constexpr std::array<llvm::StringLiteral, 12> AfterParameters{
@@ -534,12 +535,17 @@ private:
            token.getRawIdentifier() != "restrict";
   }
 
+  /// `*`, or the `&` of a reference: `Widget &WEAVEC_ESCAPES widget`.
+  static bool isStar(const clang::Token &token) {
+    return token.isOneOf(clang::tok::star, clang::tok::amp, clang::tok::ampamp);
+  }
+
   /// The `*` that `name`, the last of \p tokens, stands after; null if there is
   /// none.
   static const clang::Token *starBefore(const Tokens &tokens) {
     for (const clang::Token &each :
          llvm::reverse(llvm::ArrayRef(tokens).drop_back()))
-      if (each.is(clang::tok::star))
+      if (isStar(each))
         return &each;
       else if (!each.is(clang::tok::raw_identifier) || isName(each))
         return nullptr;
@@ -618,7 +624,7 @@ private:
     if (star == nullptr) {
       // `WEAVEC_OWNED char *name`.
       for (std::size_t i = 0; i < after.size(); ++i) {
-        if (after[i].is(clang::tok::star)) {
+        if (isStar(after[i])) {
           if (star != nullptr) {
             star = nullptr;
             break;
@@ -635,7 +641,28 @@ private:
     place.text = "'";
     place.text += name;
     place.text += GoesAfter;
-    place.text += "'*', before the name: '*";
+    // `str name WEAVEC_OWNED`, of a type that has no `*` here.
+    if (star == nullptr && before.size() > 1 && isName(before.back()) &&
+        isName(before[before.size() - 2])) {
+      place.text = "'";
+      place.text += name;
+      place.text += GoesBefore;
+      place.text += written;
+      place.text += ' ';
+      place.text += before.back().getRawIdentifier();
+      place.text += '\'';
+      remove(place, /*blanksBefore=*/true, sources);
+      place.fixes.push_back(clang::FixItHint::CreateInsertion(
+          before.back().getLocation(), written + " "));
+      return;
+    }
+    std::string mark = "*";
+    if (star != nullptr && star->isNot(clang::tok::star))
+      mark = star->is(clang::tok::amp) ? "&" : "&&";
+    place.text += '\'';
+    place.text += mark;
+    place.text += "', before the name: '";
+    place.text += mark;
     place.text += written;
     place.text += ' ';
     place.text += named;
@@ -643,8 +670,8 @@ private:
     if (star == nullptr)
       return;
     remove(place, /*blanksBefore=*/star->getLocation() < place.at, sources);
-    place.fixes.push_back(clang::FixItHint::CreateInsertion(
-        star->getLocation().getLocWithOffset(1), written + " "));
+    place.fixes.push_back(
+        clang::FixItHint::CreateInsertion(star->getEndLoc(), written + " "));
   }
 
   /// `WEAVEC_LIFETIMEBOUND`, which is said of a parameter and of `this`.
@@ -686,7 +713,7 @@ private:
 
 bool saysPlace(llvm::StringRef message) {
   return message.contains("[weavec-safe:bad-annotation]") &&
-         message.contains(GoesAfter);
+         (message.contains(GoesAfter) || message.contains(GoesBefore));
 }
 
 void watchAnnotations(const clang::CompilerInstance &compiler) {

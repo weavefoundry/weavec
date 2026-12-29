@@ -1395,10 +1395,10 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "detaches" || clause == "locks" || clause == "makes" ||
                clause == "moves" || clause == "takes" || clause == "strings" ||
                clause == "adds" || clause == "rehashes" || clause == "holds" ||
-               clause == "finishes" || clause == "searches" ||
-               clause == "starts" || clause == "ends" || clause == "rstarts" ||
-               clause == "rends" || clause == "places" || clause == "puts" ||
-               clause == "keyed" || clause == "removes" ||
+               clause == "reorders" || clause == "finishes" ||
+               clause == "searches" || clause == "starts" || clause == "ends" ||
+               clause == "rstarts" || clause == "rends" || clause == "places" ||
+               clause == "puts" || clause == "keyed" || clause == "removes" ||
                clause == "nonempty" || clause == "unchecked" ||
                clause == "elements" || clause == "heads" || clause == "tails") {
       if (!expect('(', "after '" + clause + "'"))
@@ -1427,7 +1427,8 @@ bool LibrarySpecParser::parseClass(bool function) {
           "'resets(...)', 'joins(...)', 'detaches(...)', 'locks(...)', "
           "'makes(...)', 'moves(...)', 'takes(...)', 'counts(...)', "
           "'counted(...)', 'ended(...)', 'strings(...)', 'adds(...)', "
-          "'rehashes(...)', 'holds(...)', 'searches(...)', 'starts(...)', "
+          "'rehashes(...)', 'reorders(...)', 'holds(...)', 'searches(...)', "
+          "'starts(...)', "
           "'ends(...)', 'rstarts(...)', 'rends(...)', 'places(...)', "
           "'puts(...)', 'keyed(...)', 'removes(...)', 'heads(...)' or "
           "'tails(...)'");

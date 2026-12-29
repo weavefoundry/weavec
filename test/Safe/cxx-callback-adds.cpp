@@ -187,13 +187,13 @@ void no39(R2 &r) {
 }
 void no40(R2 &r) {
   Nm &n = r.get(1);
-  r.keys([&](Nm &o) { r.get(4).n = o.n; }); // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
-  n.n = "x"; // expected-error {{'n' was taken from 'r' before the call to 'keys', which may call the lambda, which changes 'r' [weavec-safe:stale-borrow]}}
+  r.keys([&](Nm &o) { r.get(4).n = o.n; }); // expected-error {{the lambda may change 'r.v', which is passed with it [weavec-safe:call-alias]}}
+  n.n = "x";
 }
 void no41(R2 &r) {
   auto it = r.v.find(1); if (it == r.v.end()) return;
-  r.keys([&](Nm &o) { r.get(4).n = o.n; }); // expected-error {{the lambda may change 'r', which is passed with it [weavec-safe:call-alias]}}
-  it->second.n = "x"; // expected-error {{'it' was taken from 'r' before the call to 'keys', which may call the lambda, which changes 'r' [weavec-safe:stale-borrow]}}
+  r.keys([&](Nm &o) { r.get(4).n = o.n; }); // expected-error {{the lambda may change 'r.v', which is passed with it [weavec-safe:call-alias]}}
+  it->second.n = "x"; // expected-error {{'it' was taken from 'r.v' before the call to 'keys', which may call the lambda, which changes 'r.v' [weavec-safe:stale-borrow]}}
 }
 template <class F> void over(R2 &r, F f) {
   for (auto &[k, n] : r.v)
@@ -262,7 +262,7 @@ int no63(Pt &p) {
     q.a.clear();
   };
   f();
-  return s.size(); // expected-error {{'s' was taken from 'p' before the call of 'f', which changes 'p' [weavec-safe:stale-borrow]}}
+  return s.size(); // expected-error {{'s' was taken from 'p.a' before the call of 'f', which changes 'p.a' [weavec-safe:stale-borrow]}}
 }
 int ok64() {
   Pt p;
@@ -287,5 +287,5 @@ int no66(Qt &p) {
   std::string &s = p.a[0];
   auto f = [&] { p.a.clear(); };
   f();
-  return s.size(); // expected-error {{'s' was taken from 'p' before the call of 'f', which changes 'p' [weavec-safe:stale-borrow]}}
+  return s.size(); // expected-error {{'s' was taken from 'p.a' before the call of 'f', which changes 'p.a' [weavec-safe:stale-borrow]}}
 }

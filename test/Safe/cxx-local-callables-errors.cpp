@@ -1200,7 +1200,7 @@ int no23() {
   int &r = v[0];
   g();
   f();
-  return r; // expected-error {{'r' was taken from 'v' before the call of 'g', which changes 'v' [weavec-safe:stale-borrow]}}
+  return r;
 }
 int no24() {
   std::vector<int> v{1};

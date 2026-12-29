@@ -280,6 +280,33 @@ calls it and says so itself; the body of the template is then checked with that.
    the struct itself. A pointer made from a member of a local struct
    (`{.at = word.at + 1}`) is of what the struct holds too. Tests
    `test/Safe/kept-by-held.c`, `held-as-bytes.c`, `kept-by-parts.c`.
+7. **Kept by more than one, and pointers that a call fills** (§1, §2). `static
+   void split(const char *line, const char **key, const char **value)` stores
+   what it is given in two places, and one `WEAVEC_KEPT_BY` could not say so:
+   the body was `escape`, and the advice, `WEAVEC_ESCAPES`, kept every caller
+   from giving it a local's text. A parameter may now say it for each place, one
+   after the other: `const char *WEAVEC_KEPT_BY(key) WEAVEC_KEPT_BY(value)
+   line`. The compiler finds them where a file's functions have no other
+   callers, and `weavec fix` writes one in a round. What is checked of one place
+   is checked of each: in the body, at a call, and for a function that is given
+   to a pointer.
+
+   And what a caller has afterwards is a borrow whatever it is: `const char
+   *key; split(line, &key, &value);` makes `key` one of what `line` points into,
+   and of what is below that, as the result of a function that returns it is. A
+   struct that such a call fills is too (`entry_at(table, 3, &e)`), unless it
+   can hold a pointer to the table itself, which stays where it is. Both are so
+   once the call has done the rest: `next_entry(table, &e)` ends what `e` was,
+   and gives it anew. A local pointer that every call is given to be filled from
+   the function's own storage, and nothing else, may not be returned.
+8. **What a call returns of a local struct may be read.** A function that made a
+   lexer on its stack, called `next(&lexer)`, which returns the token inside it,
+   and returned the lexer was `escape`: the result points into the struct, and
+   something may be stored through it that the struct may not keep. Nothing is
+   if the function only reads members through the result, or compares it: `if
+   (next(&lexer)->kind == END)`, `struct token *t = next(&lexer); if (t->kind)
+   …`. A result that is copied, passed on or written through still counts. Test:
+   `test/Safe/ownership-emptied-together.c`.
 
 ## Measured gates
 

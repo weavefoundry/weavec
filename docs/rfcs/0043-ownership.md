@@ -2531,6 +2531,65 @@ conversion agents reported (S7). They override the body.
      pointer that one of them is, only the borrows whose places it covers, so
      that `at = &(*at)->next` and `n->next = *at; *at = n;` stay right. Test:
      `test/Safe/ownership-one-of-several.c`.
+219. **Borrows follow a struct that moves.** (2026-12-29) `list->head = n;` left
+     what points into the block of `n` good (amendment 27 and after), and
+     `struct box t = *a; *a = *b; *b = t;`, `v->at[v->n++] = b;` and `struct box
+     b = {text, n};` did not: a struct that is copied gives each of its owners
+     up, and every borrow of what those hold ended. Such a borrow goes to the
+     owner that has the block then: to the place, if the function names it, and
+     else as if it had been read there. So does what `realloc` leaves alone: a
+     borrow of what `v->at[i]` owns, or of `b->name`, is in none of the bytes
+     that the `realloc` of `v->at` or of `b` moves. It is in what the result
+     owns if there is one, and in what the old pointer owns if there is not.
+     What points at an element ends as before. Test:
+     `test/Safe/ownership-structs-moved.c`.
+220. **Locals whose scope ends.** `const struct item *best = NULL; for (…) {
+     struct item it = read(); if (better(&it, best)) best = &it; }`: the block
+     that the local is in ends before the function does, and `best` is used
+     after it. A run found it (`use-after-scope`), and no rule said so. A borrow
+     now knows the locals that it may point into: from their address, from an
+     array of theirs, or from a call that returns, or stores, a pointer to a
+     member of what it is given. Where the scope of one ends, the borrow does:
+     `'best' points to 'it', which is gone: its scope has ended`. A function
+     that takes the address of such a local, other than to lend it for a call,
+     is followed for it even if it has no owner. A pointer that is assigned
+     anew, or only compared with null, is fine, as it is after any other end.
+
+     A function's own storage ends when it returns, so what it returns is asked
+     too: `const char *r = none; if (n > 0) r = buf; return r;` is `escape`,
+     `'r' may point to local 'buf', and cannot be returned`. (RFC 0041 left a
+     pointer that may hold something else as well to the run time, which stops
+     only on the path that goes wrong.) It is asked of each arm of a `?:`, and
+     after a comparison with the address of the local (`return best == &none ?
+     NULL : best;`) the pointer is known not to be that one.
+
+     What a call stores through a pointer that it is given (`find(t, key,
+     &found)`) is a borrow as well, of what RFC 0069 amendment 7 says. A
+     function of the file may do so with some of its results only, and end what
+     was there with all of them. Its summary has the results with which it
+     always did (`*out = p;` on every path, or a call that did), and the
+     caller's pointer is what was stored with those, and what it was or what was
+     stored with the others: `if (add_page(c, n, &p) != 0) return -1;
+     p->hits++;` is fine, and `p->hits` where `add_page` failed is
+     `stale-borrow`.
+221. **Iterators.** `struct iter it = {.table = t}; struct row *r = next(&it);
+     table_add(t, …); r->id`: the table's array may have moved, and nothing was
+     said, because `r` was read through `it.table`, a `WEAVEC_BORROWED` member,
+     and what is read through one is a reference (which the runtime keeps from
+     being reused, RFC 0058). The function that made the iterator knows more: it
+     gave it `t`. The summary of a function of the file now says which
+     parameters' structs refer to what it returns, on every path that returns
+     something (`&it->table->rows[i]`, or what a local that was read there leads
+     to), and a declaration says it with `WEAVEC_LIFETIMEBOUND`. Where the
+     caller's struct is a local one, whose members the rules know, the result is
+     then a borrow below what they were given, and it ends where a borrow that
+     was read from `t` would. A result that may be the member itself
+     (`table_of(&it)`) is as that is.
+222. **A chain of assignments empties every place in it.** `e->key = e->value =
+     NULL;` right after the two were freed was `owner-slot` for the second one,
+     since only the first target of a statement counted. Each assignment of the
+     chain now counts, the last one first, as it runs. Test:
+     `test/Safe/ownership-emptied-together.c`.
 
 ## Measured gates
 

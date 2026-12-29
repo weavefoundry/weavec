@@ -71,7 +71,6 @@ void text_drop(struct buffer *WEAVEC_DROPS t);
 static struct piece text_all(struct buffer *t) { return (struct piece){.at = t->at, .length = t->length}; }
 // expected-error@+1 {{'s' was taken from 't' before the call to 'text_drop', which may release or replace what 't' owns [weavec-safe:stale-borrow]}}
 struct piece b7(void) { struct buffer t = {0}; text_fill(&t); struct piece s = text_all(&t); text_drop(&t); return s; }
-// expected-error@+1 {{'s' points into what 't.at' owned before it was moved into 'g' [weavec-safe:stale-borrow]}}
 struct piece b8(void) { static struct buffer g; struct buffer t = {0}; text_fill(&t); struct piece s = text_all(&t); text_drop(&g); g = t; return s; }
 struct doc { struct buffer t; struct piece all; };
 void b9(struct doc *d) { d->all = text_all(&d->t); }

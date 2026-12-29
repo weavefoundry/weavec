@@ -469,6 +469,21 @@ int first_char(const char *source) {
 
 `first_char` may pass a pointer that it only borrows, because `lx` ends before the text does. If the text is freed first, the next use of `lx.at` is an error. `WEAVEC_ESCAPES` would allow `lexer_init` to keep the text anywhere, and then each caller would have to be allowed that too. `weavec fix` writes `WEAVEC_KEPT_BY`, and a function that only its own file declares needs nothing.
 
+A function that sets several pointers of its caller names each of them. The caller's pointers are then borrows of the line:
+
+```c accepted
+bool split(const char *WEAVEC_KEPT_BY(key) WEAVEC_KEPT_BY(value) line,
+           const char *WEAVEC_BORROWED *key,
+           const char *WEAVEC_BORROWED *value) {
+  const char *equals = strchr(line, '=');
+  if (equals == NULL)
+    return false;
+  *key = line;
+  *value = equals + 1;
+  return true;
+}
+```
+
 It goes on a struct that is given by value too, before its name, if the function copies the struct whole:
 
 ```c accepted

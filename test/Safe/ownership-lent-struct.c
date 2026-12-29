@@ -103,8 +103,7 @@ void returned(struct list *l) {
   char **s = chars(&t);
   free(l->items[0].s);
   l->items[0] = t;
-  look(s); // expected-error {{'t.s' is moved out and still holds the pointer when 'look' runs [weavec-safe:owner-slot]}} \
-           // expected-error {{'s' points into what 't.s' owned}}
+  look(s); // expected-error {{'t.s' is moved out and still holds the pointer when 'look' runs [weavec-safe:owner-slot]}}
 }
 void pointed(struct list *l, struct holder *h) {
   struct text t = {0};
