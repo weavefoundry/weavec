@@ -10,6 +10,12 @@ struct config { long level; long limit; };
 
 static struct config *current;
 
+// (Where one function keeps the reference and releases the block, that is
+// `escape`: RFC 0043 amendment 223.)
+__attribute__((noinline)) static void use(struct config *WEAVEC_ESCAPES c) {
+  current = c;
+}
+
 __attribute__((noinline)) long limit(void) {
   return current->limit; // TRAP: heap-use-after-free
 }
@@ -19,7 +25,7 @@ int main(void) {
   if (first == NULL)
     return 1;
   first->limit = 5;
-  current = first;
+  use(first);
   free(first);
   struct config *second = calloc(1, sizeof *second);
   if (second == NULL)

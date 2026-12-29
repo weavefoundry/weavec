@@ -2397,13 +2397,14 @@ private:
           for (Loan &loan : named.loans)
             loan.reads = true;
         value.add(named);
-      } else if (kinds.tracked(capture.getCapturedVar()->getType()))
+      } else if (kinds.tracked(capture.getCapturedVar()->getType())) {
         value.add(usedAtEnd(flow, expression, points(flow, expression)));
-      else if (kinds.holdsErased(capture.getCapturedVar()->getType()))
+      } else if (kinds.holdsErased(capture.getCapturedVar()->getType())) {
         // (A struct with a callable: what that one captured.)
         for (const Loan &loan : lentCallables(flow, expression).loans)
           if (loan.root.except != nullptr || localRoot(loan.root))
             value.add(loan);
+      }
     }
     // RFC 0046 §6: a lambda that uses what a lock guards, written under the
     // guard, is of no use after it: what keeps the lambda holds a borrow
@@ -16408,11 +16409,11 @@ private:
         note += own;
         note += ", put both in one, 'struct { ";
         note += shownType(lock->getType(), ast);
-        note += " ";
+        note += ' ';
         note += lock->getNameAsString();
         note += "; ";
         note += shownType(variable.getType(), ast);
-        note += " ";
+        note += ' ';
         note += variable.getNameAsString();
         note += "; } shared;'";
       }
@@ -21844,8 +21845,8 @@ private:
 
   /// The part of an object of `type`, which is at `whole` and which the
   /// library makes from the arguments of `call`, that argument `index` becomes.
-  [[nodiscard]] Value makesPart(Value whole, clang::QualType type,
-                                const Call &call, std::size_t index) {
+  [[nodiscard]] static Value makesPart(Value whole, clang::QualType type,
+                                       const Call &call, std::size_t index) {
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || !record->hasDefinition())
       return {};
@@ -23701,9 +23702,9 @@ private:
 
   /// (Of a container, that a function then fills again through a reference:
   /// `while (next(line)) lines.push_back(std::move(line));`.)
-  [[nodiscard]] std::string movedNote(const clang::VarDecl *variable,
-                                      const clang::FieldDecl *part,
-                                      const std::string &name) const {
+  [[nodiscard]] static std::string movedNote(const clang::VarDecl *variable,
+                                             const clang::FieldDecl *part,
+                                             const std::string &name) {
     std::string note =
         "moved here; use it before the move, or assign to it first";
     const clang::CXXRecordDecl *record =

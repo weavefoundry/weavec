@@ -1340,18 +1340,18 @@ public:
            });
   }
 
-  /// Whether an object of type `given` can be what a reference or pointer
-  /// to `type` names: the same type, or one derived from it or a base.
-  [[nodiscard]] static bool related(clang::QualType given,
-                                    clang::QualType type) {
-    type = type.getNonReferenceType();
-    if (type->isPointerType())
-      type = type->getPointeeType();
-    given = given.getNonReferenceType();
-    if (clang::ASTContext::hasSameUnqualifiedType(given, type))
+  /// Whether an object of type `one` can be what a reference or pointer
+  /// to `other` names: the same type, or one derived from it or a base.
+  [[nodiscard]] static bool related(clang::QualType one,
+                                    clang::QualType other) {
+    other = other.getNonReferenceType();
+    if (other->isPointerType())
+      other = other->getPointeeType();
+    one = one.getNonReferenceType();
+    if (clang::ASTContext::hasSameUnqualifiedType(one, other))
       return true;
-    const clang::CXXRecordDecl *derived = given->getAsCXXRecordDecl();
-    const clang::CXXRecordDecl *base = type->getAsCXXRecordDecl();
+    const clang::CXXRecordDecl *derived = one->getAsCXXRecordDecl();
+    const clang::CXXRecordDecl *base = other->getAsCXXRecordDecl();
     return derived != nullptr && base != nullptr && derived->hasDefinition() &&
            base->hasDefinition() &&
            (derived->isDerivedFrom(base) || base->isDerivedFrom(derived));

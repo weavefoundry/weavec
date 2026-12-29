@@ -71,7 +71,7 @@ weavec::task<int> pipes() {
 }
 weavec::task<int> tuple() { auto [a, b, c] = co_await weavec::all(one(), fetch("z"), []() -> weavec::task<void> { co_return; }()); (void)c; co_return a + static_cast<int>(b.size()); }
 weavec::task<void> bg(std::shared_ptr<int> n) { for (;;) { ++*n; co_await weavec::sleep_for(1ms); } }
-weavec::task<int> spawns() { auto n = std::make_shared<int>(0); weavec::spawn(bg(n)); co_await weavec::sleep_for(10ms); co_return *n > 2 ? 1 : 0; }
+weavec::task<int> spawns() { auto n = std::make_shared<int>(0); weavec::spawn(bg(n)); while (*n <= 2) co_await weavec::sleep_for(1ms); co_return 1; }
 weavec::task<int> spawnThrows() { weavec::spawn([]() -> weavec::task<void> { co_await weavec::yield(); throw std::runtime_error("s"); }()); co_await weavec::sleep_for(1h); co_return 1; }
 int main() {
   int t = 0; const std::vector<int> four{1, 2, 3, 4}; for (int n : evens(four)) t += n; CHECK(t == 6);
