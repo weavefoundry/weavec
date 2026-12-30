@@ -3374,8 +3374,8 @@ public:
 
   /// RFC 0052 §5.3 (D6): the first capture a callable that is kept may not
   /// have: one by reference, `this`, or a copy of a pointer or of a view
-  /// (a `std::shared_ptr` or `std::weak_ptr` owns). Empty when there is
-  /// none.
+  /// (a `std::shared_ptr` or `std::weak_ptr` owns: one of an object that is a
+  /// view is one, RFC 0053, amendment 217). Empty when there is none.
   /// With `own`, `this` is not one: the callable is kept in the object.
   [[nodiscard]] std::string keptCapture(const clang::LambdaExpr &lambda,
                                         bool own = false) {
@@ -3396,8 +3396,8 @@ public:
       if (pointerLike(type))
         return name + ", a pointer";
       const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
-      if (record != nullptr && !shared(record) &&
-          (view(type) || borrowing(record)))
+      if (record != nullptr &&
+          (view(type) || (!shared(record) && borrowing(record))))
         return name + ", which holds a borrow";
     }
     return {};

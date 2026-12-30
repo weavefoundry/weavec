@@ -340,6 +340,46 @@ int total_weight(const Item &root) {
 
 If a kept callback needs the object it belongs to, capture `this` and delete the copy operations of the class (see [A table of commands](#a-table-of-commands)), or pass the object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
 
+A callback that captures a `std::shared_ptr` holds whatever the object refers to. If the class has a reference member, that borrow is kept too, which is [`escape`](/reference/rules/escape/):
+
+```cpp rejected escape
+struct Queue {
+  std::vector<std::function<void()>> work;
+  void post(std::function<void()> each) { work.push_back(std::move(each)); }
+};
+
+struct Poller : std::enable_shared_from_this<Poller> {
+  explicit Poller(Queue &queue WEAVEC_LIFETIMEBOUND) : queue(queue) {}
+  void poll() {
+    queue.post([self = shared_from_this()] { self->poll(); });
+  }
+  Queue &queue;
+};
+```
+
+What runs the callback has the queue, and can pass it on:
+
+```cpp accepted
+struct Queue {
+  using Work = std::function<void(Queue &)>;
+  std::vector<Work> work;
+  void post(Work each) { work.push_back(std::move(each)); }
+  void run() {
+    std::vector<Work> now = std::exchange(work, {});
+    for (Work &each : now)
+      each(*this);
+  }
+};
+
+struct Poller : std::enable_shared_from_this<Poller> {
+  void poll(Queue &queue) {
+    queue.post([self = shared_from_this()](Queue &on) { self->poll(on); });
+  }
+};
+```
+
+If the class of the queue has a lock that guards its members (see [Threads](/guides/safe-cxx/threads/)), any callback may use it, and `Queue *const queue;` is the member to have.
+
 ### An event loop
 
 The callbacks of an event loop post more work, or stop the loop. The loop gives itself to each callback, so none captures it. What else a callback changes is a `weavec::cell` that it shares:

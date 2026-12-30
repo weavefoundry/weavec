@@ -3103,6 +3103,44 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
 
      Test: `test/Safe/cxx-walks-with-parents.cpp`,
      `test/Safe/cxx-changed-parameters.cpp`.
+215. **Callbacks that lead to an object with a lock.** `bus.each([&bus] {
+     bus.name("x"); });` was `call-alias`: `each` may borrow what the bus owns
+     while the callback changes it. If the class has one mutex that guards its
+     other members (RFC 0046 §6), a borrow of what it guards exists only under
+     the lock, and the callback uses the object by calls of its own, which take
+     the lock, as another thread's would. So a lambda is accepted beside the
+     object whose function is called if nothing it captured can point to what
+     the object owns: by the types of the captures, or a reference to an object
+     with a lock. The object is a variable, or a member of one or of `*this`:
+     what a smart pointer or an optional has could be released by the callback.
+     A lock that may be taken twice lets the callback in while the function
+     holds it; the function's own body is `stale-borrow` then (RFC 0046). Test
+     `test/Safe/cxx-callbacks-through-a-lock.cpp`.
+216. **What is stored has no callable in it.** A function that keeps views of a
+     parameter's texts, `out.push_back(Line{box.label});`, was taken to copy the
+     callables in `box` too, so that a caller whose `box.onClick` captured a
+     local was `escape`. The type of what it is stored in says that it has none:
+     numbers, texts and structs, containers and variants of such. Anything that
+     may hide a callable (`std::any`, a polymorphic object, a pointer to one
+     with a callable) is as before. Test
+     `test/Safe/cxx-callables-not-copied.cpp`.
+217. **Shared pointers to views, captured.** A kept callable may capture a
+     `std::shared_ptr`, which owns (RFC 0052 §5.3), and one of an object that
+     itself has a reference or a view, `[self = shared_from_this()]` in a class
+     with a `Names &`, hid that borrow: a caller could keep the callable longer
+     than the names. It is now what a copy of the object is: "captures 'self',
+     which holds a borrow". The same of a callable that is given to a
+     WEAVEC_SENDS parameter (`thread-send`). The note names the member. If its
+     class may be used by any callback (one lock guards its members, or it is
+     `const`), the member is to be a pointer that never changes, `Log *const` (a
+     reference by RFC 0058); otherwise the callable takes the object as an
+     argument, or a `std::shared_ptr` to a `weavec::cell` holds it. Accepting
+     the callback where it is kept in the object that it refers to was
+     considered: the class would be checked as if its callbacks could not reach
+     it, which each of its functions that runs one would have to know, and its
+     callers would have to follow what `take()` hands out. Tests
+     `test/Safe/cxx-shared-pointers-to-views.cpp`,
+     `cxx-shared-pointer-notes.cpp`.
 
 ## Measured gates
 
