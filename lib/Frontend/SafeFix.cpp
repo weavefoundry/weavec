@@ -2773,11 +2773,12 @@ struct FixPlanner::Impl {
            !unitMakes->parts.contains(canonical);
   }
 
-  /// D5: why a member's class is one of views, or nothing. Its members are
-  /// scalars, pointers, references, views and structs of scalars, it has no
-  /// base and no virtual function, and either its objects are plain values (it
-  /// writes no destructor, copy or move) or each one that this file makes is a
-  /// local (a guard, whose destructor uses what it points to).
+  /// D5: why a member's class is one of views, or nothing. It has no base and
+  /// no virtual function, and either its objects are plain values (its members
+  /// are scalars, pointers, references, views and structs of scalars, and it
+  /// writes no destructor, copy or move), or each one that this file makes is a
+  /// local (a guard, whose destructor uses what it points to; the names of a
+  /// block, `Scope inner(&outer)`, whatever else they hold).
   std::string viewing(const clang::FieldDecl *member) {
     // In C, a field of a local struct.
     if (!ast.getLangOpts().CPlusPlus)
@@ -2790,8 +2791,10 @@ struct FixPlanner::Impl {
     if (record == nullptr || !record->hasDefinition())
       return {};
     record = record->getDefinition();
-    if (record->isPolymorphic() || record->getNumBases() != 0 ||
-        !llvm::all_of(record->fields(), [](const clang::FieldDecl *field) {
+    if (record->isPolymorphic() || record->getNumBases() != 0)
+      return {};
+    const bool plain =
+        llvm::all_of(record->fields(), [](const clang::FieldDecl *field) {
           const clang::QualType type = field->getType();
           if (type->isScalarType() || type->isReferenceType())
             return true;
@@ -2803,8 +2806,7 @@ struct FixPlanner::Impl {
             return view->isTriviallyCopyable();
           const std::string name = CxxKinds::qualifiedName(*view);
           return name == "std::basic_string_view" || name == "std::span";
-        }))
-      return {};
+        });
     const auto written = [](const clang::CXXMethodDecl *method) {
       const auto *constructor =
           llvm::dyn_cast<clang::CXXConstructorDecl>(method);
@@ -2815,7 +2817,7 @@ struct FixPlanner::Impl {
           (constructor != nullptr && constructor->isCopyOrMoveConstructor());
       return special && !method->isImplicit() && !method->isDefaulted();
     };
-    if (llvm::none_of(record->methods(), written))
+    if (plain && llvm::none_of(record->methods(), written))
       return "'" + nameOf(member) + "' is a member of a class of plain values";
     if (onlyLocals(*record))
       return "every '" + record->getNameAsString() +

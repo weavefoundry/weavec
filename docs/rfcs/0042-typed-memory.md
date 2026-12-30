@@ -1219,6 +1219,23 @@ bytes at <address>` (the destination is not named); its object line is
     sizeof *t + n * sizeof t->items[0])`, where the last member of `*t` is a
     flexible array of such elements. Any other size may leave half a pointer and
     stays `pointer-bytes`. Test `test/Safe/sizes-in-locals.c`.
+44. **What may stand between a pointer and its count** (§3, `counted-pair`).
+    (2026-12-30) `g->buf = next; g->end = cap - tail; g->cap = cap;`, which a
+    gap buffer does when it grows, was an error, although the pass that checks
+    the pair looks past other stores (§6). An assignment or a step of a number
+    may stand between the two now, if it calls nothing, names neither the
+    pointer nor the count, and does not change which struct they are of (`i++`
+    between `blocks[i].data` and `blocks[i].len`; any number that is stored
+    through a pointer, if that is read from memory). Tests
+    `test/Safe/counted-pair-between.c`, `test/Guards/counted-pair-between.c`.
+45. **A block that is used before its count is set.** (2026-12-30) In a struct
+    that starts as zero the count may be set later (amendment 41), so `e->text =
+    malloc(n); memcpy(e->text, t, n); e->len = n;` compiled and always stopped
+    when it ran: the bound was still 0. It is a `counted-pair` error at the
+    first use of the pointer between the two: an element, a dereference, an
+    argument that the library reads or writes, or one whose parameter is
+    counted. A test, a release, and a call of the program that is given the
+    struct are none. Test `test/Safe/counted-pair-between.c`.
 
 ## Measured gates
 

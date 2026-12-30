@@ -104,7 +104,7 @@ struct Calls {
 };
 int calls(const Calls &c);
 int callable(std::vector<int> v) {
-  return calls(Calls{[&] { v.clear(); }, v}); // expected-error {{the lambda is kept by 'call' and captures 'v' by reference [weavec-safe:escape]}} expected-error {{'v' is what, or a part of what, 'Calls' may change through its member 'call' [weavec-safe:call-alias]}}
+  return calls(Calls{[&] { v.clear(); }, v}); // expected-error {{'v' is what, or a part of what, 'Calls' may change through its member 'call' [weavec-safe:call-alias]}}
 }
 // Two objects may write to one stream, count in one integer, or refer to one
 // object that owns something, which the callee knows.

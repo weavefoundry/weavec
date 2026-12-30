@@ -57,7 +57,7 @@ void ok5() {
 }
 void no6(G &g) {
   int n = 0;
-  g.add({"a", [&] { ++n; }}); // expected-error {{the lambda is kept by 'w' and captures 'n' by reference [weavec-safe:escape]}}
+  g.add({"a", [&] { ++n; }}); // expected-error {{a borrow of 'n' is stored in what 'add' keeps, which outlives it [weavec-safe:escape]}}
   g.run();
 }
 void no7() {
@@ -90,7 +90,7 @@ struct Reg {
 void no10(G &g) {
   int n = 0;
   Reg r{g};
-  r.add({"a", [&] { ++n; }}); // expected-error {{the lambda is kept by 'w' and captures 'n' by reference [weavec-safe:escape]}}
+  r.add({"a", [&] { ++n; }}); // expected-error {{a borrow of 'n' is stored in what 'add' keeps, which outlives it [weavec-safe:escape]}}
 }
 void no11(G &g) {
   int n = 0;
@@ -110,7 +110,7 @@ struct H {
 };
 void no13(H &g) {
   int n = 0;
-  g.add({"a", [&] { ++n; }}); // expected-error {{the lambda is kept by 'w' and captures 'n' by reference [weavec-safe:escape]}}
+  g.add({"a", [&] { ++n; }}); // expected-error {{'{"a", [&] { ++n; }}' holds a callable that uses 'n', and 'add' may keep a copy of it [weavec-safe:escape]}}
 }
 struct P {
   P *next;
@@ -130,7 +130,7 @@ struct Q {
 void no15() {
   int n = 0;
   Q q;
-  q.add({"a", [&] { ++n; }}); // expected-error {{the lambda is kept by 'w' and captures 'n' by reference [weavec-safe:escape]}}
+  q.add({"a", [&] { ++n; }}); // expected-error {{a borrow of 'n' is stored in what 'add' keeps, which outlives it [weavec-safe:escape]}}
 }
 void ok17(G &g) {
   int n = 0;

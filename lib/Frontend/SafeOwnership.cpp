@@ -127,13 +127,14 @@ constexpr std::uintptr_t StepIndex = 2;
 constexpr unsigned MaxFields = 4;
 
 /// The order of steps: by where the fields are declared.
-static bool stepBefore(std::uintptr_t a, std::uintptr_t b) {
+// NOLINTNEXTLINE(llvm-prefer-static-over-anonymous-namespace)
+bool stepBefore(std::uintptr_t a, std::uintptr_t b) {
   if (a <= StepIndex || b <= StepIndex)
     return a < b;
-  // NOLINTBEGIN(performance-no-int-to-ptr)
+  // NOLINTBEGIN(performance-no-int-to-ptr,cppcoreguidelines-pro-type-reinterpret-cast)
   return DeclOrder()(reinterpret_cast<const clang::Decl *>(a),
                      reinterpret_cast<const clang::Decl *>(b));
-  // NOLINTEND(performance-no-int-to-ptr)
+  // NOLINTEND(performance-no-int-to-ptr,cppcoreguidelines-pro-type-reinterpret-cast)
 }
 
 /// A place in memory: a variable and a path from it.
@@ -5624,7 +5625,8 @@ private:
           // other, whatever names it.)
           for (unsigned i = 0; i < call->getNumArgs() && !relevant; ++i)
             relevant = effectOf(*call, i) != Effect::Borrow ||
-                       givesOwning(*call->getArg(i));
+                       givesOwning(*call->getArg(i)) ||
+                       leadsToOwners(*call->getArg(i));
         }
       }
       // A pointer parameter that is stepped, or that a callee may store
@@ -8317,6 +8319,20 @@ private:
     eachArm(*conditional->getFalseExpr(), visit);
   }
 
+  /// Adds to `reach` where a pointer that `borrow` describes leads.
+  static void reachThrough(const BorrowState &borrow,
+                           llvm::SmallVectorImpl<Anchor> &reach) {
+    for (const Anchor &anchor : borrow.anchors)
+      reach.push_back({.place = anchor.place, .below = true});
+    // (Amendment 103: the anchors say where below the others.)
+    for (const clang::VarDecl *root : borrow.roots)
+      if (borrow.isVague(root))
+        reach.push_back({.place = borrow.part && borrow.part->root == root
+                                      ? *borrow.part
+                                      : Place{.root = root},
+                         .below = true});
+  }
+
   /// Where a pointer argument can reach: the places at or below which a
   /// callee given it can change owners.
   [[nodiscard]] llvm::SmallVector<Anchor, 2> reachOf(const Flow &flow,
@@ -8327,20 +8343,14 @@ private:
       const Located &place = value.place;
       if (place.place.path.empty() && borrows(place.place.root)) {
         if (const auto found = flow.borrows.find(place.place.root);
-            found != flow.borrows.end()) {
-          for (const Anchor &anchor : found->second.anchors)
-            reach.push_back({.place = anchor.place, .below = true});
-          // (Amendment 103: the anchors say where below the others.)
-          for (const clang::VarDecl *root : found->second.roots)
-            if (found->second.isVague(root))
-              reach.push_back({.place = found->second.part &&
-                                                found->second.part->root == root
-                                            ? *found->second.part
-                                            : Place{.root = root},
-                               .below = true});
-        }
+            found != flow.borrows.end())
+          reachThrough(found->second, reach);
         return reach;
       }
+      // (Amendment 255: `context.text`, of a local struct.)
+      if (const auto found = flow.views.find(place.place);
+          place.known && !place.place.path.empty() && found != flow.views.end())
+        reachThrough(found->second, reach);
       if (place.barrier != Barrier::None || !place.known)
         return reach;
       reach.push_back({.place = place.named ? place.place.with(StepDeref)
@@ -20751,6 +20761,23 @@ private:
     if (record != nullptr && target && target->known && target->named &&
         target->barrier == Barrier::None)
       return membersAt(target->place, *record, members);
+    // (Amendment 255: `c.text`, where the function knows whose it is.)
+    if (here != nullptr && value.kind == Value::Kind::Load &&
+        !value.place.place.path.empty())
+      if (const auto found = here->views.find(value.place.place);
+          found != here->views.end()) {
+        const BorrowState &borrow = found->second;
+        if (record == nullptr || !borrow.anchors.empty() ||
+            borrow.roots.size() != 1 ||
+            !borrow.roots.front()->getType()->isPointerType() ||
+            borrow.roots.front()
+                    ->getType()
+                    ->getPointeeType()
+                    ->getAsRecordDecl() != record)
+          return {};
+        return membersAt(Place{.root = borrow.roots.front()}.with(StepDeref),
+                         *record, members);
+      }
     if (record == nullptr || !value.place.known ||
         (!value.place.named &&
          (!elements || value.kind != Value::Kind::Address ||
@@ -21051,14 +21078,16 @@ private:
         clang::QualType type = parameterType(*call, i);
         if (type.isNull())
           type = argument->IgnoreParenImpCasts()->getType();
-        if (!type->isPointerType() || type->getPointeeType().isConstQualified())
+        const bool leads = leadsToOwners(*argument);
+        if (!leads && (!type->isPointerType() ||
+                       type->getPointeeType().isConstQualified()))
           continue;
         clang::QualType reached;
         if (actual->isArrayType())
           reached = ast.getAsArrayType(actual)->getElementType();
         else if (actual->isPointerType())
           reached = actual->getPointeeType();
-        if (!ownsAt(type->getPointeeType()) && !ownsAt(reached))
+        if (!leads && !ownsAt(type->getPointeeType()) && !ownsAt(reached))
           continue;
         if (definition != nullptr && i < definition->getNumParams()) {
           OwnerChanges::Given given;
@@ -25313,6 +25342,7 @@ private:
         break;
       }
     }
+    endThroughMembers(flow, call);
     const std::vector<NodeIn> nodes = nodesIn(flow, call);
     // (Amendment 102: what it changed other than below a local.)
     for (const Argument &each : arguments) {
@@ -28398,6 +28428,99 @@ private:
                    view))
         endBorrow(borrow, How::Call, &call, at);
     });
+  }
+
+  /// Amendment 255: `argument` is a struct, or the address of one, with a
+  /// `WEAVEC_BORROWED` member that points to what may own something: a callee
+  /// may change that.
+  [[nodiscard]] bool leadsToOwners(const clang::Expr &argument) const {
+    const clang::QualType type = argument.IgnoreParenCasts()->getType();
+    return leadsToOwners(type->isPointerType() ? type->getPointeeType() : type);
+  }
+  // NOLINTNEXTLINE(misc-no-recursion)
+  [[nodiscard]] bool leadsToOwners(clang::QualType type,
+                                   unsigned depth = 0) const {
+    if (type.isNull() || type.isConstQualified() || depth > 3)
+      return false;
+    if (const auto *array = ast.getAsArrayType(type))
+      return leadsToOwners(array->getElementType(), depth + 1);
+    const clang::RecordDecl *record = type->getAsRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr)
+      return false;
+    return llvm::any_of(
+        record->getDefinition()->fields(), [&](const clang::FieldDecl *field) {
+          const clang::QualType member = field->getType();
+          return member->isPointerType()
+                     ? !member->getPointeeType().isConstQualified() &&
+                           hasAnnotation(annotationsOf(member, ast),
+                                         BorrowedAnnotation) &&
+                           ownsAt(member->getPointeeType())
+                     : leadsToOwners(member, depth + 1);
+        });
+  }
+
+  /// Amendment 255: `struct context c = {text, 0}; run(&c);`: `run` may change
+  /// what `c.text` leads to, as if it were given `text`. (What `c` itself
+  /// holds, the callee leaves good.)
+  void endThroughMembers(Flow &flow, const clang::CallExpr &call) {
+    if (flow.views.empty() || rowOf(call).entry != nullptr)
+      return;
+    for (unsigned i = 0; i < call.getNumArgs(); ++i) {
+      const clang::Expr *argument = call.getArg(i);
+      std::vector<Located> given;
+      if (argument->getType()->isRecordType())
+        given = viewsAt(flow, placeOf(argument->IgnoreParenCasts()));
+      else if (const clang::QualType type = parameterType(call, i);
+               type.isNull() || (type->isPointerType() &&
+                                 !type->getPointeeType().isConstQualified()))
+        given = viewsGiven(flow, argument);
+      if (given.empty() || !mayChange(call, i))
+        continue;
+      llvm::SmallVector<Anchor, 2> reached;
+      // (Of a function of another file: the blocks that it may release there.)
+      bool byTypes = definitionOf(call) == nullptr;
+      std::set<const clang::Type *> released;
+      for (const auto &[place, borrow] : flow.views) {
+        const clang::QualType member = declaredType(place);
+        if (!member.isNull() && member->isPointerType() &&
+            !member->getPointeeType().isConstQualified() &&
+            ownsAt(member->getPointeeType()) &&
+            llvm::any_of(given, [&](const Located &each) {
+              return each.place.covers(place);
+            })) {
+          reachThrough(borrow, reached);
+          byTypes = byTypes && ownedUnder(member->getPointeeType(), released);
+        }
+      }
+      if (reached.empty())
+        continue;
+      eachBorrow(flow, [&](const clang::VarDecl *variable, const Place *view,
+                           BorrowState &borrow) {
+        if (keepsAliased(*variable, view, &call) ||
+            (view != nullptr && llvm::any_of(given, [&](const Located &each) {
+               return each.place.root == view->root;
+             })))
+          return;
+        for (const Anchor &anchor : borrow.anchors)
+          if (llvm::any_of(reached, [&](const Anchor &reach) {
+                return reach.place.covers(anchor.place) ||
+                       (anchor.below && anchor.place.covers(reach.place));
+              })) {
+            const clang::QualType held =
+                view == nullptr ? variable->getType() : declaredType(*view);
+            const bool stays =
+                byTypes
+                    ? !held.isNull() && held->isPointerType() &&
+                          !mayBeWithin(held->getPointeeType(), released)
+                    : definitionOf(call) != nullptr &&
+                          movedBy(flow, borrow, call,
+                                  view == nullptr ? variable : nullptr, view);
+            if (!stays)
+              endBorrow(borrow, How::Call, &call, reached.front().place);
+            return;
+          }
+      });
+    }
   }
 
   /// Whether `call` is a `realloc` of its first argument, by its table row.

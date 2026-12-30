@@ -495,6 +495,11 @@ struct SafeUnit {
   bool fast = false;
   /// A C++ unit (RFC 0044).
   bool cxx = false;
+  /// RFC 0041 amendment 45: the `WEAVEC_LIFETIMEBOUND` parameters of functions
+  /// of the file whose results point only into blocks that what they are given
+  /// owns, by their bodies: what stays in memory of such a result is a
+  /// reference, as any pointer that was read there.
+  std::set<const clang::ParmVarDecl *> intoBlocks;
   /// RFC 0072 §4: the parameters, as `NAME#INDEX`, of functions that other
   /// files call that could say that they only borrow the pointers they point
   /// to.

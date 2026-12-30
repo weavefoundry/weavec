@@ -2980,6 +2980,27 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      function of a container by itself, `v.push_back(v[0])`, stays accepted, as
      the standard requires that to work. Test
      `test/Safe/cxx-algorithms-given-elements.cpp`.
+208. **An object that refers to one with callables** (amendment 156).
+     (2026-12-30) `Runner r(graph);`, where `Runner` only binds a reference to
+     `graph` and `graph` holds callables that use a local, was an error, as if
+     the constructor copied them. Copies are recorded apart from the borrows
+     that a function stores. A copy that it does make, of an element or of the
+     whole, is found as before, and so is a use of the callables through the
+     reference after what they use has ended. Test
+     `test/Safe/cxx-callables-referred.cpp`.
+209. **Callables in an object that a function is given** (amendment 156).
+     (2026-12-30) `Options o{[&](int i) { seen = i; }, "x"}; run(o);`. A
+     parameter that is an object with callables, by value or by reference, asks
+     the body of the function, if the file has it: one that copies none of them
+     keeps nothing, and one that puts a copy in its own object leaves a borrow
+     in that, which a local may have (`job.set(options)`). The braces may stand
+     in the call (`run({[&](int i) { … }, "x"})`), where they were an error
+     whatever the function did. Copies were found where the object or a member
+     of it was stored directly. One that went through a local (`Options c =
+     options; s.kept = c;`), the copy that a lambda captures (`[f = o.on] {
+     f(1); }`), the body of a lambda, and what a constructor given its options
+     by value stores in another object were missed, and the callers accepted:
+     they are errors now. Test `test/Safe/cxx-options-with-callbacks.cpp`.
 
 ## Measured gates
 

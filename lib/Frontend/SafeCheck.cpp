@@ -5773,6 +5773,16 @@ private:
     return e;
   }
 
+  /// Whether what `call` returns of its argument `index` points into blocks
+  /// that the argument's object owns (`SafeUnit::intoBlocks`).
+  [[nodiscard]] bool givesReference(const clang::CallExpr &call,
+                                    unsigned index) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    return callee != nullptr && index < callee->getNumParams() &&
+           unit.intoBlocks.contains(
+               callee->getCanonicalDecl()->getParamDecl(index));
+  }
+
   void addOrigins(const clang::Expr *expression, Origins &origins) const {
     const clang::Expr *e = valueOf(expression);
     // An integer (`c.offset`, `end - s`) carries no pointer.
@@ -5875,7 +5885,7 @@ private:
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
       for (unsigned i = 0; i < call->getNumArgs(); ++i) {
-        if (!resultPointsInto(*call, i))
+        if (!resultPointsInto(*call, i) || givesReference(*call, i))
           continue;
         const clang::Expr *from = call->getArg(i);
         // `strtok_r(NULL, d, &save)`: into what `save` was left in.
@@ -6737,6 +6747,146 @@ private:
     return pointer && !again;
   }
 
+  /// The first use of one of `pointers` in `block` between its assignment and
+  /// that of its count, which is 0 until then: an access that is always
+  /// outside (RFC 0042 amendment 45). A test and a release are none.
+  static const clang::MemberExpr *
+  usedBefore(const clang::CompoundStmt &block, const clang::MemberExpr &count,
+             const clang::Expr &assignment,
+             llvm::ArrayRef<const clang::FieldDecl *> pointers) {
+    const clang::MemberExpr *use = nullptr;
+    bool given = false;
+    bool ends = false;
+    const auto passes = [&](const clang::Expr *e) {
+      e = e->IgnoreParenImpCasts();
+      if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+          address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+        e = address->getSubExpr()->IgnoreParenImpCasts();
+      return sameBase(e, count.getBase());
+    };
+    const auto accessed = [&](const clang::Expr *e) {
+      const auto *member =
+          llvm::dyn_cast<clang::MemberExpr>(e->IgnoreParenCasts());
+      if (use == nullptr && !given && member != nullptr &&
+          llvm::is_contained(pointers, member->getMemberDecl()) &&
+          sameBase(member->getBase(), count.getBase()))
+        use = member;
+    };
+    bool assigned = false;
+    const auto look = [&](const auto &self, const clang::Stmt *in) -> void {
+      if (in == nullptr || ends || use != nullptr)
+        return;
+      if (in == &assignment) {
+        ends = true;
+        return;
+      }
+      // (`sizeof *p->at` reads nothing.)
+      if (llvm::isa<clang::UnaryExprOrTypeTraitExpr>(in))
+        return;
+      for (const clang::Stmt *child : in->children())
+        self(self, child);
+      if (!assigned)
+        return;
+      if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(in)) {
+        accessed(element->getBase());
+      } else if (const auto *load = llvm::dyn_cast<clang::UnaryOperator>(in);
+                 load != nullptr && load->getOpcode() == clang::UO_Deref) {
+        accessed(load->getSubExpr());
+      } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(in)) {
+        const core::LibraryMatch row = rowOf(*call);
+        const clang::FunctionDecl *callee = call->getDirectCallee();
+        for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+          // (A function of the program may set the count.)
+          given = given || (row.entry == nullptr && passes(call->getArg(i)));
+          if (row.entry != nullptr) {
+            const int at = row.rowArgument(i);
+            const core::LibraryParam *param =
+                at < 0 ? nullptr : row.entry->param(static_cast<unsigned>(at));
+            if (param != nullptr &&
+                param->access != core::LibraryParam::Access::None)
+              accessed(call->getArg(i));
+          } else if (callee != nullptr && i < callee->getNumParams() &&
+                     hasAnnotation(
+                         annotationsOf(callee->getParamDecl(i)->getType(),
+                                       callee->getASTContext()),
+                         CountedByAnnotation)) {
+            accessed(call->getArg(i));
+          }
+        }
+      }
+    };
+    for (const clang::Stmt *each : block.body()) {
+      look(look, each);
+      if (ends || use != nullptr)
+        break;
+      assigned = assigned || assignsPointer(each, pointers, count.getBase());
+    }
+    return use;
+  }
+
+  /// Whether `statement` may stand between the assignments of a count and its
+  /// pointer (RFC 0042 amendment 44): it gives a number to something else
+  /// (`g->end = cap - tail;`), calls nothing, names neither of the two, and
+  /// does not change which struct `count` is of (`i++`, of `blocks[i].len`).
+  static bool leavesPair(const clang::Stmt &statement,
+                         const clang::MemberExpr &count,
+                         llvm::ArrayRef<const clang::FieldDecl *> pointers) {
+    const clang::Expr *given = nullptr;
+    if (const auto *op = llvm::dyn_cast<clang::BinaryOperator>(&statement);
+        op != nullptr && op->isAssignmentOp())
+      given = op->getLHS();
+    else if (const auto *step =
+                 llvm::dyn_cast<clang::UnaryOperator>(&statement);
+             step != nullptr && step->isIncrementDecrementOp())
+      given = step->getSubExpr();
+    if (given == nullptr || !given->getType()->isArithmeticType() ||
+        given->getType().isVolatileQualified() ||
+        given->getType()->isAtomicType() || containsCall(&statement))
+      return false;
+    const auto names = [&](const auto &self, const clang::Stmt *in) -> bool {
+      const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(in);
+      if (member != nullptr &&
+          (member->getMemberDecl() == count.getMemberDecl() ||
+           llvm::is_contained(pointers, member->getMemberDecl())))
+        return true;
+      return in != nullptr &&
+             llvm::any_of(in->children(), [&](const clang::Stmt *child) {
+               return self(self, child);
+             });
+    };
+    if (names(names, &statement))
+      return false;
+    // What it changes: a variable or a member, or an element of one.
+    given = given->IgnoreParens();
+    while (const auto *element =
+               llvm::dyn_cast<clang::ArraySubscriptExpr>(given)) {
+      const clang::Expr *array = element->getBase()->IgnoreParenImpCasts();
+      if (!array->getType()->isArrayType())
+        break;
+      given = array;
+    }
+    const clang::ValueDecl *changed = nullptr;
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(given))
+      changed = member->getMemberDecl();
+    else if (const auto *variable = llvm::dyn_cast<clang::DeclRefExpr>(given))
+      changed = variable->getDecl();
+    // (`x[k] = 1;`, `*n = 1;`: any number in memory.)
+    if (changed == nullptr)
+      return llvm::isa<clang::DeclRefExpr, clang::CXXThisExpr>(
+          count.getBase()->IgnoreParenImpCasts());
+    const auto uses = [&](const auto &self, const clang::Stmt *in) -> bool {
+      const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(in);
+      const auto *variable = llvm::dyn_cast_or_null<clang::DeclRefExpr>(in);
+      return (member != nullptr && member->getMemberDecl() == changed) ||
+             (variable != nullptr && variable->getDecl() == changed) ||
+             (in != nullptr &&
+              llvm::any_of(in->children(), [&](const clang::Stmt *child) {
+                return self(self, child);
+              }));
+    };
+    return !uses(uses, count.getBase());
+  }
+
   /// `counted-pair`: a count is assigned in the statement next to its
   /// pointer's, the second of the two calling nothing, or stepped by `++`,
   /// `--`, `+=`, `-=` or set to 0 alone (checked at run time).
@@ -6770,18 +6920,33 @@ private:
       if (block == nullptr)
         statement = label;
     }
-    if (block != nullptr && startsPair(*block, *member, assignment, pointers))
+    if (block != nullptr && startsPair(*block, *member, assignment, pointers)) {
+      if (const clang::MemberExpr *early =
+              usedBefore(*block, *member, assignment, pointers))
+        report(early->getExprLoc(), rule::CountedPair,
+               "'" + early->getMemberDecl()->getNameAsString() +
+                   "' is used before its count '" + count + "' is set",
+               "'" + count +
+                   "' is still 0 here, so that nothing may be read or written; "
+                   "assign it next to '" +
+                   early->getMemberDecl()->getNameAsString() + "'");
       return;
+    }
     if (block != nullptr) {
       const clang::Stmt *previous = nullptr;
       for (const auto *it = block->body_begin(); it != block->body_end();
            ++it) {
         if (*it != statement) {
-          previous = *it;
+          if (!leavesPair(**it, *member, pointers))
+            previous = *it;
           continue;
         }
+        const auto *following = std::next(it);
+        while (following != block->body_end() &&
+               leavesPair(**following, *member, pointers))
+          ++following;
         const clang::Stmt *next =
-            std::next(it) == block->body_end() ? nullptr : *std::next(it);
+            following == block->body_end() ? nullptr : *following;
         const bool before =
             assignsPointer(previous, pointers, member->getBase());
         const bool after = assignsPointer(next, pointers, member->getBase());
@@ -8657,16 +8822,27 @@ private:
     // (`*word = text + n;`: §2 of RFC 0072.)
     const bool element =
         !field && !whole && wantsElement(into, firstOf(origins), at);
+    const clang::FunctionDecl *gives = whole ? nullptr : boundCallee(*value);
+    const std::string unbound =
+        gives == nullptr
+            ? std::string()
+            : "if '" + gives->getNameAsString() +
+                  "' returns a pointer into a block that its argument owns, "
+                  "take WEAVEC_LIFETIMEBOUND out of its declaration instead: "
+                  "what is stored is then a reference, which keeps the block";
     if (!element && !field && !wantKeepers(lacking, at) && !whole)
       want(at, {.kind = Want::Kind::Escapes,
                 .declaration = &firstOf(origins),
                 .expression = nullptr,
                 .keeper = keeper,
-                .subjects = {}});
+                .subjects = {},
+                .description = unbound});
     std::string note =
         "mark the parameter WEAVEC_ESCAPES (after its '*'; callers then cannot "
         "pass a stack address), store a copy of what it points to, or, to "
         "carry it in a local struct, make the field WEAVEC_BORROWED";
+    if (gives != nullptr)
+      note += "; " + unbound;
     if (whole)
       note = keptWhole();
     else if (field)
@@ -8676,6 +8852,29 @@ private:
            borrowed(firstOf(origins)) +
                " and cannot be stored where it outlives the call",
            note);
+  }
+
+  /// The function that `value`, or the local that it names, is a result of, if
+  /// that is bound to a parameter only by its declaration.
+  [[nodiscard]] const clang::FunctionDecl *
+  boundCallee(const clang::Expr &value) const {
+    const clang::Expr *e = value.IgnoreParenImpCasts();
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e))
+      if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+          local != nullptr && !llvm::isa<clang::ParmVarDecl>(local) &&
+          local->getInit() != nullptr)
+        e = local->getInit()->IgnoreParenImpCasts();
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
+    const clang::FunctionDecl *callee =
+        cxx || call == nullptr ? nullptr : call->getDirectCallee();
+    if (callee == nullptr || callee->hasBody() || rowOf(*call).entry != nullptr)
+      return nullptr;
+    return llvm::any_of(callee->parameters(),
+                        [](const clang::ParmVarDecl *parameter) {
+                          return parameter->hasAttr<clang::LifetimeBoundAttr>();
+                        })
+               ? callee
+               : nullptr;
   }
 
   /// RFC 0072 §4: `*word = text;`, for a parameter `const char **word` of which
@@ -11500,6 +11699,30 @@ private:
               const_cast<clang::ParmVarDecl *>(each->getParamDecl(index))
                   ->addAttr(clang::LifetimeBoundAttr::CreateImplicit(ast));
         }
+    }
+    // Amendment 45: what says so, by its body, of no more than the blocks that
+    // an object owns: `take(struct pool *p WEAVEC_LIFETIMEBOUND, …)`.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const clang::FunctionDecl *function : open) {
+        if (!function->getReturnType()->isPointerType())
+          continue;
+        const auto within = FunctionCheck(
+                                ast, *function, *out,
+                                [](clang::SourceLocation, llvm::StringRef,
+                                   llvm::StringRef, llvm::StringRef) {},
+                                nullptr)
+                                .returned();
+        for (const clang::ParmVarDecl *parameter : function->parameters())
+          if (parameter->hasAttr<clang::LifetimeBoundAttr>() &&
+              parameter->getType()->isPointerType() &&
+              !llvm::is_contained(within, parameter))
+            changed = out->intoBlocks
+                          .insert(function->getCanonicalDecl()->getParamDecl(
+                              parameter->getFunctionScopeIndex()))
+                          .second ||
+                      changed;
+      }
     }
   }
 

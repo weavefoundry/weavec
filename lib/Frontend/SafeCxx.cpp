@@ -1465,17 +1465,56 @@ private:
     const CxxKinds::Relying noted(kinds, at);
     if (kinds.shareableBehind(source))
       return;
+    // (`return eval(*body, scope);`, of what was made and filled here.)
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(from->IgnoreParenImpCasts());
+    const auto *local = named == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    std::string fix = "make it with 'std::make_shared<const T>(...)', so that "
+                      "no holder can write what other threads read";
+    if (local != nullptr && madeHere(*local)) {
+      const std::string name = local->getNameAsString();
+      fix = "once '" + name +
+            "' is filled, give it up: 'std::shared_ptr<const " +
+            shownType(source, ast) + "> shared = std::move(" + name +
+            ");', and use 'shared' from there on";
+      if (onlyDereferenced(*local, named) && lastUse(*local, *named)) {
+        Want wanted;
+        wanted.kind = Want::Kind::Write;
+        wanted.declaration = local;
+        wanted.level = "certain";
+        wanted.aspect = "argument";
+        wanted.fact = "std::move";
+        wanted.header = "utility";
+        wanted.insertions.emplace_back(named->getBeginLoc(), "std::move(");
+        wanted.insertions.emplace_back(
+            clang::Lexer::getLocForEndOfToken(named->getEndLoc(), 0,
+                                              ast.getSourceManager(),
+                                              ast.getLangOpts()),
+            ")");
+        wanted.description = "write 'std::move(" + name + ")': '" + name +
+                             "' is the only holder of what it made, and gives "
+                             "it up here";
+        kinds.want(at, std::move(wanted));
+      }
+    }
     error(at, rule::ThreadShare,
           "a 'std::shared_ptr<const " + shownType(source, ast) +
               ">' is made from one that can still change the object",
-          "make it with 'std::make_shared<const T>(...)', so that no "
-          "holder can write what other threads read");
+          fix);
   }
 
   /// Amendment: a handle no other handle shares: what a library function
   /// the table calls `fresh` returns (`std::make_shared<T>`), or a local
   /// made so, moved, and otherwise only dereferenced.
   [[nodiscard]] bool fresh(const clang::Expr *from) {
+    // (`return made;`, which moves it.)
+    if (const clang::DeclRefExpr *returned = movedByReturn(from)) {
+      const auto *local = llvm::dyn_cast<clang::VarDecl>(returned->getDecl());
+      return local != nullptr && madeHere(*local) &&
+             onlyDereferenced(*local, returned);
+    }
     from = from->IgnoreImplicit();
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(from)) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
@@ -1485,10 +1524,8 @@ private:
         const auto *local =
             named == nullptr ? nullptr
                              : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
-        return local != nullptr && local->hasLocalStorage() &&
-               !llvm::isa<clang::ParmVarDecl>(local) &&
-               local->getInit() != nullptr && fresh(local->getInit()) &&
-               onlyDereferenced(*local, *named);
+        return local != nullptr && madeHere(*local) &&
+               onlyDereferenced(*local, named);
       }
       return callee != nullptr && isLibrary(*callee) &&
              core::LibrarySpec::shipped().functionIs(
@@ -1497,16 +1534,62 @@ private:
     return false;
   }
 
-  /// Every use of `local` but `moved` is `*local` or `local->`.
+  /// The local that a `return` moves, whose use `from` is.
+  [[nodiscard]] static const clang::DeclRefExpr *
+  movedByReturn(const clang::Stmt *from) {
+    const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(from);
+    return cast == nullptr || !cast->isXValue()
+               ? nullptr
+               : llvm::dyn_cast<clang::DeclRefExpr>(
+                     cast->getSubExpr()->IgnoreParens());
+  }
+
+  /// `local`, a handle, was made by a function that returns the only one.
+  [[nodiscard]] bool madeHere(const clang::VarDecl &local) {
+    return local.hasLocalStorage() && !llvm::isa<clang::ParmVarDecl>(local) &&
+           local.getInit() != nullptr && fresh(local.getInit());
+  }
+
+  /// `use` is the last of `local` in the source, and in no loop that `local`
+  /// is declared before.
+  [[nodiscard]] bool lastUse(const clang::VarDecl &local,
+                             const clang::DeclRefExpr &use) const {
+    bool last = true;
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr || !last)
+        return;
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement);
+          named != nullptr && named->getDecl() == &local)
+        last = !sources.isBeforeInTranslationUnit(use.getLocation(),
+                                                  named->getLocation());
+      else if (llvm::isa<clang::WhileStmt, clang::DoStmt, clang::ForStmt,
+                         clang::CXXForRangeStmt>(statement))
+        last =
+            !sources.isPointWithin(use.getLocation(), statement->getBeginLoc(),
+                                   statement->getEndLoc()) ||
+            sources.isPointWithin(local.getLocation(), statement->getBeginLoc(),
+                                  statement->getEndLoc());
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    visit(body, visit);
+    return last;
+  }
+
+  /// Every use of `local` but `moved` is `*local` or `local->`, or gives it up
+  /// as the function returns.
   [[nodiscard]] bool onlyDereferenced(const clang::VarDecl &local,
-                                      const clang::DeclRefExpr &moved) {
+                                      const clang::DeclRefExpr *moved) {
     bool only = true;
     const auto visit = [&](const clang::Stmt *statement, const clang::Stmt *up,
                            const auto &self) -> void {
       if (statement == nullptr || !only)
         return;
+      if (movedByReturn(statement) != nullptr)
+        return;
       if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement);
-          named != nullptr && named != &moved && named->getDecl() == &local) {
+          named != nullptr && named != moved && named->getDecl() == &local) {
         const auto *operation =
             llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(up);
         only = operation != nullptr &&

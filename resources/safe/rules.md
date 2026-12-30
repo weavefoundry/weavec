@@ -2691,7 +2691,7 @@ int grow(struct vec *v) {
 }
 ```
 
-Allocate into a local first and test it. Then assign the pointer and its count, in either order, with nothing in between.
+Allocate into a local first and test it. Then assign the pointer and its count, in either order. Only assignments of numbers to something else may stand in between, such as `v->len = 0;`, if they call nothing and use neither of the two.
 
 A new struct is all zeros, so its count can be set once at any point in the block that makes it. The test can stay where it belongs:
 
@@ -2714,7 +2714,29 @@ struct vec *WEAVEC_OWNED vec_new(size_t cap) {
 }
 ```
 
-The same holds for a struct that the function was given, after `*v = (struct vec){0};`.
+The same holds for a struct that the function was given, after `*v = (struct vec){0};`. Set the count before you use the block. Until then it is 0, and nothing may be read or written:
+
+```c rejected
+struct text {
+  char *WEAVEC_OWNED WEAVEC_COUNTED_BY(len) at;
+  size_t len;
+};
+struct text *WEAVEC_OWNED text_new(const char *WEAVEC_COUNTED_BY(n) from, size_t n) {
+  struct text *t = malloc(sizeof *t);
+  if (t == NULL)
+    return NULL;
+  t->at = malloc(n);
+  if (t->at == NULL) {
+    free(t);
+    return NULL;
+  }
+  memcpy(t->at, from, n);
+  t->len = n;
+  return t;
+}
+```
+
+Move `t->len = n;` above the `memcpy`.
 
 A count can change alone by a step, as in `n++`, `n -= k` or `n = 0`. That is checked when it runs.
 

@@ -873,7 +873,7 @@ void no29() {
 }
 void no30() {
   int n = 0;
-  take({"c", [&] { ++n; }}); // expected-error {{the lambda is kept by 'run' and captures 'n' by reference [weavec-safe:escape]}}
+  take({"c", [&] { ++n; }}); // expected-error {{a borrow of 'n' is stored in what 'take' keeps, which outlives it [weavec-safe:escape]}}
 }
 int no31() {
   std::vector<int> v{1};

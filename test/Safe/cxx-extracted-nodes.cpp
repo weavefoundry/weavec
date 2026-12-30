@@ -22,5 +22,5 @@ struct E { std::map<int, A> m; std::map<std::string, std::string> s; std::set<st
   int j() { auto it = o.begin(); auto e = o.extract(it); return *it->second; } // expected-error {{'it' points into 'o', which 'extract' may have changed [weavec-safe:stale-borrow]}}
 };
 std::string_view l() { std::string t = "abc"; std::set<std::string_view> v{t}; auto e = v.extract(v.begin()); return e.value(); } // expected-error {{what is returned points into 'v', which does not outlive the function [weavec-safe:escape]}}
-int m() { std::map<int, A> v; { int x = 0; v[1] = [&](int &i) { i = x; }; } auto e = v.extract(v.begin()); int z = 0; e.mapped()(z); return z; } // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
+int m() { std::map<int, A> v; { int x = 0; v[1] = [&](int &i) { i = x; }; } auto e = v.extract(v.begin()); int z = 0; e.mapped()(z); return z; } // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} expected-error {{'e' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 A n() { std::map<int, A> v; int x = 0; v[1] = [&](int &i) { i = x; }; auto e = v.extract(v.begin()); return std::move(e.mapped()); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}

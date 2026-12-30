@@ -1346,6 +1346,17 @@ They override the body.
     by store, and a product has two counts. The note says what to write, for a
     matrix most often nothing: the program finds the bound (RFC 0056). Test:
     `test/Safe/bounds-by-expressions.c`.
+45. **A result that points only into blocks** (§5, `escape`). (2026-12-30)
+    `c->at[n].text = take(&c->pool, len);`, in a struct that has both a pool and
+    a table of what is in it, was an error where `take` declares its parameter
+    `WEAVEC_LIFETIMEBOUND`, and none where it does not: the pointer is into a
+    block that the pool owns, which a reference in memory keeps (RFC 0058). The
+    body of a function of the file says which it is, so that the declaration
+    makes no difference now: a parameter that its results need no
+    `WEAVEC_LIFETIMEBOUND` for gives only references. A result that may point
+    into the struct itself (`p->small`) or at what it borrows is a borrow as
+    before. Of a function that another file has, the error says to take the
+    annotation out if that is so. Test `test/Safe/lifetime-into-blocks.c`.
 
 ## Measured gates
 

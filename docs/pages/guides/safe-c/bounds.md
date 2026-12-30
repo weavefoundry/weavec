@@ -63,7 +63,7 @@ int samples_add(struct samples *s, float value) {
 }
 ```
 
-The two belong together, so change them in adjacent statements. The compiler checks that the new pointer covers the new count, once, there. After that, `s->data[i]` costs one comparison with `s->capacity`.
+The two belong together, so change them in adjacent statements (assignments of other numbers may stand between them). The compiler checks that the new pointer covers the new count, once, there. After that, `s->data[i]` costs one comparison with `s->capacity`.
 
 The bound is `capacity`, not `length`. With `WEAVEC_COUNTED_BY(length)`, `s->data[s->length++]` would be one past the end each time. The compiler finds such an index, and a loop whose last turn goes too far.
 

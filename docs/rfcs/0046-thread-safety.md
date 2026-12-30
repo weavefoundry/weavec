@@ -1862,6 +1862,12 @@ building it and from what the gates found. They override the body.
     weavec::split_at(range, n)`, `for (auto part : weavec::chunks(range, n))`)
     is cut out of one array all the same, as in amendment 63. Test
     `test/Safe/cxx-thread-parts-once.cpp`.
+66. **A `std::shared_ptr<const T>` of what was filled here.** (2026-12-30) `auto
+    scope = std::make_shared<Scope>(); scope->up = up; return scope;`, in a
+    function that returns a `std::shared_ptr<const Scope>`, moves the only
+    holder, and is accepted, as `std::move(scope)` was. Given to a call by name,
+    it is an error with a fix: `std::move(scope)`, where that is the last use.
+    Test `test/Safe/cxx-const-shares.cpp`.
 
 ## Measured gates
 

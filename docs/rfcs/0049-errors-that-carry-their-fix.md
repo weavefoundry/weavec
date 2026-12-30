@@ -1316,6 +1316,12 @@ building it and from what the gates found. They override the body.
     that edit is taken out and the compiles run again, up to eight times; only
     errors elsewhere take the round out as before (section 6). Tests
     `test/Driver/safe-fix-typedef.c`, `safe-fix-broken-edit.c`.
+31. **D5 for a class that also owns something.** (2026-12-30) A class each of
+    whose objects in the file is a local is one of views whatever its other
+    members are: `Scope inner(&outer);`, with a map of names. The fix is
+    `WEAVEC_BORROWED` on the member (likely), where `WEAVEC_ESCAPES` on the
+    constructor's parameter went on to every function that is given an outer
+    scope. Test `test/Safe/fix-escapes.cpp`.
 
 ## Measured gates
 

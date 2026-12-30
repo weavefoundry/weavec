@@ -3080,6 +3080,16 @@ conversion agents reported (S7). They override the body.
      they are declared now (`lib/Frontend/DeclOrder.h`), and so are the maps of
      the other rules. The tests' programs give the same errors under an
      allocator that places blocks at random.
+255. **What a local struct leads to.** (2026-12-30) `struct context c = {text,
+     0}; clear(c.text); return *at;`, where `at` points into what `text` owns,
+     was accepted, and so was `run(&c)`: what a call is given by a member of a
+     local struct counted as a pointer from nowhere, which RFC 0062 holds when
+     the program runs. The flow knows what the `WEAVEC_BORROWED` members of a
+     local struct hold (amendment 21), so such an argument reaches that now. A
+     call that is given the struct, by its address or by value, may change what
+     each member that is not to `const` leads to: by its body where the file has
+     it, by the types of what it may release otherwise. What the struct's own
+     members hold it leaves good. Test `test/Safe/ownership-through-a-struct.c`.
 
 ## Measured gates
 

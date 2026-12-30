@@ -47,6 +47,24 @@ private:
 // CHECK: fix-it:"{{.*}}fix-escapes.cpp":{{[{][0-9]+}}:15-{{[0-9]+}}:15}:"WEAVEC_BORROWED "
 // CHECK-NOT: fix-it:{{.*}}WEAVEC_ESCAPES
 
+// The names of a block, which also own something: each one is a local.
+class Scope {
+public:
+  explicit Scope(const Scope *parent = nullptr) : parent_(parent) {}
+  std::size_t depth() const { return parent_ ? 1 + parent_->depth() : 0; }
+
+private:
+  const Scope *parent_;
+  std::vector<int> names_;
+};
+std::size_t nested(const Scope &outer) {
+  Scope inner(&outer);
+  return inner.depth();
+}
+// CHECK: error: the address of 'parent' is kept by 'parent_', and 'Scope' only borrows it [weavec-safe:escape]
+// CHECK: note: fix (likely): declare the member 'const Scope *WEAVEC_BORROWED parent_', a view's; every 'Scope' that this file makes is a local; or (certain) the parameter
+// CHECK: fix-it:"{{.*}}fix-escapes.cpp":{{[{][0-9]+}}:16-{{[0-9]+}}:16}:"WEAVEC_BORROWED "
+
 // And so is one over an object that it is given by reference.
 struct Sheet {
   std::vector<int> cells;
