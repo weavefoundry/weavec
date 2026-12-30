@@ -161,8 +161,9 @@
  *
  * With WEAVEC_OWNED, in C (`void append(struct node *parent, struct node
  * *WEAVEC_OWNED WEAVEC_ESCAPES n)`): the function takes the block, and
- * always leaves it below another argument, so that the caller may go on
- * using it until something changes that one.
+ * always leaves it below another argument, or in the block that it returns
+ * unless that is null, so that the caller may go on using it until something
+ * changes that one.
  */
 #define WEAVEC_ESCAPES WEAVEC_TYPE_ANNOTATE_("weavec.escapes")
 /**

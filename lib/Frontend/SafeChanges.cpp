@@ -1951,6 +1951,14 @@ void UnfollowedChanges::Impl::mark(clang::FunctionDecl &function) {
     unit.unfollowed.emplace_back();
     return placed[purpose];
   };
+  // (Before a mark takes the place of what a call is given.)
+  std::map<const clang::CallExpr *, clang::Stmt **> releases;
+  for (const clang::Expr *operation : body.operations)
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(operation))
+      if (const core::LibraryMatch row = rowOf(*call); row.entry != nullptr)
+        if (const auto slot = slots.find(releasedBy(*call, row));
+            slot != slots.end())
+          releases.emplace(call, slot->second);
   for (const clang::Expr *value : body.given)
     if (const auto slot = slots.find(value); slot != slots.end())
       marks.kept(slot->second, numbered({.value = value, .left = true}));
@@ -1967,9 +1975,8 @@ void UnfollowedChanges::Impl::mark(clang::FunctionDecl &function) {
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         marks.around(const_cast<clang::CallExpr &>(*call),
                      numbered({.call = call}));
-    } else if (const clang::Expr *released = releasedBy(*call, row)) {
-      if (const auto slot = slots.find(released); slot != slots.end())
-        marks.kept(slot->second, numbered({.call = call}));
+    } else if (const auto slot = releases.find(call); slot != releases.end()) {
+      marks.kept(slot->second, numbered({.call = call}));
     }
   }
   for (const auto &[call, place] : body.emptied)

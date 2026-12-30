@@ -3733,6 +3733,7 @@ struct FixPlanner::Impl {
   static bool storesResult(const clang::FunctionDecl &function) {
     struct Results : clang::RecursiveASTVisitor<Results> {
       const clang::ASTContext *context = nullptr;
+      const clang::FunctionDecl *in = nullptr;
       std::set<const clang::ValueDecl *> returned;
       std::set<const clang::ValueDecl *> stored;
       static const clang::ValueDecl *named(const clang::Expr *value) {
@@ -3752,13 +3753,15 @@ struct FixPlanner::Impl {
         if (binary->getOpcode() == clang::BO_Assign &&
             (target == nullptr || !target->hasLocalStorage()) &&
             !hasAnnotation(annotationsOf(binary->getLHS()->getType(), *context),
-                           BorrowedAnnotation))
+                           BorrowedAnnotation) &&
+            !storesReference(*binary, *in))
           stored.insert(named(binary->getRHS()));
         return true;
       }
       // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     } results;
     results.context = &function.getASTContext();
+    results.in = &function;
     // A visitor takes a mutable body, and does not change it.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     results.TraverseStmt(const_cast<clang::Stmt *>(function.getBody()));

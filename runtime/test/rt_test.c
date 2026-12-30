@@ -2227,6 +2227,56 @@ static void testEntriesAcrossThreads(void) {
   shortPathsBack(saved);
 }
 
+/* RFC 0055 amendment 16: the mappings of threads that ended serve those that
+ * start, more at once than are kept; each starts with no slot of another's,
+ * and two that live at once share none. */
+enum { AtOnce = 40, Held = 50 };
+/* (macOS has no `pthread_barrier_t`.) */
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t everyone = PTHREAD_COND_INITIALIZER;
+static unsigned arrived;
+static void *heldBlocks[AtOnce * Held];
+static void *holdSome(void *which) {
+  void **mine = &heldBlocks[(uintptr_t)which * Held];
+  unsigned i;
+  for (i = 0; i < Held; ++i) {
+    mine[i] = __weavec_rt_take(72, &poolE, WeavecRtFormMalloc);
+    memset(mine[i], (int)(uintptr_t)which + 1, 72);
+  }
+  (void)pthread_mutex_lock(&gate);
+  if (++arrived == AtOnce)
+    (void)pthread_cond_broadcast(&everyone);
+  while (arrived < AtOnce)
+    (void)pthread_cond_wait(&everyone, &gate);
+  (void)pthread_mutex_unlock(&gate);
+  for (i = 0; i < Held; ++i)
+    if (*(unsigned char *)mine[i] != (unsigned char)((uintptr_t)which + 1))
+      return mine[i];
+  for (i = 0; i < Held; ++i)
+    __weavec_rt_give(mine[i], 72, WeavecRtFormMalloc, &typedRelease);
+  return NULL;
+}
+
+static void testEntriesOfEndedThreads(void) {
+  const ShortPaths saved = shortPathsOn();
+  pthread_t threads[AtOnce];
+  unsigned round;
+  uintptr_t i;
+  for (round = 0; round < 5; ++round) {
+    arrived = 0;
+    for (i = 0; i < AtOnce; ++i)
+      CHECK(pthread_create(&threads[i], NULL, holdSome, (void *)i) == 0);
+    for (i = 0; i < AtOnce; ++i) {
+      void *wrong = NULL;
+      CHECK(pthread_join(threads[i], &wrong) == 0 && wrong == NULL);
+    }
+    qsort(heldBlocks, AtOnce * Held, sizeof(void *), comparePointers);
+    for (i = 1; i < AtOnce * Held; ++i)
+      CHECK(heldBlocks[i] != heldBlocks[i - 1]);
+  }
+  shortPathsBack(saved);
+}
+
 static void testThreadCaches(void) {
   /* A block another thread released is recycled once that thread has
    * exited (its cache moved to the quarantine), and a double free of a
@@ -3556,6 +3606,7 @@ static const struct {
     {"entries-refill-and-flush", testEntriesRefillAndFlush},
     {"entries-odd-room", testEntriesOddRoom},
     {"entries-across-threads", testEntriesAcrossThreads},
+    {"entries-of-ended-threads", testEntriesOfEndedThreads},
     {"realloc-keeps-type", testReallocKeepsType},
     {"typed-strings", testTypedStrings},
     {"marks-referenced-waits", testMarksReferencedWaits},

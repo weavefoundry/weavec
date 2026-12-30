@@ -40,7 +40,7 @@ struct Table {
     count[p] = 2; // expected-error {{the address of 'p' is kept by 'operator[]', and 'number' only borrows it [weavec-safe:escape]}}
   }
   void replace(Node *old, Node *with) {
-    std::replace(order.begin(), order.end(), old, with); // expected-error {{the address of 'old' is kept by 'this->order.begin()', and 'replace' only borrows it [weavec-safe:escape]}}
+    std::replace(order.begin(), order.end(), old, with); // expected-error {{the address of 'with' is kept by 'this->order.begin()', and 'replace' only borrows it [weavec-safe:escape]}}
   }
 };
 

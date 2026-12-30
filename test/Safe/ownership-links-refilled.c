@@ -896,7 +896,7 @@ void copy_after(List *l) {
 // expected-error@+1 {{'cur->next' may still own its block when 'cur' is released [weavec-safe:owner-leak]}}
   free(cur);
   l->head = NULL;
-// expected-error@+1 {{'last' points into what 'l->head' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'last' points into what 'cur' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   use(last);
 }
 void copied_late(List *l) {

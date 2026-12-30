@@ -226,7 +226,7 @@ void read_first(struct words *WEAVEC_DROPS w) {
 void other_array(struct words *WEAVEC_DROPS w, struct words *WEAVEC_DROPS x) {
   for (size_t i = 0; i < w->n; i++)
     free(w->at[i]);
-  free(x->at);
+  free(x->at); // expected-error {{the elements of 'x->at' may still own blocks when 'x->at' is released: 'x->at[i]'}}
   x->at = NULL;
   x->n = 0;
   free(w->at);

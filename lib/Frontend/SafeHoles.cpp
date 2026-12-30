@@ -171,7 +171,7 @@ private:
 
   /// Whether a value of `type` may be the link's, or lead to it: a pointer to
   /// a node, a pointer to one, or an object that has some.
-  [[nodiscard]] bool leads(clang::QualType type) const {
+  [[nodiscard]] static bool leads(clang::QualType type) {
     while (type->isPointerType() || type->isArrayType())
       type = type->isPointerType()
                  ? type->getPointeeType()
@@ -392,9 +392,9 @@ private:
       gives.push_back(Way::Node);
     } else if (const auto *address =
                    llvm::dyn_cast<clang::UnaryOperator>(strip(value));
-               address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
-      if (isLink(state, address->getSubExpr()))
-        gives.push_back(Way::Link);
+               address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
+               isLink(state, address->getSubExpr())) {
+      gives.push_back(Way::Link);
     }
     const bool tracked =
         variable->hasLocalStorage() && !asks.addressed(variable);
@@ -589,7 +589,8 @@ private:
     only.shown = shown || llvm::any_of(states, [](const State &state) {
                    return state.shown;
                  });
-    states.assign(1, std::move(only));
+    states.clear();
+    states.push_back(std::move(only));
   }
 
   void run(States &states, const clang::Stmt &whole,

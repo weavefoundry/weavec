@@ -342,6 +342,14 @@ its structs that they lead to any type.
    word of held types (section 4), but did not know it through the intrinsic
    that gives a thread its copy, so that each call that holds something tested
    the shadow of the runtime's own memory twice.
+8. **Every call that releases what was borrowed.** (2026-12-29) Where a function
+   reads a borrow through one pointer and releases the block of another that may
+   be the same object (`free(w->at); w->at = make(10);`, with `const int *q =
+   v->at` read before), the block is held for the call that releases it. It was
+   not if the function had marked the call before for another reason: the marks
+   were put in the order in which the calls were found, and the release was
+   looked for once more after the code of the call had changed. The releases are
+   found before any mark is put. Tests: `test/Guards/changes-two-elements.c`.
 
 ## Gates
 

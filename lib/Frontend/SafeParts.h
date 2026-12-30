@@ -98,6 +98,10 @@ private:
     /// Of `first<4>()`, which has no `size`.
     std::uint64_t extent = 0;
     const clang::Expr *index = nullptr;
+    /// The variable that this cut was made for (`auto [low, high]`, or one of a
+    /// loop over parts), where nothing else says what `size` is: it was read
+    /// once for all that the variable names.
+    const clang::VarDecl *once = nullptr;
     /// The variable whose every value, in the turns of `loop`, gives another
     /// part: the loop's counter, or the variable of a range-based one.
     const clang::VarDecl *turn = nullptr;

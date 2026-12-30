@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 namespace algorithms {
@@ -51,11 +52,11 @@ void b6(std::variant<int, std::string_view> &a, const std::string &s) { a.emplac
 void b7(std::pair<int, std::string_view> &a, const std::string &s) { a.second = s; } // expected-error {{'a.second' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
 void b8(std::tuple<int, std::string_view> &a, const std::string &s) { std::get<1>(a) = s; } // expected-error {{'std::get<1>(a)' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
 void b9(std::tuple<int, std::string_view> &a, const std::string &s) { a = std::tuple(1, std::string_view(s)); } // expected-error {{'a' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
-void c1(std::string_view &a, const std::string &s) { std::exchange(a, s); } // expected-error {{no member named 'exchange' in namespace 'std'; did you mean 'std::__atomic_impl::exchange'?}} // expected-error {{no matching function for call to 'exchange'}}
+void c1(std::string_view &a, const std::string &s) { std::exchange(a, s); } // expected-error {{the address of 's' is kept by 'a', and 'c1' only borrows it [weavec-safe:escape]}}
 void c2(std::string_view &a, const std::string &s) { std::string_view b = s; std::swap(a, b); } // expected-error {{the address of 's' is kept by 'a', and 'c2' only borrows it [weavec-safe:escape]}}
-void c3(std::string_view &a, const std::string &s) { [&] { a = s; }(); } // expected-error {{the address of 's' is kept by 'a', and 'c3' only borrows it [weavec-safe:escape]}}
-void c4(std::string_view &a, const std::string &s) { auto f = [&](std::string_view x) { a = x; }; f(s); } // expected-error {{the address of 's' is kept by 'a', and 'c4' only borrows it [weavec-safe:escape]}}
-void c5(std::vector<std::string_view> &a, const std::vector<std::string> &s) { std::ranges::for_each(s, [&](const auto &x) { a.push_back(x); }); } // expected-error {{'a' would keep a borrow of the parameter 'x', which is lent for the call only [weavec-safe:escape]}}
+void c3(std::string_view &a, const std::string &s) { [&] { a = s; }(); } // expected-error {{'a' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
+void c4(std::string_view &a, const std::string &s) { auto f = [&](std::string_view x) { a = x; }; f(s); } // expected-error {{'a' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
+void c5(std::vector<std::string_view> &a, const std::vector<std::string> &s) { std::ranges::for_each(s, [&](const auto &x) { a.push_back(x); }); } // expected-error {{'a' would keep a borrow of the parameter 'x', which is lent for the call only [weavec-safe:escape]}} // expected-error {{'a' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
 void c6(std::vector<std::string_view> &a, const std::vector<std::string> &s) { a = std::vector<std::string_view>(s.begin(), s.end()); } // expected-error {{'a' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
 void c7(std::vector<std::string_view> &a, const std::vector<std::string> &s) { std::vector<std::string_view> b(s.begin(), s.end()); a.swap(b); } // expected-error {{'a' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
 void c8(std::vector<std::string_view> &a, const std::vector<std::string> &s) { std::vector<std::string_view> b(s.begin(), s.end()); a = std::move(b); } // expected-error {{'a' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}

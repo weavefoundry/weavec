@@ -181,6 +181,8 @@ typedef struct ThreadCache {
   uint32_t *held;
   PoolSlot *poolSlots;
   unsigned entriesOn;
+  /* The highest pool it has used: those above it are as they were mapped. */
+  unsigned usedPools;
   /* Its block of the entries' reservation, + 1 (0: none). */
   unsigned entryBlock;
   struct ThreadCache *next;
@@ -1162,21 +1164,28 @@ static inline ThreadCache *threadCache(void) {
   return cache == CacheGone ? NULL : makeCache();
 }
 
+static struct weavecRtKept keptCaches;
+
+/* Gives back a cache whose slots were flushed, zeroed for the next thread. */
+static void dropMaps(ThreadCache *cache) {
+  giveEntries(cache);
+  memset(cache, 0, sizeof *cache);
+  weavecRtUnmapKept(&keptCaches, cache, sizeof *cache);
+}
+
 /* A new cache for the calling thread. */
 static __attribute__((noinline)) ThreadCache *makeCache(void) {
   ThreadCache *cache;
   unsigned c;
-  cache = (ThreadCache *)mmap(NULL, sizeof(ThreadCache), PROT_READ | PROT_WRITE,
-                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if ((void *)cache == MAP_FAILED)
+  cache = (ThreadCache *)weavecRtMapKept(&keptCaches, sizeof(ThreadCache));
+  if (cache == NULL)
     return NULL;
   for (c = 0; c < cachedClasses; ++c)
     cache->alloc[c].limit = cache->release[c].limit = cacheLimit(c);
   takeEntries(cache);
   if (setCacheValue(cache) != 0) {
     (void)setCacheValue(NULL);
-    giveEntries(cache);
-    (void)munmap(cache, sizeof(ThreadCache));
+    dropMaps(cache);
     return NULL;
   }
   take(&cacheListLock);
@@ -1303,8 +1312,7 @@ static void dropCache(void *value) {
       *at = cache->next;
   }
   give(&cacheListLock);
-  giveEntries(cache);
-  (void)munmap(cache, sizeof(ThreadCache));
+  dropMaps(cache);
 }
 
 void weavecRtFlushThread(void) {
@@ -2870,15 +2878,23 @@ static void takeEntries(ThreadCache *cache) {
   cache->poolSlots = (PoolSlot *)(at + entriesBytes());
 }
 
-/* A cache's block back to the free list, zeroed (a fresh mapping), so that
- * the next thread's entries start off. Its slots were flushed. */
+/* A cache's block back to the free list, its entries and counts zeroed, so
+ * that the next thread's start off. (Its slots were flushed; what is left of
+ * them is written before it is read.) After a thread that used many pools a
+ * fresh mapping gives the memory back. */
 static void giveEntries(ThreadCache *cache) {
+  enum { FewPools = 64 };
   const unsigned block = cache->entryBlock;
   if (block == 0)
     return;
+  if (cache->usedPools <= FewPools) {
+    memset(cache->entries, 0, (cache->usedPools + 1) * sizeof(PoolEntry));
+    memset(cache->held, 0, (cache->usedPools + 1) * sizeof(uint32_t));
+  }
   cache->entries = offEntries;
   cache->entryBlock = 0;
-  if (mmap((void *)(entryArea + (uintptr_t)(block - 1) * entryBlockBytes),
+  if (cache->usedPools > FewPools &&
+      mmap((void *)(entryArea + (uintptr_t)(block - 1) * entryBlockBytes),
            entryBlockBytes, PROT_READ | PROT_WRITE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1,
            0) == MAP_FAILED)
@@ -2931,9 +2947,11 @@ static inline unsigned entryRoom(uint32_t index) {
  * moves every count over. */
 static uint32_t *entryCount(ThreadCache *cache, uint32_t index) {
   const int on = shortPaths();
+  if (index > cache->usedPools)
+    cache->usedPools = index;
   if (on != (int)cache->entriesOn) {
     uint32_t i;
-    for (i = 1; i <= PoolLimit; ++i) {
+    for (i = 1; i <= cache->usedPools; ++i) {
       PoolEntry *entry = &cache->entries[i];
       if (on) {
         if (cache->held[i] != 0) {
@@ -3023,7 +3041,7 @@ static void flushSlots(ThreadCache *cache, uint32_t index,
 static void flushPools(ThreadCache *cache, int check) {
   uint32_t i;
   if (cache->poolSlots != NULL)
-    for (i = 1; i <= PoolLimit; ++i) {
+    for (i = 1; i <= cache->usedPools; ++i) {
       uint32_t *count = cache->entriesOn ? &cache->entries[i].count
                                          : &cache->held[i];
       if (*count != 0) {
@@ -3847,8 +3865,7 @@ static void forkChild(void) {
       caches = cache;
     } else {
       drainCache(cache, 1);
-      giveEntries(cache);
-      (void)munmap(cache, sizeof(ThreadCache));
+      dropMaps(cache);
     }
     cache = next;
   }

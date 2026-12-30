@@ -349,6 +349,8 @@ bool ArrayParts::sameNumber(const clang::Expr &a, const clang::Expr &b,
 }
 
 bool ArrayParts::sameSize(const Cut &a, const Cut &b) const {
+  if (a.once != nullptr || b.once != nullptr)
+    return a.once == b.once;
   if (a.size != nullptr && b.size != nullptr)
     return sameNumber(*a.size, *b.size);
   const auto fixed = [&](const Cut &cut) -> std::optional<std::uint64_t> {
@@ -586,9 +588,24 @@ std::optional<ArrayParts::Part> ArrayParts::cut(const clang::Expr &whole,
   std::optional<Part> part = through != nullptr
                                  ? std::optional(std::move(*through))
                                  : find(whole, depth + 1);
-  if (!part.has_value() || part->cuts.size() >= 16 ||
-      (by.size != nullptr && !number(*by.size, *part)))
+  if (!part.has_value() || part->cuts.size() >= 16)
     return std::nullopt;
+  const std::size_t known = part->through.size();
+  // RFC 0046, amendment 65: a view that a parameter refers to (`Range &&range`)
+  // may be another one at the next cut: only what one declaration cuts out of
+  // it is of one array.
+  const bool moves = part->cuts.empty() && part->root != nullptr &&
+                     part->root->getType()->isReferenceType() &&
+                     isCheckedView(part->root->getType());
+  if (!moves && (by.size == nullptr || number(*by.size, *part))) {
+    by.once = nullptr;
+  } else if (by.once != nullptr) {
+    part->through.truncate(known);
+    if (by.once != by.turn)
+      part->through.push_back(by.once);
+  } else {
+    return std::nullopt;
+  }
   if (by.kind == Cut::Kind::Chunk && by.turn == nullptr &&
       !number(*by.index, *part)) {
     // (A counter, past conversions that keep different values apart.)
@@ -621,6 +638,7 @@ ArrayParts::ofVariable(const clang::VarDecl &variable, unsigned depth) {
     return cut(*call->getArg(0),
                {.kind = Cut::Kind::Chunk,
                 .size = call->getArg(1),
+                .once = variable.getCanonicalDecl(),
                 .turn = variable.getCanonicalDecl(),
                 .loop = loop},
                nullptr, depth);
@@ -634,9 +652,10 @@ ArrayParts::ofVariable(const clang::VarDecl &variable, unsigned depth) {
       return std::nullopt;
     return Part{.root = variable.getCanonicalDecl(), .cuts = {}, .through = {}};
   }
-  if (type->isReferenceType() || !stays(variable))
+  const bool given = llvm::isa<clang::ParmVarDecl>(variable);
+  if (type->isReferenceType() ? !given : !stays(variable))
     return std::nullopt;
-  if (llvm::isa<clang::ParmVarDecl>(variable))
+  if (given)
     return Part{.root = variable.getCanonicalDecl(), .cuts = {}, .through = {}};
   return variable.getInit() == nullptr ? std::nullopt
                                        : find(*variable.getInit(), depth + 1);
@@ -647,11 +666,13 @@ std::optional<ArrayParts::Part> ArrayParts::find(const clang::Expr &view,
   if (depth > 16)
     return std::nullopt;
   const clang::Expr *at = unwrapped(&view);
-  const auto half = [&](const clang::Expr &cuts, bool second) {
+  const auto half = [&](const clang::Expr &cuts, bool second,
+                        const clang::VarDecl *once) {
     const auto &call = llvm::cast<clang::CallExpr>(cuts);
     return cut(*call.getArg(0),
                {.kind = second ? Cut::Kind::High : Cut::Kind::Low,
-                .size = call.getArg(1)},
+                .size = call.getArg(1),
+                .once = once},
                nullptr, depth);
   };
   if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(at)) {
@@ -669,7 +690,8 @@ std::optional<ArrayParts::Part> ArrayParts::find(const clang::Expr &view,
         !isCallOf(unwrapped(whole->getInit()), "halves", 2))
       return std::nullopt;
     return half(*unwrapped(whole->getInit()),
-                whole->bindings().front() != binding);
+                whole->bindings().front() != binding,
+                whole->getCanonicalDecl());
   }
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(at)) {
     const auto *field =
@@ -686,15 +708,17 @@ std::optional<ArrayParts::Part> ArrayParts::find(const clang::Expr &view,
                                       .cuts = {},
                                       .through = {}});
     // `weavec::split_at(v, n).first`, or of a local that is one.
+    const clang::VarDecl *once = nullptr;
     if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(base)) {
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
       if (variable == nullptr || variable->getInit() == nullptr ||
           llvm::isa<clang::ParmVarDecl>(variable) || !stays(*variable))
         return std::nullopt;
       base = unwrapped(variable->getInit());
+      once = variable->getCanonicalDecl();
     }
     return isCallOf(base, "halves", 2)
-               ? half(*base, field->getFieldIndex() != 0)
+               ? half(*base, field->getFieldIndex() != 0, once)
                : std::nullopt;
   }
   if (const auto *call = llvm::dyn_cast<clang::CXXMemberCallExpr>(at)) {

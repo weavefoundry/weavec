@@ -269,7 +269,7 @@ bool not_a1(Tree * WEAVEC_OWNED * t) {
   *m = s->r;
   free(s);
   if (x)
-// expected-error@+1 {{'x' points into what '(*t)->r' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'x' points into what '*m' owned before it was replaced [weavec-safe:stale-borrow]}}
     x->k = 1;
   return true;
 }
@@ -318,7 +318,7 @@ bool not_a4(Tree * WEAVEC_OWNED * t) {
   s->r = d->r;
   *t = s;
   free(d);
-// expected-error@+1 {{'m' points into what '*t' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'m' points into what 'd' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   if (*m)
     use(*m);
   return true;
@@ -336,7 +336,7 @@ bool not_a5(Tree * WEAVEC_OWNED * t) {
   s->r = d->r;
   *t = s;
   free(d);
-// expected-error@+1 {{'m' points into what '*t' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'m' points into what 'd' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   if (*m)
     use(*m);
   return true;
@@ -488,7 +488,7 @@ bool not_b7(Tree * WEAVEC_OWNED * t) {
 // expected-error@+1 {{'d->r->r' may still own its block when 'd->r' is released [weavec-safe:owner-leak]}}
   free(d->r);
   free(d);
-// expected-error@+1 {{'m' points into what '*t' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'m' points into what 'd->r' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   (*m)->k = 1;
   return true;
 }
@@ -502,7 +502,7 @@ bool not_b8(Tree * WEAVEC_OWNED * t) {
   *t = s->r;
 // expected-error@+1 {{'s->l' may still own its block when 's' is released [weavec-safe:owner-leak]}}
   free(s);
-// expected-error@+1 {{'o' points into what '*t' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'o' points into what 's' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   *o = NULL;
   return true;
 }
@@ -513,12 +513,12 @@ bool not_b9(Tree * WEAVEC_OWNED * t) {
   Tree *d = *t;
   *t = d->r;
   d->r = NULL;
-// expected-error@+1 {{'m' points into what '*t' owned before it was replaced [weavec-safe:stale-borrow]}}
   Tree *z = *m;
 // expected-error@+2 {{'d->l->l' may still own its block when 'd->l' is released [weavec-safe:owner-leak]}}
 // expected-error@+1 {{'d->l->r' may still own its block when 'd->l' is released [weavec-safe:owner-leak]}}
   free(d->l);
   free(d);
+// expected-error@+1 {{'z' points into what 'd->l' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   z->k = 1;
   return true;
 }

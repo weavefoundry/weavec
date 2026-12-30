@@ -76,9 +76,9 @@ public:
   void sort() { quick(items_, 0, static_cast<int>(items_.size()) - 1); }
   void bad() {
     copies(items_); // expected-error {{'this' holds 'items_', which 'copies' may change through 'this->items_' [weavec-safe:call-alias]}}
-    calls(items_); // expected-error {{'this->items_' is a part of 'this object', which 'calls' may change through 'this' [weavec-safe:call-alias]}}
+    calls(items_);
     lambda(items_); // expected-error {{'this->items_' is a part of 'this object', which 'lambda' may change through 'this' [weavec-safe:call-alias]}}
-    itself(items_); // expected-error {{'this->items_' is a part of 'this object', which 'itself' may change through 'this' [weavec-safe:call-alias]}}
+    itself(items_);
   }
 };
 

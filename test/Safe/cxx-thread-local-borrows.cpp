@@ -228,7 +228,7 @@ int ended20() {
   {
     std::jthread t([&p] { p.set_value(mine()); }); // expected-error {{a borrow of what may be a 'thread_local' is stored in 'p', which may outlive the thread or see it change [weavec-safe:escape]}}
   }
-  return (int)f.get().size();
+  return (int)f.get().size(); // expected-error {{'f' was taken from 'p' before the call to 'jthread', which may call the lambda, which changes 'p' [weavec-safe:stale-borrow]}}
 }
 
 int ended21() {
@@ -277,7 +277,7 @@ int ended27() {
   {
     std::jthread t([&p] { p.set_value(mine()); }); // expected-error {{a borrow of what may be a 'thread_local' is stored in 'p', which may outlive the thread or see it change [weavec-safe:escape]}}
   }
-  return (int)f.get().size();
+  return (int)f.get().size(); // expected-error {{'f' was taken from 'p' before the call to 'jthread', which may call the lambda, which changes 'p' [weavec-safe:stale-borrow]}}
 }
 
 int ended28() {

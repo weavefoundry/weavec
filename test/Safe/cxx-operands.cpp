@@ -43,7 +43,9 @@ struct Parser { std::string src; std::size_t at = 0; std::vector<std::string> ou
   int read(); std::string word() { std::string w; w += next(); return w; }
   void emit(std::string_view kind, std::string v) { out.push_back(std::string(kind) + v); }
   void run() { emit(peek(), word()); }
-  void run2() { emit(out[0], word()); } // expected-error {{'this->out[0]' points into 'this object', which 'emit' may change through 'this' [weavec-safe:call-alias]}}
+  void run2() { emit(out[0], word()); }
+  void twice(std::string_view kind, std::string v) { out.push_back(v); out.push_back(std::string(kind)); }
+  void run3() { twice(out[0], word()); } // expected-error {{'this->out[0]' points into 'this object', which 'twice' may change through 'this' [weavec-safe:call-alias]}}
   int add(int a, int b) { out.push_back("x"); return a + b; }
   int nested() { return add(add(1, 2), add(3, 4)); }
 };

@@ -661,6 +661,18 @@ extern unsigned weavecRtThreadsGiven;
 
 void weavecRtAltStack(void);
 void weavecRtAltStackDrop(void);
+
+/* RFC 0055 amendment: mappings of one size that ended threads leave to the
+ * ones that start (a mapping of its own for each costs the kernel's lock on
+ * the address space, and its pages). No lock: a child of a fork may take and
+ * give. */
+enum { WeavecRtKept = 16 };
+struct weavecRtKept {
+  void *maps[WeavecRtKept];
+};
+/* One of `bytes` bytes, as it was given; NULL when none can be mapped. */
+void *weavecRtMapKept(struct weavecRtKept *kept, size_t bytes);
+void weavecRtUnmapKept(struct weavecRtKept *kept, void *map, size_t bytes);
 /* RFC 0045 section 9: called by each fast safe C++ unit's constructor: the
  * container annotations of every unit are ignored. */
 WEAVEC_RT_API void __weavec_rt_fast_program(void);

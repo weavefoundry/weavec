@@ -119,7 +119,104 @@ std::size_t count_words(const std::string &text) {
 }
 ```
 
-To let several threads change one array, give each a part of it. `<weavec/parts.h>` cuts an array into parts that share no element:
+Each thread may have an element of its own. A range-based `for` lends one at each turn:
+
+```cpp accepted
+struct Tile {
+  std::vector<int> pixels;
+};
+void render(Tile &tile);
+
+void render_all(std::vector<Tile> &tiles) {
+  std::vector<std::jthread> team;
+  for (Tile &tile : tiles) {
+    tile.pixels.clear();  // before the thread starts
+    team.emplace_back([&tile] { render(tile); });
+  }
+}
+```
+
+A helper that takes a lambda is a template, and the lambda's body says what its threads may do:
+
+```cpp accepted
+template <class T, class F>
+void for_each_parallel(std::vector<T> &items, F f) {
+  std::vector<std::jthread> team;
+  for (T &item : items)
+    team.emplace_back([&f, &item] { f(item); });
+}
+
+std::size_t shorten(std::vector<std::string> &names, std::size_t most) {
+  std::atomic<std::size_t> cut = 0;
+  for_each_parallel(names, [&cut, most](std::string &name) {
+    if (name.size() > most) {
+      cut += name.size() - most;
+      name.resize(most);
+    }
+  });
+  return cut;
+}
+```
+
+With a plain `std::size_t cut`, the error is at `&cut` in `shorten`. The lambda may change its own argument, atomics, and structs whose lock it takes. An index that a helper gives its lambda says nothing about the threads, so a lambda that writes `items[i]` is an error too: hand out the elements, as here.
+
+### Run a loop in several threads
+
+`<weavec/parallel.h>` has the helpers that most programs need, so that you write only the lambda:
+
+```cpp accepted
+#include <weavec/parallel.h>
+
+struct Image {
+  std::vector<unsigned char> pixels;
+};
+
+double mean(const Image &image) {
+  if (image.pixels.empty())
+    return 0;
+  long sum = 0;
+  for (unsigned char pixel : image.pixels)
+    sum += pixel;
+  return static_cast<double>(sum) / static_cast<double>(image.pixels.size());
+}
+
+double brighten(std::vector<Image> &images, int by) {
+  weavec::parallel_for_each(images, [by](Image &image) {
+    for (unsigned char &pixel : image.pixels)
+      pixel = static_cast<unsigned char>(std::min(pixel + by, 255));
+  });
+  const std::vector<double> means = weavec::parallel_map(images, mean);
+  return weavec::parallel_reduce(means, 0.0, std::identity());
+}
+```
+
+| Function                                 | What it does                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------- |
+| `parallel_for_each(range, f)`            | `f(item)` for each element, which `f` may change                  |
+| `parallel_map(range, f)`                 | A `std::vector` of the results of `f(item)`, in order             |
+| `parallel_reduce(range, start, f, join)` | The results of `f(item)`, joined in order with `+` or with `join` |
+| `parallel_chunks(range, size, f)`        | `f(part)`, a `std::span`, for each part of `size` elements        |
+| `parallel_sort(range, less)`             | Sorts the range                                                   |
+| `parallel_for(count, f)`                 | `f(i)` for each `i` below `count`, for work that only reads       |
+| `parallel_invoke(f, g)`                  | `f()` and `g()` at the same time                                  |
+
+Each works on an array of any kind, starts a thread for each processor, and returns when they have ended. A lambda that takes a number first gets the place of its element, or of its part: `weavec::parallel_chunks(pixels, width, [](std::size_t y, std::span<int> row) { … })` goes over the rows of an image. If a lambda throws, you get the exception then. A lambda that would race is an error where you wrote it:
+
+```cpp rejected thread-lent
+#include <weavec/parallel.h>
+
+long total(const std::vector<int> &values) {
+  long sum = 0;
+  weavec::parallel_for_each(values, [&sum](int value) { sum += value; });
+  return sum;
+}
+```
+
+Write `weavec::parallel_reduce(values, 0L, std::identity())`. Starting the threads takes some 30 µs for each, so a loop that is shorter than that is faster without them. The header is plain C++20, and other compilers accept it too.
+
+### Give each thread a part of an array
+
+To let several threads change longer stretches of one array, give each a part of it. `<weavec/parts.h>` cuts an array into parts that share no element:
 
 ```cpp accepted
 #include <weavec/parts.h>
@@ -146,7 +243,7 @@ What a parameter refers to is the caller's, and the caller waits for this functi
 
 <!-- since 0.26.0 -->
 
-Version %VERSION% does not lend parameters or members.
+Version %VERSION% has no `<weavec/parallel.h>`, does not lend parameters or members, nor the elements of a range-based `for`, and does not look into a lambda that a template gives its threads.
 <!-- /since -->
 
 ## Put the lock and the data in one class

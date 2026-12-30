@@ -685,31 +685,32 @@ int serve() {
 
 Most of what Rust says in types, Safe C++ says with the standard library:
 
-| Rust                                      | Safe C++                                                                                                            |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `Box<T>`, `Vec<T>`, `String`, `Option<T>` | `std::unique_ptr<T>`, `std::vector<T>`, `std::string`, `std::optional<T>`                                           |
-| `mem::take(&mut x)`                       | `std::exchange(x, {})`                                                                                              |
-| `&T`, `&mut T`                            | `const T &`, `T &`                                                                                                  |
-| `&str`, `&[T]`                            | `std::string_view`, `std::span<const T>`                                                                            |
-| `Cow<'a, str>`                            | `std::variant<std::string_view, std::string>`, or a struct of the two                                               |
-| A struct with a lifetime                  | A class with a view or a reference member                                                                           |
-| Use of a moved value                      | [`owner-moved`](/reference/rules/owner-moved/)                                                                      |
-| Cannot borrow as mutable                  | [`stale-borrow`](/reference/rules/stale-borrow/), at the later use, or [`call-alias`](/reference/rules/call-alias/) |
-| Does not live long enough                 | [`escape`](/reference/rules/escape/)                                                                                |
-| `Rc<T>`, `Arc<T>`                         | `std::shared_ptr<const T>`                                                                                          |
-| `Rc<RefCell<T>>`                          | `std::shared_ptr<weavec::cell<T>>`, from `<weavec/cell.h>`                                                          |
-| `Weak<T>` to a parent                     | `std::weak_ptr<T>`, a plain pointer member, or an index                                                             |
-| `enum` and `match`                        | `std::variant` and `std::visit`, or a class hierarchy                                                               |
-| A panic on a bad index or `unwrap`        | A report, and the program stops                                                                                     |
-| `unsafe`                                  | `WEAVEC_GUARDED`, which is still checked when it runs, or `WEAVEC_UNSAFE`, which is not                             |
-| Overflow panics in debug builds           | Overflow wraps in every build                                                                                       |
-| `Send`, `Sync`                            | [Sendable and shareable types](/guides/safe-cxx/threads/#what-can-cross)                                            |
-| `Mutex<T>`                                | A class with a `std::mutex` that guards its other members                                                           |
-| `RwLock<T>`                               | The same, with `std::shared_mutex`                                                                                  |
-| `thread::scope`                           | A `std::jthread` that is a local                                                                                    |
-| `split_at_mut`, `chunks_mut`              | `weavec::split_at`, `weavec::chunks` in [`<weavec/parts.h>`](/guides/safe-cxx/threads/#give-each-task-its-own-data) |
-| `async fn`, `.await`                      | A coroutine that returns a `weavec::task<T>`, `co_await` ([Coroutines](/guides/safe-cxx/coroutines/))               |
-| `join!`, `JoinSet`, `timeout`             | `weavec::all`, `weavec::scope`, `weavec::with_timeout`                                                              |
-| `tokio::spawn`, `spawn_local`             | `weavec::spawn`, for a task that owns what it uses                                                                  |
-| `mpsc::channel`                           | `weavec::channel<T>` between tasks, a locked class between threads                                                  |
-| `Box<dyn FnOnce() + Send>`                | A `std::function<void()> WEAVEC_SENDS` parameter                                                                    |
+| Rust                                      | Safe C++                                                                                                                                           |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Box<T>`, `Vec<T>`, `String`, `Option<T>` | `std::unique_ptr<T>`, `std::vector<T>`, `std::string`, `std::optional<T>`                                                                          |
+| `mem::take(&mut x)`                       | `std::exchange(x, {})`                                                                                                                             |
+| `&T`, `&mut T`                            | `const T &`, `T &`                                                                                                                                 |
+| `&str`, `&[T]`                            | `std::string_view`, `std::span<const T>`                                                                                                           |
+| `Cow<'a, str>`                            | `std::variant<std::string_view, std::string>`, or a struct of the two                                                                              |
+| A struct with a lifetime                  | A class with a view or a reference member                                                                                                          |
+| Use of a moved value                      | [`owner-moved`](/reference/rules/owner-moved/)                                                                                                     |
+| Cannot borrow as mutable                  | [`stale-borrow`](/reference/rules/stale-borrow/), at the later use, or [`call-alias`](/reference/rules/call-alias/)                                |
+| Does not live long enough                 | [`escape`](/reference/rules/escape/)                                                                                                               |
+| `Rc<T>`, `Arc<T>`                         | `std::shared_ptr<const T>`                                                                                                                         |
+| `Rc<RefCell<T>>`                          | `std::shared_ptr<weavec::cell<T>>`, from `<weavec/cell.h>`                                                                                         |
+| `Weak<T>` to a parent                     | `std::weak_ptr<T>`, a plain pointer member, or an index                                                                                            |
+| `enum` and `match`                        | `std::variant` and `std::visit`, or a class hierarchy                                                                                              |
+| A panic on a bad index or `unwrap`        | A report, and the program stops                                                                                                                    |
+| `unsafe`                                  | `WEAVEC_GUARDED`, which is still checked when it runs, or `WEAVEC_UNSAFE`, which is not                                                            |
+| Overflow panics in debug builds           | Overflow wraps in every build                                                                                                                      |
+| `Send`, `Sync`                            | [Sendable and shareable types](/guides/safe-cxx/threads/#what-can-cross)                                                                           |
+| `Mutex<T>`                                | A class with a `std::mutex` that guards its other members                                                                                          |
+| `RwLock<T>`                               | The same, with `std::shared_mutex`                                                                                                                 |
+| `thread::scope`                           | A `std::jthread` that is a local                                                                                                                   |
+| `split_at_mut`, `chunks_mut`              | `weavec::split_at`, `weavec::chunks` in [`<weavec/parts.h>`](/guides/safe-cxx/threads/#give-each-task-its-own-data)                                |
+| `rayon`: `par_iter`, `join`               | `weavec::parallel_for_each`, `parallel_map`, `parallel_invoke` in [`<weavec/parallel.h>`](/guides/safe-cxx/threads/#run-a-loop-in-several-threads) |
+| `async fn`, `.await`                      | A coroutine that returns a `weavec::task<T>`, `co_await` ([Coroutines](/guides/safe-cxx/coroutines/))                                              |
+| `join!`, `JoinSet`, `timeout`             | `weavec::all`, `weavec::scope`, `weavec::with_timeout`                                                                                             |
+| `tokio::spawn`, `spawn_local`             | `weavec::spawn`, for a task that owns what it uses                                                                                                 |
+| `mpsc::channel`                           | `weavec::channel<T>` between tasks, a locked class between threads                                                                                 |
+| `Box<dyn FnOnce() + Send>`                | A `std::function<void()> WEAVEC_SENDS` parameter                                                                                                   |

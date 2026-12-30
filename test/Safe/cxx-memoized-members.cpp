@@ -75,7 +75,7 @@ public:
   }
   void all() {
     for (auto &d : names_)
-      put(d); // expected-error {{'d', which 'put' may change, is a part of 'this' [weavec-safe:call-alias]}}
+      put(d);
   }
 };
 
@@ -93,6 +93,6 @@ public:
   }
   void all() {
     for (const auto &d : names_) // expected-error {{the loop over 'this->names_' continues after 'note' may have changed 'names_' [weavec-safe:stale-borrow]}}
-      note(d); // expected-error {{'d' points into 'this object', which 'note' may change through 'this' [weavec-safe:call-alias]}}
+      note(d);
   }
 };

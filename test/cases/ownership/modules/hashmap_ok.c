@@ -36,6 +36,8 @@ static void entry_free(struct entry *WEAVEC_OWNED e) {
 }
 
 int map_init(struct map *WEAVEC_DROPS m) {
+  for (size_t i = 0; i < m->nbuckets; i++)
+    entry_free(m->buckets[i]);
   free(m->buckets);
   m->buckets = NULL;
   m->nbuckets = 0;

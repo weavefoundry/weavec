@@ -669,6 +669,17 @@ written by hand.
     Where there are several, or none, or an argument is not known, no release is
     written: `free` is never proposed for such a block. Test
     `test/Safe/fix-release-beside.c`.
+55. **A link to what a node is in.** (2026-12-29) `left->parent = e;
+    right->parent = e; return e;`: the block of `e` was returned and stored in a
+    member, and the fix proposed was `WEAVEC_OWNED` on that member. A member is
+    not proposed for an assignment `a->m = b` where `b` was made by a call that
+    takes `a`, or `b->n = a` is stored in an owner: `a` is below `b`. And it is
+    proposed nowhere where the function that releases such a struct, calling
+    itself for what its other members point to, does not mention it
+    (`tree_free(t->left); tree_free(t->right); free(t);`). The file that has
+    this function reports the fact `spared` with the member, for the others, as
+    it does `stepped` (amendment 49). Test:
+    `test/Convert/linked-expressions.test`, an expression parser in three files.
 
 ## Measured gates
 

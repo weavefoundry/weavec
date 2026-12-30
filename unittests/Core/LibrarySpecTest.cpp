@@ -898,6 +898,10 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_TRUE(table.functionIs("std::min", "least"));
   EXPECT_FALSE(table.functionIs("std::max", "least"));
   EXPECT_TRUE(table.functionIs("std::getline", "refills"));
+  for (const char *name : {"std::replace", "std::replace_copy",
+                           "std::ranges::replace", "std::ranges::replace_copy"})
+    EXPECT_TRUE(table.functionIs(name, "replaces")) << name;
+  EXPECT_FALSE(table.functionIs("std::replace_if", "replaces"));
   for (const char *name :
        {"std::next", "std::prev", "std::ranges::next", "std::ranges::prev"})
     EXPECT_TRUE(table.functionIs(name, "steps")) << name;

@@ -123,9 +123,9 @@ void call(const std::vector<int> &v, const std::function<void()> &f) {
 }
 template <class F> void call2(const std::vector<int> &v, F &&f) {
   std::jthread t([&v] { (void)v[0]; });
-  f(); // expected-error {{'f' is called while the thread 't' reads 'v', which it may change [weavec-safe:thread-lent]}}
+  f();
 }
-void use2(std::vector<int> v) { call2(v, [&v] { v[0] = 3; }); }
+void use2(std::vector<int> v) { call2(v, [&v] { v[0] = 3; }); } // expected-error {{the lambda may change 'v', which a thread of 'call2' may be reading at the same time [weavec-safe:thread-lent]}}
 void views(std::span<int> v, std::span<const int> w) {
   std::jthread t([v] { v[0] = 1; });
   (void)w[0]; // expected-error {{'w' is read while the thread 't' may be changing 'v', which may be the same object [weavec-safe:thread-lent]}}

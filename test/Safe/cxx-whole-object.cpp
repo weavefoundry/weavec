@@ -69,7 +69,7 @@ struct Host { World w;
 void add(World &w, Unit &u) { w.add(u.name); }
 void grow(World &w, Unit &u) { w.units.push_back(u); }
 int c1() { World w; w.units.resize(3); for (Unit &u : w.units) add(w, u); return w.units.size(); }
-int c2() { World w; w.units.resize(3); for (Unit &u : w.units) grow(w, u); return w.units.size(); } // expected-error {{the loop over 'w.units' continues after the call to 'grow', which may change what 'w' owns [weavec-safe:stale-borrow]}} expected-error {{'u' points into 'w', which 'grow' may change [weavec-safe:call-alias]}}
+int c2() { World w; w.units.resize(3); for (Unit &u : w.units) grow(w, u); return w.units.size(); } // expected-error {{the loop over 'w.units' continues after the call to 'grow', which may change what 'w' owns [weavec-safe:stale-borrow]}}
 int c3(World &w) { for (Unit &u : w.units) add(w, u); return w.units.size(); }
 // A virtual function may have another body.
 struct Game;

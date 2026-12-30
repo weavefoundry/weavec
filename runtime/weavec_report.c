@@ -1642,22 +1642,48 @@ static uintptr_t faultFp(const void *context) {
 enum { AltStackBytes = 256 * 1024 };
 static const uint64_t AltStackMark = 0x77656176656373ULL; /* "weavecs" */
 
+void *weavecRtMapKept(struct weavecRtKept *kept, size_t bytes) {
+  void *map;
+  unsigned i;
+  for (i = 0; i < WeavecRtKept; ++i)
+    if (__atomic_load_n(&kept->maps[i], __ATOMIC_RELAXED) != NULL) {
+      map = __atomic_exchange_n(&kept->maps[i], NULL, __ATOMIC_ACQUIRE);
+      if (map != NULL)
+        return map;
+    }
+  map = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+             -1, 0);
+  return map == MAP_FAILED ? NULL : map;
+}
+
+void weavecRtUnmapKept(struct weavecRtKept *kept, void *map, size_t bytes) {
+  unsigned i;
+  for (i = 0; i < WeavecRtKept; ++i) {
+    void *none = NULL;
+    if (__atomic_compare_exchange_n(&kept->maps[i], &none, map, 0,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+      return;
+  }
+  (void)munmap(map, bytes);
+}
+
+static struct weavecRtKept keptAltStacks;
+
 void weavecRtAltStack(void) {
   stack_t current;
   stack_t fresh;
   void *map;
   if (sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_DISABLE) == 0)
     return;
-  map = mmap(NULL, AltStackBytes, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (map == MAP_FAILED)
+  map = weavecRtMapKept(&keptAltStacks, AltStackBytes);
+  if (map == NULL)
     return;
   *(uint64_t *)map = AltStackMark;
   memset(&fresh, 0, sizeof fresh);
   fresh.ss_sp = map;
   fresh.ss_size = AltStackBytes;
   if (sigaltstack(&fresh, NULL) != 0)
-    (void)munmap(map, AltStackBytes);
+    weavecRtUnmapKept(&keptAltStacks, map, AltStackBytes);
 }
 
 void weavecRtAltStackDrop(void) {
@@ -1671,7 +1697,7 @@ void weavecRtAltStackDrop(void) {
   memset(&off, 0, sizeof off);
   off.ss_flags = SS_DISABLE;
   if (sigaltstack(&off, NULL) == 0)
-    (void)munmap(current.ss_sp, AltStackBytes);
+    weavecRtUnmapKept(&keptAltStacks, current.ss_sp, AltStackBytes);
 }
 
 /* Every thread gets its alternate stack before its start routine runs: on
@@ -1715,6 +1741,10 @@ struct weavecRtStart {
   unsigned given;
 };
 
+/* What threads are started with: in mappings, which a sweep reads, since the
+ * argument may be all that refers to a block until the thread runs. */
+static struct weavecRtKept keptStarts;
+
 static void endThread(void *given) {
   weavecRtInherit(NULL);
   weavecRtGiveBack((unsigned)(uintptr_t)given);
@@ -1725,7 +1755,8 @@ static void endThread(void *given) {
 static void *startThread(void *start) {
   struct weavecRtStart copy = *(struct weavecRtStart *)start;
   void *result;
-  (void)munmap(start, sizeof copy);
+  memset(start, 0, sizeof copy);
+  weavecRtUnmapKept(&keptStarts, start, sizeof copy);
   weavecRtAltStack();
   weavecRtGiven(copy.given);
   pthread_cleanup_push(endThread, (void *)(uintptr_t)copy.given);
@@ -1748,10 +1779,8 @@ static int createThread(pthread_t *thread, const pthread_attr_t *attributes,
     next = (weavecRtCreate)dlsym(RTLD_NEXT, "pthread_create");
   if (next == NULL)
     return status;
-  start = (struct weavecRtStart *)mmap(NULL, sizeof *start,
-                                       PROT_READ | PROT_WRITE,
-                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if ((void *)start == MAP_FAILED) {
+  start = (struct weavecRtStart *)weavecRtMapKept(&keptStarts, sizeof *start);
+  if (start == NULL) {
     /* (Nothing would say when it ends.) */
     weavecRtGiveBack(given);
     __weavec_rt_lent(EAGAIN, 0);
@@ -1764,7 +1793,8 @@ static int createThread(pthread_t *thread, const pthread_attr_t *attributes,
   status = next(thread, attributes, startThread, start);
   if (status != 0) {
     weavecRtEnds(0);
-    (void)munmap(start, sizeof *start);
+    memset(start, 0, sizeof *start);
+    weavecRtUnmapKept(&keptStarts, start, sizeof *start);
   }
   return status;
 }

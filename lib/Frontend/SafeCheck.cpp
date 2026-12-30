@@ -10117,6 +10117,53 @@ private:
   }
 };
 
+/// The instances of the program's templates that others of them use, each with
+/// one that does.
+class InstanceMakers final : public clang::RecursiveASTVisitor<InstanceMakers> {
+public:
+  using Makers =
+      llvm::DenseMap<const clang::FunctionDecl *, const clang::FunctionDecl *>;
+  explicit InstanceMakers(Makers &found) : found(found) {}
+
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+  [[nodiscard]] static bool shouldVisitTemplateInstantiations() { return true; }
+  bool TraverseDecl(clang::Decl *declaration) {
+    if (declaration == nullptr ||
+        (!llvm::isa<clang::TranslationUnitDecl>(declaration) &&
+         isLibrary(*declaration)))
+      return true;
+    const auto *function = llvm::dyn_cast<clang::FunctionDecl>(declaration);
+    const llvm::SaveAndRestore<const clang::FunctionDecl *> inside(
+        maker, function != nullptr && instance(*function)
+                   ? function->getCanonicalDecl()
+                   : maker);
+    return RecursiveASTVisitor::TraverseDecl(declaration);
+  }
+  bool VisitDeclRefExpr(clang::DeclRefExpr *named) {
+    note(llvm::dyn_cast<clang::FunctionDecl>(named->getDecl()));
+    return true;
+  }
+  bool VisitMemberExpr(clang::MemberExpr *named) {
+    note(llvm::dyn_cast<clang::FunctionDecl>(named->getMemberDecl()));
+    return true;
+  }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+private:
+  static bool instance(const clang::FunctionDecl &function) {
+    return function.isTemplateInstantiation() &&
+           function.getPrimaryTemplate() != nullptr;
+  }
+  void note(const clang::FunctionDecl *used) {
+    if (maker != nullptr && used != nullptr && instance(*used) &&
+        used->getCanonicalDecl() != maker)
+      found.try_emplace(used->getCanonicalDecl(), maker);
+  }
+
+  Makers &found;
+  const clang::FunctionDecl *maker = nullptr;
+};
+
 class SafeChecker final : public clang::ASTConsumer {
 public:
   SafeChecker(clang::CompilerInstance &compiler, std::shared_ptr<SafeUnit> out,
@@ -10996,6 +11043,8 @@ private:
       builder << clang::FixItHint::CreateRemoval(removed);
   }
 
+  std::optional<InstanceMakers::Makers> instanceMakers;
+
   /// An error in an instance of a template may be the arguments' (a lambda
   /// that captures by reference, given to a pool): the note says which
   /// instance, and where it is made.
@@ -11006,6 +11055,19 @@ private:
     if (function == nullptr || function->getPrimaryTemplate() == nullptr ||
         function->getPointOfInstantiation().isInvalid())
       return;
+    // (The instance that the program asks for, not one that this is made by.)
+    for (unsigned depth = 0; depth < 8; ++depth) {
+      if (!instanceMakers) {
+        instanceMakers.emplace();
+        InstanceMakers(*instanceMakers)
+            .TraverseDecl(compiler.getASTContext().getTranslationUnitDecl());
+      }
+      const clang::FunctionDecl *maker =
+          instanceMakers->lookup(function->getCanonicalDecl());
+      if (maker == nullptr)
+        break;
+      function = maker;
+    }
     std::string name;
     llvm::raw_string_ostream stream(name);
     function->getNameForDiagnostic(stream,

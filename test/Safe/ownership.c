@@ -502,8 +502,10 @@ int borrowAcross(void) {
   struct node *first = head;
   r += node_add(&head, 2);
   if (first)
-    r += first->v; // expected-error {{'first' points into what 'head' owned before it was replaced [weavec-safe:stale-borrow]}}
+    r += first->v;
   node_drop(head);
+  if (first)
+    r += first->v; // expected-error {{'first' points into what 'head' owned before it was moved to 'node_drop' [weavec-safe:stale-borrow]}}
   return r;
 }
 void strings_sort(char *WEAVEC_OWNED *WEAVEC_COUNTED_BY(n) v, size_t n);

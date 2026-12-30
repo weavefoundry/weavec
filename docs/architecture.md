@@ -342,7 +342,7 @@ Design: [RFC 0067](rfcs/0067-threads-in-safe-c.md).
 
 `CxxKinds` (`SafeCxxKinds.h`) answers what the rules ask of a type: whether it owns, is a view, may be sent to a thread or shared, or locks its members. It decides from the type's structure, from Clang's `gsl::Owner` and `gsl::Pointer`, and from the library table's `class` rows. It never decides from a name.
 
-Design: [RFC 0044](rfcs/0044-safe-cxx.md), [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0052](rfcs/0052-what-a-call-may-reach.md), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md), [RFC 0074](rfcs/0074-iterators-that-may-be-the-end.md).
+Design: [RFC 0044](rfcs/0044-safe-cxx.md), [RFC 0046](rfcs/0046-thread-safety.md), [RFC 0052](rfcs/0052-what-a-call-may-reach.md), [RFC 0053](rfcs/0053-callables-and-containers-by-their-loans.md), [RFC 0074](rfcs/0074-iterators-that-may-be-the-end.md), [RFC 0075](rfcs/0075-loops-in-several-threads.md).
 
 ### Fixes
 

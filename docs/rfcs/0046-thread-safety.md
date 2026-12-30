@@ -1740,6 +1740,128 @@ building it and from what the gates found. They override the body.
 
     Tests: `test/Safe/cxx-thread-lock-alone.cpp`,
     `test/Safe/cxx-thread-starts.cpp`.
+59. **A thread that uses its object goes nowhere (§7).** (2026-12-29) §7 asks
+    that a thread member that uses `this` be joined before the object ends, and
+    looked at where it is started. Under the class's lock it could then be
+    returned (`return std::exchange(thread_, {});`), stored in another object,
+    or detached, and outlive the object it uses; and a thread started with
+    `[this]` could be stored in a parameter (`out = std::thread([this] { …
+    });`). A thread, a container of threads or a future that is kept in a member
+    of a class that starts one with `this` (or of which the unit does not have
+    every function) is now a borrow of the object: it can be moved to a local,
+    and joined there, or to a member of the same object, which §7 then asks
+    about, and is `escape` anywhere else. A swap of two such is read the same
+    way.
+
+    A lambda that takes the lock itself, written while the function holds it
+    (`thread_ = std::thread([this] { std::lock_guard lock(mutex_); … });`), no
+    longer borrows what the lock guards. And in a lambda, `this` is the object
+    of the function that it is written in: a thread that one starts was said to
+    share the lambda. Test: `test/Safe/cxx-threads-of-this.cpp`.
+60. **What a thread changes, its start changes (§5).** (2026-12-29) `const int
+    &first = v[0]; { std::jthread t([&v] { v.push_back(1); }); } return first;`
+    was accepted: a call of the lambda ends `first`, and the start of a thread
+    that calls it did not. It does now, where the thread starts: for a lambda
+    what its body changes, for `std::ref(v)`, a pointer or a view what it may
+    change through that, and for `(&Pool::run, this)` what the body of `run`
+    changes. A member function whose thread changes the object, or a function
+    that starts one for what it was given, tells its callers so as for a change
+    of its own, and `call-alias` counts it (`par(v, v)`, whose thread pushes to
+    its first parameter while the function reads its second). Test:
+    `test/Safe/cxx-thread-ends-borrows.cpp`.
+61. **A thread for each element of a range (§5).** (2026-12-29) `for (Item &item
+    : items) threads.emplace_back([&item] { compute(item); });` is how a range
+    is worked on by threads, and was `thread-lent` at the second turn; only
+    `[&items, i]` was accepted. The loan now says which variable names the
+    element that was lent: that of a range-based `for` over a container, an
+    array or a span, whose turns each name another element, or a reference that
+    is `items[i]` at the loop's counter. While such a loan lasts, the loop may
+    step, `items.size()` may be asked, and the variable may be used once it
+    names another element: `item.reset(); threads.emplace_back([&item] { … });`,
+    but not `item` after the start in the same turn, nor `items[0]`. A part of
+    the element (`auto &data = item.data;`), a pointer to it that is `const`,
+    `std::ref(item)` and the names of `auto &[key, value]` are the same. Loops
+    may nest (`for (auto &row : rows) for (auto &cell : row)`): a row that the
+    outer loop left shares nothing with the next. The loan is of all the
+    elements again where a loop starts over what it went through before. Not for
+    a range that the program or an adaptor makes, which may give one element
+    twice, nor for elements that are pointers. Test:
+    `test/Safe/cxx-thread-each-element.cpp`.
+62. **Callables that a template gives its threads (§5).** (2026-12-30)
+    `parallel_map(items, f)` and `parallel_for(n, body)` are the first helpers a
+    program with threads writes, and none compiled: a callable parameter "may
+    change" whatever else the function was given, so a loop that starts a thread
+    for each element and gives each `f` was `thread-lent`, for a lambda with no
+    captures too. In an instance of a template the type of `f` is the closure of
+    a lambda that the unit has. That lambda is now read. If it holds only values
+    of its own, it is no borrow of anything. If its body changes nothing that it
+    captured by reference or by a pointer to `const`, and what it captured is
+    frozen, or safe to share (an atomic, a struct with its lock), any number of
+    threads may call it at once. If it may change something, the error is where
+    the lambda captured that, in the caller, once for each such lambda, and its
+    note says where the thread starts: _the lambda may change 'total' while
+    other threads of 'parallel_for' run_.
+
+    One question the instance cannot answer: whether what the lambda reads is
+    what a thread changes, as in `for_each(v, [&v](Item &item) { item.n =
+    v.size(); })`. If the types allow it, the instance records that the two
+    arguments have to be apart. Each call records what its lambda shares with
+    the others, and which of its own parameters it passes on. The two are joined
+    when the unit was checked, and the error is at the capture. A call that
+    gives another vector of the same type is accepted.
+
+    Two lambdas that a function may run at the same time, as `parallel_invoke(f,
+    g)` does, are asked for in the same way: they may share what neither
+    changes. So is a lambda beside an object that the threads only read, if the
+    lambda changes something: the caller must not have given it that object. One
+    that the function takes by value holds what the caller captured, as one that
+    it takes by reference does.
+
+    What this does not do: an index that such a function gives its lambda says
+    nothing about the threads, so `parallel_for(n, [&v](std::size_t i) { v[i] =
+    0; })` stays an error; let the function go over the elements, `for_each(v,
+    [](int &x) { x = 0; })`. Tests: `test/Safe/cxx-thread-callables.cpp`,
+    `cxx-thread-callables-change.cpp`, `cxx-thread-callables-two.cpp`.
+63. **Cuts at a computed place (§5).** (2026-12-30) Two parts of one array are
+    apart when they are cut at one number, which had to be a constant, a
+    variable that stays as it is, or a sum or a product of such: a call says
+    nothing. So `auto [low, high] = weavec::split_at(v, std::min(n, v.size()));`
+    gave two parts that nobody knew to be apart, while the same cut through a
+    `const` local did. What one declaration makes, `auto [low, high]` or a pair,
+    was cut once, whatever the number is, and its two names are now apart. The
+    same holds for `for (auto part : weavec::chunks(v, pick()))`. In the next
+    turn of a loop around the declaration it is another cut. Test
+    `test/Safe/cxx-thread-parts-once.cpp`.
+64. **Elements that are views (§3, §5).** (2026-12-30) `for (std::string_view &w
+    : words)` with a thread for each element was an error when the thread stored
+    another view in its element: the element was taken for what it refers to.
+    Four things are told apart now.
+
+    A thread that stores over elements that own nothing (`std::string_view`,
+    `const T *`, numbers) changes those elements and nothing behind them. A view
+    that was copied out of an array before is not read by a use of the array. An
+    iterator over the parts of an array of `const` is as read-only as the part
+    that it gives. And a function without state (`mean`, a lambda that captures
+    nothing) meets nothing.
+
+    Elements that are views of what may be changed (`struct Row { std::span<int>
+    pixels; }`, `std::reference_wrapper<Node>`, `std::function`) stay an error
+    where each thread is given its own, since two of them may refer to one
+    object. The error was about the array, which was apart. It says so now:
+    _each thread is given another 'Row', and two of them may refer to one
+    object, which both threads may change_, and its note names the member and
+    the form that works, `weavec::chunks` over the array that is changed.
+
+    A use of a local reference to an element (`SV &w = p[0];`, `w.size()`) while
+    a thread changes the array was not seen as one. It is an error now. Test
+    `test/Safe/cxx-thread-elements-that-refer.cpp`.
+65. **Views that are given by reference (§5).** (2026-12-30) `template <class
+    Range> void f(Range &&range)` with a `std::span` has a reference to a view,
+    and the parts of it were not known to be apart: somebody may assign the view
+    between two cuts. What one declaration cuts out of it (`auto [low, high] =
+    weavec::split_at(range, n)`, `for (auto part : weavec::chunks(range, n))`)
+    is cut out of one array all the same, as in amendment 63. Test
+    `test/Safe/cxx-thread-parts-once.cpp`.
 
 ## Measured gates
 

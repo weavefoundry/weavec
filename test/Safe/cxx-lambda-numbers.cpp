@@ -41,7 +41,7 @@ W n4(int row) { return [&] { return W{row}; }(); } // expected-error {{what is r
 struct Q { int x; };
 Q &n5(int row) { Q q{row}; return [&]() -> Q & { return q; }(); } // expected-error {{a reference to 'q' is returned, and it does not outlive the function [weavec-safe:escape]}}
 std::tuple<int &> n6(int row) { return [&] { return std::tuple<int &>(row); }(); } // expected-error {{what is returned points into 'row', which does not outlive the function [weavec-safe:escape]}}
-std::function<int()> n7(int row) { return [&] { return std::function<int()>([&] { return row; }); }(); } // expected-error {{the callable that is returned captures 'row' by reference, and its type does not show it [weavec-safe:escape]}}
+std::function<int()> n7(int row) { return [&] { return std::function<int()>([&] { return row; }); }(); } // expected-error {{what is returned points into 'row', which does not outlive the function [weavec-safe:escape]}}
 auto n8(int row) { return [&] { return [&] { return row; }; }(); } // expected-error {{what is returned points into 'row', which does not outlive the function [weavec-safe:escape]}}
 struct VV { std::span<int> v; int own; };
 int &n9(std::size_t row, VV v) { return [&]() -> int & { return row ? v.own : v.v[row]; }(); } // expected-error {{what is returned points into 'v', which does not outlive the function [weavec-safe:escape]}}

@@ -71,7 +71,7 @@ int two(std::tuple<std::vector<int> &, const int &> t) {
 int bad8() {
   std::vector<int> v{1};
   std::tuple<std::vector<int> &, const int &> t{v, v[0]};
-  return h(std::get<0>(t), std::get<1>(t)); // expected-error {{'std::get<0>(t)', which 'h' may change, may be 'std::get<1>(t)' [weavec-safe:call-alias]}}
+  return h(std::get<0>(t), std::get<1>(t)); // expected-error {{'std::get<1>(t)' points into 'v', which 'h' may change through 'std::get<0>(t)' [weavec-safe:call-alias]}}
 }
 int bad9() {
   std::tuple<std::unique_ptr<std::string>, int> t{std::make_unique<std::string>("a"), 1};

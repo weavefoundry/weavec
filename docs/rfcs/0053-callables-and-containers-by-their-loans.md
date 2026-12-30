@@ -2786,6 +2786,121 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      expect them. It is an `escape` now, as `out[0] = names[0]` is. Tests:
      `test/Safe/cxx-pointers-as-iterators.cpp`,
      `test/Safe/cxx-out-of-const-references.cpp`.
+194. **`std::replace` keeps one of two.** (2026-12-29)
+     `std::ranges::replace(before, &from, &to)` compares the first value with
+     the elements and stores the second, and both were said to be kept in
+     `before`. The clause `replaces` on a function of the library table says so
+     (`std::replace`, `std::replace_copy` and their `std::ranges` forms): of its
+     last two parameters that are references to `const`, the first is only
+     compared. The error names the one that is kept, `to`, which wants
+     `WEAVEC_ESCAPES`. Test: `test/Safe/cxx-replaced-elements.cpp`.
+195. **A lambda that is called where it is.** (2026-12-29) `auto job = [&] {
+     std::lock_guard lock(mutex_); return std::exchange(job_, nullptr); }();`
+     was `escape` twice: inside the lambda, where a callable that is returned
+     hides what it holds, and at the function's own `return`, if it returns the
+     result, since a callable's call was taken to give what the callable
+     captures, by reference. Neither is asked of a lambda that its function only
+     calls, where it is written or by the name of a local that is used for
+     nothing else: what such a call returns holds what the body says that it
+     does, and what the captured callables hold, and the function answers for it
+     as for any other value. So `return [&] { return std::exchange(run_,
+     nullptr); }();` is accepted, and `[&] { return Job([&x] { ++x; }); }()` is
+     an error where the result outlives `x`, and nowhere else.
+
+     A `std::thread` that `std::exchange` returns is the thread itself, and not
+     something that was taken out of it (amendment 188 took it for that). Test:
+     `test/Safe/cxx-callables-taken-out.cpp`.
+196. **What pointers to `const` lead to.** (2026-12-29) `const Value *v =
+     find(scopes, name); for (const Value &each : v->list) render(each,
+     scopes);`, where `scopes` is a `std::vector<const Object *>` that `render`
+     changes: `v` points into an object that an element of `scopes` points to,
+     and not into the vector, and the loop was `stale-borrow`. A call that is
+     given a container (or another object) that holds pointers and views and
+     writes through none of them changes the container, and not what they lead
+     to. A pointer or a reference to a `const` object of a class with a
+     `mutable` owner is one that may write (D7), also in a container, where the
+     rules missed it. Test: `test/Safe/cxx-through-const-pointers.cpp`.
+197. **A borrow into what the callee changes.** (2026-12-29) `drop(it)`, a
+     private function that reads the element that `it` is at and erases it, was
+     `call-alias`: a function is checked as if what it is given were apart from
+     what it changes (RFC 0052 §4), so its caller had to pass a key. The caller
+     is now asked less where the unit has the body: the function is checked
+     again as if its parameters pointed where the call says, into its object or
+     into what another parameter names, and if that finds no error the call has
+     none. (What the caller holds ends after the call as before.) So
+     `remove(items.begin()->first)` may erase by the key it is given if it does
+     not read the key afterwards, and `swapNames(v[i], v[j])` is checked as if
+     both were one element. It is asked only where there would be an error, once
+     for each function and each way in which the arguments meet. The call stays
+     an error if the function may be overridden, makes a thread or a coroutine,
+     keeps the argument, is a constructor, or takes a reference to an rvalue;
+     and if one of the arguments was reached through a view that holds several
+     things (a `std::tuple` of references), whose loans do not say how deep each
+     is. Tests: `test/Safe/cxx-borrows-into-the-object.cpp`,
+     `test/Safe/cxx-one-object-given-twice.cpp`.
+198. **Elements that are references.** (2026-12-29) A pair or a tuple of the
+     library may hold references: `std::pair<Rows &, const Row &> t{rows,
+     rows[0]}; t.first.push_back(row); t.second`. The rules took what a struct
+     refers to for apart, as making the struct is checked (amendments 107 and
+     143), but nothing checked it for the library's, and the use of `t.second`
+     was accepted. Such a value now holds what each element names (it was taken
+     to point into it, so `t.first.push_back(x); t.second.push_back(y)`, of two
+     members of an object, was an error); a change through one element ends what
+     another leads to, below what changed; and a call that is given the pair is
+     checked as one that is given a struct is, for elements that are references
+     too. Test: `test/Safe/cxx-elements-that-are-references.cpp`.
+199. **What a lambda copied, and pointers by reference.** (2026-12-29) A lambda
+     that captures `this` and copies a view that it writes through (`[this, out]
+     { out[0] = around(0); }`) was read as one that changes all of its object:
+     `out[0]` counted as a use that might give the view another place to point
+     to, and what the lambda holds was then taken for what it changes. A use of
+     the copy as `const`, as all are unless the lambda is `mutable`, does not.
+     And the compiler crashed on a lambda that captured by reference a variable
+     that is a reference to a pointer (`for (Node *&node : nodes) { auto mark =
+     [&node] { node->seen = true; }; mark(); }`). Tests:
+     `test/Safe/cxx-thread-ends-borrows.cpp`,
+     `test/Safe/cxx-pointer-captured-by-reference.cpp`.
+200. **A lambda that ends what it captured (§1).** (2026-12-30) `int &x = v[0];
+     each(names, [&] { v.push_back(x); });` was accepted. The first call of the
+     lambda may move the elements of `v`, and the second reads `x`, which was
+     one of them. A local lambda that is called twice was an error already; one
+     that is passed on, to an algorithm or to a function of the program, was not
+     looked at again.
+
+     It is now: where a call may call the lambda more than once, what the lambda
+     captured and its own call ends is `stale-borrow`, at the capture: _'x' was
+     taken from 'v', which the lambda changes each time that 'for_each' calls
+     it_. Not where each call gives the variable another value at its end (`p =
+     &v[0];`), which leaves it as good as it was.
+
+     A function of the program calls its parameter once if its body names it in
+     one place, which is in no loop and no lambda, and calls it there, or passes
+     it to such a function. One of the library calls it more than once if it is
+     given a container, a range, an iterator or a pointer too.
+
+     With that, a template may pass one callable parameter twice, `both(f, f)`:
+     what the second call finds, the caller of the template was asked. Test
+     `test/Safe/cxx-lambda-called-again.cpp`.
+201. **Elements that own nothing (§1, §4).** (2026-12-30) `SV y = p[1];`, with
+     `p` a `std::vector<std::string_view>`, was ended by a lambda that stores in
+     an element of `p`, through a captured span too. Storing a view, a pointer
+     or a number over another one releases nothing, and direct code was read so
+     already (amendment 169). It ends no borrow in a lambda or behind a
+     parameter either. A borrow of the element itself stays good as well: the
+     element is there and holds another value.
+
+     What a lambda stores through a captured view (`[s, &t] { s[0] = t; }`, with
+     `s` a `std::span<std::string_view>`) was held by `s`, which nobody read any
+     more. It is held by what `s` is of, so that `t` may not end before it. Test
+     `test/Safe/cxx-elements-that-own-nothing.cpp`.
+202. **What a lambda stores for its function (§7).** (2026-12-30) `auto f = [&]
+     { out[0] = in[0]; };`, with `const std::vector<std::string> &in`, was
+     accepted and its direct form was not: the element that the caller's `out`
+     then refers to ends with `in`, and nothing told the caller. The rule for a
+     view that is stored asked only whether the parameter's own bytes were kept.
+     It asks now what it asks of an assignment: _'out' would keep a borrow of
+     the parameter 'in', which is lent for the call only_. Test
+     `test/Safe/cxx-lambda-stores-elements.cpp`.
 
 ## Measured gates
 

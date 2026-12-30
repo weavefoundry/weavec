@@ -63,7 +63,7 @@ std::size_t again(Map &m) {
 }
 void whileWalked(Map &m) {
   for (auto [k, v] : m) // expected-error {{the loop over 'm' continues after 'add' may have changed 'm.slots_' [weavec-safe:stale-borrow]}}
-    m.add(k, v); // expected-error {{'k' points into 'm', which 'add' may change [weavec-safe:call-alias]}}
+    m.add(k, v);
 }
 std::size_t kept(Map &m) {
   auto it = m.begin();

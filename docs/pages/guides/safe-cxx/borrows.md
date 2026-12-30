@@ -178,7 +178,11 @@ One call must not get both a thing it may change and a pointer into that thing. 
 ```cpp rejected call-alias
 struct Log {
   std::vector<std::string> lines;
-  void add(const std::string &line) { lines.push_back(line); }
+  std::string last;
+  void add(const std::string &line) {
+    lines.push_back(line);
+    last = line;
+  }
 };
 
 void repeat_first(Log &log) {
@@ -186,7 +190,7 @@ void repeat_first(Log &log) {
 }
 ```
 
-`add` may change `lines` and then read `line`, which points into it. The compiler does not look inside `add`, so it rejects the call. Take the parameter by value instead, and move it in.
+`add` changes `lines` and then reads `line`, which may point into it. Take the parameter by value instead, and move it in. For a function in the same file the compiler reads the body as if it were given the overlap: with `last = line;` first, the call is accepted. For a function of another file it is always an error.
 
 An object and one of its own members overlap too, if the member owns something: `f(log.lines, log)`. The exception is a function in the same file whose body leaves that member of the object alone, such as a `sort(items_)` that works only on what it is given. The same goes for an element: in a loop over `units_`, `unit.step(*this)` is accepted if `step`, and what it calls with the object, never name `units_`.
 

@@ -759,10 +759,15 @@ struct OwnerSummary {
     End end = End::Left;
     /// On some path it takes nothing out.
     bool stays = false;
-    /// The state of the owners in a block it leaves, by their path.
+    /// The state of the owners in a block it leaves, or gives up, by their
+    /// path.
     std::map<std::vector<std::uintptr_t>, unsigned> owners;
   };
   std::map<unsigned, Unlink> unlinks;
+  /// Amendment 243: that of the owners in the block of a parameter that it took
+  /// out of its place, where it gives the block up.
+  std::map<unsigned, std::map<std::vector<std::uintptr_t>, unsigned>>
+      givenLinks;
   /// Whether it counts one more share of what a parameter points to, for its
   /// caller, on every path (RFC 0064 §3).
   std::map<unsigned, bool> shares;
@@ -786,6 +791,9 @@ struct OwnerSummary {
     /// is below then (none: it was null); `lost`, that it may not be
     /// (amendment 50).
     std::map<unsigned, std::set<const clang::VarDecl *>> kept;
+    /// Of those that are below what it returns, by their path from that, the
+    /// places that own them (amendment 241).
+    std::map<unsigned, std::set<std::vector<std::uintptr_t>>> made;
     /// And the states of the parameter itself, and whether what its block
     /// owns is null, or as it was (amendment 75).
     std::map<unsigned, unsigned> owned;
@@ -873,6 +881,19 @@ ZeroArguments zeroArguments(const clang::CallExpr &call,
 /// and `seenAsBytes`).
 void findOnlyHeld(clang::ASTContext &ast, SafeUnit &unit);
 
+/// RFC 0061 amendment 55: whether `assign`, in `function`, stores a pointer in
+/// an object that is below what it points to: `left->parent = e;` after `e =
+/// binary(op, left, right);`, or `e->left = left;`, where that takes `left`; or
+/// in a member that `sparedLinks` names. Such a place refers, and does not own.
+[[nodiscard]] bool storesReference(const clang::BinaryOperator &assign,
+                                   const clang::FunctionDecl &function);
+/// And the members of the struct whose blocks `function` releases, calling
+/// itself for what the others point to (`tree_free(t->left);
+/// tree_free(t->right); free(t);`), that are pointers of the same type and that
+/// it does not mention: `t->parent`.
+[[nodiscard]] llvm::SmallVector<const clang::FieldDecl *, 2>
+sparedLinks(const clang::FunctionDecl &function);
+
 /// Amendment 212: whether the function of the file that `call` calls does
 /// nothing but copy what its parameters `one` and `other` point to between
 /// them, each part to the same part: a swap.
@@ -892,6 +913,11 @@ using RunFunction = std::pair<const clang::FunctionDecl *, ZeroArguments>;
 /// may move, release or replace an owner, itself or through what it calls.
 struct OwnerChanges {
   std::map<unsigned, OwnerMembers> parameters;
+  /// Amendment 249: those below which it may store an owner.
+  std::set<unsigned> fills;
+  /// Amendment 250: those of them where it does through a local that points to
+  /// an owner (`*p = n;`), which may be null before.
+  std::set<unsigned> refills;
   /// Below any of them: it changes an owner that is reached some other way.
   bool all = false;
   /// What it gives to other functions of the unit: the parameters that lead
@@ -926,6 +952,8 @@ struct Releases {
   /// The parameters from which some of those were reached: of any other, only
   /// the block it points to (amendment 141).
   std::set<unsigned> inside;
+  /// Amendment 243: what those pointers point to.
+  std::map<unsigned, std::set<const clang::Type *>> below;
   /// RFC 0066: it may release a table of pointers of what an argument owns, in
   /// a function that says it preserves the rest.
   bool tables = false;
@@ -949,6 +977,9 @@ struct Releases {
 class WholeObjects;
 
 struct OwnerSummaries {
+  /// RFC 0043 amendment 253: whether what a function returns is a number that
+  /// it computes from the numbers it is given, and from nothing else.
+  std::map<const clang::FunctionDecl *, bool> computes;
   /// The results of the function that is checked that the rules of `escape`
   /// found to point into its own storage, by their places.
   std::set<clang::SourceLocation> gone;
@@ -964,6 +995,12 @@ struct OwnerSummaries {
   std::map<RunFunction, OwnerChanges> changes;
   /// What each may release (amendments 135 and 139).
   std::map<RunFunction, Releases> releases;
+  /// Whether a function puts what a link of its parameter has into another
+  /// place (amendment 244).
+  std::map<std::tuple<const clang::FunctionDecl *, unsigned,
+                      const clang::FieldDecl *>,
+           bool>
+      passesLink;
   /// The members whose blocks go back to a function of the library other than
   /// `free`, by what the unit stores in them and how it releases that.
   std::optional<std::map<const clang::FieldDecl *, llvm::StringRef>> families;
@@ -1037,6 +1074,15 @@ struct OwnerSummaries {
   /// Amendment 113: whether the annotated locals of a function borrow until
   /// the place they were read from is assigned.
   std::map<const clang::FunctionDecl *, bool> borrowing;
+  /// Amendment 233: what the rules say of a function that is given one object
+  /// for both of two parameters: nothing, or its first error.
+  struct Alike {
+    bool fine = false;
+    clang::SourceLocation at;
+    std::string message;
+  };
+  std::map<std::tuple<const clang::FunctionDecl *, unsigned, unsigned>, Alike>
+      alike;
 };
 
 /// RFC 0043 amendment 23: the functions a global's initializer gives to

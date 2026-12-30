@@ -232,7 +232,7 @@
 #   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
 #              | 'swaps' | 'keeps' | 'compares' | 'adopts' | 'signal-safe'
 #              | 'halves' | 'part' | 'parts' | 'least' | 'invokes'
-#              | 'refills' | 'steps'
+#              | 'refills' | 'steps' | 'replaces'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -303,6 +303,8 @@
 #   object whose type does not show it (std::basic_ios::rdbuf).
 #   compares (RFC 0048, amendment 26): what a parameter that refers to const
 #   names is compared with the elements, and is not stored (std::remove).
+#   replaces (RFC 0053, amendment 194): the same of the first of two such
+#   parameters; the second is what the elements are given (std::replace).
 #   halves, part, parts (RFC 0046, amendment 57): the function cuts the array
 #   that it is given in two at a number, gives the part at an index of those
 #   with so many elements, or all of those. heads(...) and tails(...), of a
@@ -2352,9 +2354,9 @@ function std::uninitialized_fill : writes;
 function std::uninitialized_fill_n : writes;
 function std::generate : writes;
 function std::generate_n : writes;
-function std::replace : writes;
+function std::replace : writes, replaces;
 function std::replace_if : writes;
-function std::replace_copy : fills;
+function std::replace_copy : fills, replaces;
 function std::replace_copy_if : fills;
 function std::swap : swaps;
 function std::swap_ranges : writes;
@@ -2401,9 +2403,9 @@ function std::ranges::uninitialized_fill : writes;
 function std::ranges::uninitialized_fill_n : writes;
 function std::ranges::generate : writes;
 function std::ranges::generate_n : writes;
-function std::ranges::replace : writes;
+function std::ranges::replace : writes, replaces;
 function std::ranges::replace_if : writes;
-function std::ranges::replace_copy : fills;
+function std::ranges::replace_copy : fills, replaces;
 function std::ranges::replace_copy_if : fills;
 function std::ranges::swap_ranges : writes;
 function std::ranges::iter_swap : writes;

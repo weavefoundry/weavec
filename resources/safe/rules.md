@@ -956,7 +956,7 @@ Say what the function does with it:
 | Keeps it in a `WEAVEC_BORROWED` field of another parameter's struct | `T *WEAVEC_KEPT_BY(s) p`, where `s` is that parameter |
 | Returns it, or something inside it | `T *p WEAVEC_LIFETIMEBOUND` |
 | Takes over the block and frees it later | `T *WEAVEC_OWNED p` |
-| Takes over the block and always stores it below another argument | `T *WEAVEC_OWNED WEAVEC_ESCAPES p` |
+| Takes over the block and always stores it below another argument, or in what it returns | `T *WEAVEC_OWNED WEAVEC_ESCAPES p` |
 | Puts it in a local struct, to pass on or return | A `WEAVEC_BORROWED` field in that struct |
 | Keeps it in a block that it makes and returns | `T *p WEAVEC_LIFETIMEBOUND`, and a `WEAVEC_BORROWED` field in the block |
 | Copies a `WEAVEC_BORROWED` field into another field of the same struct | `WEAVEC_BORROWED` on both fields |
@@ -4166,6 +4166,24 @@ void rename_all(std::vector<std::string> &names) {
 }
 ```
 
+#### A lambda that is called more than once
+
+The first call may end what the lambda captured, and the second uses it:
+
+```cpp rejected
+void repeat_first(std::vector<int> &v, const std::vector<int> &times) {
+  int &first = v[0];
+  std::ranges::for_each(times, [&](int) { v.push_back(first); });
+}
+```
+
+```cpp accepted
+void repeat_first(std::vector<int> &v, const std::vector<int> &times) {
+  const int first = v[0];  // a copy
+  std::ranges::for_each(times, [&](int) { v.push_back(first); });
+}
+```
+
 #### References that a function returns
 
 A result that is a reference, pointer or view may point into any argument whose type can hold it.
@@ -4552,7 +4570,7 @@ So is a `WEAVEC_GUARDED` function, whose accesses are checked when it runs.
 
 ### In C++
 
-This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine.
+This applies to functions of your program. The standard library copes with such arguments, so `v.push_back(v[0])` is fine. A function that is in the same file is read as if it were given the overlap, and the call is fine if the body would be: one that uses the borrow for the last time before, or while, it changes what the borrow points into.
 
 An object and a member of it that owns something are not passed together either, as in `f(log.lines, log)`, unless the function is in the same file and its body leaves that member of the object alone. An element of the member is the same: `for (Unit &unit : units_) unit.step(*this);` is accepted if `step`, and what it gives the object to, never name `units_`.
 
@@ -4893,12 +4911,16 @@ void press() {
 
 #### An iterator into the object
 
-A member function that may change a container is not given an iterator into it. Give it the key, or the index, and let it look again.
+A member function that changes a container is not given an iterator into it, unless its body is right with one: `void remove(iterator it) { all.erase(it); }` is, as it does not use `it` afterwards. Otherwise give it the key, or the index, and let it look again.
 
 ```cpp rejected
 class Sessions {
   std::unordered_map<std::string, int> all;
-  void remove(std::unordered_map<std::string, int>::iterator it) { all.erase(it); }
+  int removed = 0;
+  void remove(std::unordered_map<std::string, int>::iterator it) {
+    all.erase(it);
+    removed += it->second;
+  }
 public:
   void end(const std::string &id) {
     if (const auto it = all.find(id); it != all.end())
@@ -4910,7 +4932,13 @@ public:
 ```cpp accepted
 class Sessions {
   std::unordered_map<std::string, int> all;
-  void remove(const std::string &id) { all.erase(id); }
+  int removed = 0;
+  void remove(const std::string &id) {
+    if (const auto it = all.find(id); it != all.end()) {
+      removed += it->second;
+      all.erase(it);
+    }
+  }
 public:
   void end(const std::string &id) {
     if (all.contains(id))
@@ -5531,6 +5559,8 @@ void twice(std::vector<int> &values, std::size_t size) {
 }
 ```
 
+A thread for each element needs no parts: `for (Item &item : items) team.emplace_back([&item] { work(item); });` lends each thread its own, over a container, an array or a span. In the same turn, `item` belongs to the thread once it started.
+
 `weavec::chunks(values, size)` gives all the parts to a range-based `for`, and `weavec::split_at(values, n)` cuts the array in two. `first(n)` and `subspan(n)` of a `std::span` are apart too, if `n` is one number that nothing changes in between, and so are `subspan(i * size, size)` in the turns of a loop that counts a 64-bit `i`. A thread that is given the whole array and the numbers `begin` and `end` has all of it:
 
 ```cpp rejected
@@ -5583,6 +5613,62 @@ void fill(std::span<int> out, std::span<const int> in) {
   (void)in[0];
 }
 ```
+
+### A lambda that several threads call
+
+A template may give its callable to several threads. What the lambda's body changes decides, and the error is where it captured that:
+
+```cpp rejected
+template <class T, class F> void for_each_parallel(std::vector<T> &items, F f) {
+  std::vector<std::jthread> team;
+  for (T &item : items)
+    team.emplace_back([&f, &item] { f(item); });
+}
+
+int count(std::vector<int> &values) {
+  int negative = 0;
+  for_each_parallel(values, [&negative](int &value) {
+    if (value < 0)
+      ++negative;
+  });
+  return negative;
+}
+```
+
+Make `negative` a `std::atomic<int>`, count with `weavec::parallel_reduce` of [`<weavec/parallel.h>`](/guides/safe-cxx/threads/#run-a-loop-in-several-threads), or let the lambda change only its argument. It may not read what the threads change either: `for_each_parallel(values, [&values](int &value) { value = values[0]; })` is an error, and a copy of `values[0]`, made before the call, is not.
+
+Two lambdas that a function runs at the same time are apart in the same way: `weavec::parallel_invoke([&a] { a.sort(); }, [&b] { b.sort(); })` compiles, and with `a` in both it is an error.
+
+### Elements that refer to one object
+
+Threads may each change an element of their own. If the elements hold spans, references or pointers to what may be changed, two of them may refer to one object:
+
+```cpp rejected
+struct Row {
+  std::size_t y;
+  std::span<int> pixels;
+};
+
+void clear(std::vector<Row> &rows) {
+  std::vector<std::jthread> team;
+  for (Row &row : rows)
+    team.emplace_back([&row] { std::ranges::fill(row.pixels, 0); });
+}
+```
+
+Go over the array that is changed instead, and let the loop cut it:
+
+```cpp accepted
+#include <weavec/parts.h>
+
+void clear(std::vector<int> &pixels, std::size_t width) {
+  std::vector<std::jthread> team;
+  for (std::span<int> row : weavec::chunks(pixels, width))
+    team.emplace_back([row] { std::ranges::fill(row, 0); });
+}
+```
+
+Elements that only read what they refer to (`std::string_view`, `std::span<const int>`) are fine.
 
 ### Two threads that write
 

@@ -475,7 +475,7 @@ void b1_e(Node * WEAVEC_OWNED * head) {
   *head = m->next;
   free(m->s);
   free(m);
-// expected-error@+1 {{'p' points into what '*head' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'p' points into what 'm' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   *p = NULL;
 }
 void b2_e(Node * WEAVEC_OWNED * head) {
@@ -490,7 +490,7 @@ void b2_e(Node * WEAVEC_OWNED * head) {
   *head = m->next;
   free(m->s);
   free(m);
-// expected-error@+1 {{'p' points into what '*head' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'p' points into what 'm' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   *p = NULL;
 }
 void b3_e(Node * WEAVEC_OWNED * head, Node *WEAVEC_OWNED x) {
@@ -503,7 +503,7 @@ void b3_e(Node * WEAVEC_OWNED * head, Node *WEAVEC_OWNED x) {
     free(n->s);
     free(n);
   }
-// expected-error@+1 {{'p' points into what '*head' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'p' points into what 'n' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   *p = x;
 }
 void b4_e(Node * WEAVEC_OWNED * head) {
@@ -531,12 +531,13 @@ void b5_e(Node * WEAVEC_OWNED * head) {
   n = *head;
   *head = n->next;
   n->next = NULL;
-// expected-error@+1 {{'p' points into what '*head' owned before it was replaced [weavec-safe:stale-borrow]}}
   Node *q = *p;
   free(n->s);
   free(n);
   if (q)
+// expected-error@+1 {{'q' points into what 'n' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
     puts(q->s);
+// expected-error@+1 {{'p' points into what 'n' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   *p = NULL;
 }
 void b6_e(Node * WEAVEC_OWNED * head) {
@@ -551,7 +552,7 @@ void b6_e(Node * WEAVEC_OWNED * head) {
   *head = f->next;
   free(f->s);
   free(f);
-// expected-error@+1 {{'v' points into what '*head' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'v' points into what 'f' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   printf("%d", *v);
 }
 void a1_e(Node * WEAVEC_OWNED * head, int k) {

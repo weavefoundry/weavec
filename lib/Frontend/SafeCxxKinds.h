@@ -184,6 +184,48 @@ public:
   /// §8: the lambdas called with, or passed beside, what a lock guards that
   /// hides what it holds, whose reference parameters may name it.
   llvm::DenseSet<const clang::CXXRecordDecl *> givenHidden;
+  /// RFC 0046, amendment 62: the lambda that each closure type of the unit is
+  /// of, once one was asked for (`CxxFlow::closureGiven`).
+  std::optional<
+      llvm::DenseMap<const clang::CXXRecordDecl *, const clang::LambdaExpr *>>
+      closures;
+  /// Amendment 62: two parameters of `callee`, by their indexes: a lambda that
+  /// only reads, and an object that a thread of `callee` may change while
+  /// another calls it; or two lambdas that run at the same time.
+  struct ClosureUse {
+    const clang::FunctionDecl *callee = nullptr;
+    unsigned closure = 0;
+    unsigned other = 0;
+    bool operator==(const ClosureUse &) const = default;
+  };
+  /// The two have to be apart; `thread`, where one is given to a thread. If
+  /// `reads`, nothing of `callee` changes the other, and only what the lambda
+  /// changes matters.
+  struct ClosureNeed {
+    ClosureUse use;
+    clang::SourceLocation thread;
+    bool reads = false;
+  };
+  /// A call in `caller` gives a lambda that refers to `name`, captured at `at`,
+  /// which is, or is a part of, the other, or has that in it.
+  struct ClosureMeet {
+    ClosureUse use;
+    const clang::FunctionDecl *caller = nullptr;
+    clang::SourceLocation at;
+    std::string name;
+    /// The other is a lambda too, and one of the two may change that.
+    bool both = false;
+    /// The lambda may change it.
+    bool changes = false;
+  };
+  /// A call that passes on two parameters of its own function.
+  struct ClosurePass {
+    ClosureUse use;
+    ClosureUse from;
+  };
+  std::vector<ClosureNeed> closureNeeds;
+  std::vector<ClosureMeet> closureMeets;
+  std::vector<ClosurePass> closurePasses;
   /// RFC 0049 §3: the unit's fix planner, which a rule tells what it wants
   /// before it reports.
   FixPlanner *fixes = nullptr;
@@ -2864,6 +2906,8 @@ public:
   /// function cannot see is believed (RFC 0052 §5.2).
   /// An owner's pointers to its own blocks (a `std::vector`'s) are no views:
   /// only what is in the blocks may write.
+  /// (RFC 0053, amendment 196: `const` is shallow for a pointer to an object
+  /// with a `mutable` owner.)
   [[nodiscard]] bool writesThrough(clang::QualType type, unsigned depth = 0,
                                    Taken how = {}) {
     type = type.getNonReferenceType();
@@ -2871,7 +2915,8 @@ public:
       type = array->getElementType();
     if (type->isPointerType())
       return !type->isFunctionPointerType() &&
-             !type->getPointeeType().isConstQualified();
+             (!type->getPointeeType().isConstQualified() ||
+              mutableOwners(type->getPointeeType()));
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || erased(type))
       return false;
@@ -3626,16 +3671,80 @@ public:
       if (statement == nullptr)
         return false;
       if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement))
-        return llvm::any_of(lambda->captures(),
-                            [](const clang::LambdaCapture &capture) {
-                              return capture.getCaptureKind() ==
-                                     clang::LCK_This;
-                            }) ||
-               self(lambda->getBody(), self);
+        return capturesThis(*lambda) || self(lambda->getBody(), self);
       return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
         return self(child, self);
       });
     };
+    const bool any = anyOwnCode(record, captures);
+    return selfCaptures[record.getCanonicalDecl()] = any;
+  }
+
+  [[nodiscard]] static bool capturesThis(const clang::LambdaExpr &lambda) {
+    return llvm::any_of(lambda.captures(),
+                        [](const clang::LambdaCapture &capture) {
+                          return capture.getCaptureKind() == clang::LCK_This;
+                        });
+  }
+
+  /// RFC 0046, amendment 59: a thread (or, `results`, a `std::future`) that
+  /// `field` keeps may use the object it is in: a function of the class, or one
+  /// whose body the unit does not have, starts one with `this`.
+  [[nodiscard]] bool runsWithSelf(const clang::FieldDecl &field) {
+    const auto *record =
+        llvm::dyn_cast<clang::CXXRecordDecl>(field.getParent());
+    if (record == nullptr || !record->hasDefinition() || isLibrary(*record) ||
+        !holdsRun(field.getType()))
+      return false;
+    const bool results = !holdsThread(field.getType());
+    const auto [found, inserted] = selfStarts.try_emplace(
+        std::pair(record->getCanonicalDecl(), results), false);
+    if (!inserted)
+      return found->second;
+    const auto leads = [](const clang::Stmt *statement,
+                          const auto &self) -> bool {
+      if (statement == nullptr)
+        return false;
+      if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement))
+        return capturesThis(*lambda);
+      return llvm::isa<clang::CXXThisExpr>(statement) ||
+             llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+               return self(child, self);
+             });
+    };
+    // (What only reads a member of a plain type gives the thread a copy.)
+    const auto given = [&](const clang::Expr *argument) {
+      const clang::Expr *plain = argument->IgnoreParenImpCasts();
+      return leads(argument, leads) &&
+             (!llvm::isa<clang::MemberExpr>(plain) ||
+              holdsErased(plain->getType()) || pointerLike(plain->getType()));
+    };
+    const auto starts = [&](const clang::Stmt *statement,
+                            const auto &self) -> bool {
+      if (statement == nullptr)
+        return false;
+      if (const auto *made = llvm::dyn_cast<clang::Expr>(statement);
+          made != nullptr && !made->isTypeDependent() &&
+          future(made->getType()) == results)
+        if (const auto crossing = startOf(*made);
+            crossing.has_value() && llvm::any_of(*crossing, given))
+          return true;
+      if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement))
+        return self(lambda->getBody(), self);
+      return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+        return self(child, self);
+      });
+    };
+    const bool any = anyOwnCode(*record, starts);
+    return selfStarts[std::pair(record->getCanonicalDecl(), results)] = any;
+  }
+
+  /// `test` holds for code of a member function of `record` or for an
+  /// initializer of a member, or the unit does not have the body of one that is
+  /// not `const`.
+  template <typename Test>
+  [[nodiscard]] static bool anyOwnCode(const clang::CXXRecordDecl &record,
+                                       const Test &test) {
     const auto may = [&](const clang::FunctionDecl &written) {
       if (written.isImplicit() || written.isDeleted() ||
           written.isDefaulted() || written.isPureVirtual())
@@ -3653,21 +3762,20 @@ public:
       if (const auto *constructor =
               llvm::dyn_cast<clang::CXXConstructorDecl>(defined))
         for (const clang::CXXCtorInitializer *each : constructor->inits())
-          if (captures(each->getInit(), captures))
+          if (test(each->getInit(), test))
             return true;
-      return captures(defined->getBody(), captures);
+      return test(defined->getBody(), test);
     };
-    const bool any = llvm::any_of(
+    return llvm::any_of(
         record.getDefinition()->decls(), [&](const clang::Decl *declared) {
           if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(declared))
-            return captures(field->getInClassInitializer(), captures);
+            return test(field->getInClassInitializer(), test);
           if (const auto *generic =
                   llvm::dyn_cast<clang::FunctionTemplateDecl>(declared))
             declared = generic->getTemplatedDecl();
           const auto *written = llvm::dyn_cast<clang::FunctionDecl>(declared);
           return written != nullptr && may(*written);
         });
-    return selfCaptures[record.getCanonicalDecl()] = any;
   }
 
   /// RFC 0053, amendment 84: what `type` holds that points elsewhere are
@@ -5367,6 +5475,7 @@ private:
   /// (Nodes, so that a set stays where it is.)
   std::map<const clang::CXXRecordDecl *, OwnFields> ownFields;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfCaptures;
+  std::map<std::pair<const clang::CXXRecordDecl *, bool>, bool> selfStarts;
   Held programs;
   Held endings;
   Held uses;

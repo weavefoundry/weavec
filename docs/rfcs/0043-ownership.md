@@ -905,7 +905,7 @@ The test's slow path is a new runtime entry point
   (it passes the pointer to a function that only compares it) stops
   where it ran before.
 - **Leaks through elements are still silent**, which is where a vector of
-  owners leaks.
+  owners leaks. (No more: amendment 238.)
 - **About 2,300 more library lines**, a third budget increase in three
   RFCs, and a new Clang library to link.
 - **No speed.** This RFC makes nothing faster.
@@ -2811,6 +2811,267 @@ conversion agents reported (S7). They override the body.
      Tests: `test/Safe/ownership-table-removals.c`,
      `test/Safe/ownership-table-filters.c`, `test/Guards/table-remove.c`,
      `test/Guards/table-remove-pointers.c`, `test/Guards/table-filters.c`.
+230. **An owner in its own block.** (2026-12-29) `n->next = n;`, and
+     `l->head->next = l->head;`, move an owner into the block that it points to.
+     Nothing outside owns that block then, and nothing can release it: an
+     `owner-leak`, where it was accepted before. The place has to be reached
+     from the owner through owners alone: `n->prev->next = n;`, with a `prev`
+     that is a reference, stores it elsewhere.
+
+     Test: `test/Safe/ownership-own-block.c`.
+231. **A pointer to a node that is then linked.** (2026-12-29) `next = made;
+     add_child(at, made); at = next;` was an error where the body of `add_child`
+     shows that it stores the block: `made` went on as a borrow of what `at`
+     owns (amendment 50), and `next`, which had the same block, was ended with
+     the move. It goes on as `made` does, and so does a pointer into the block,
+     or below it if the function releases nothing and is given one place to put
+     it. Where the function stores the block with some results only, a test of
+     the result says so for both.
+
+     - A function that finds the place with a cursor stores the block below what
+     the cursor started from, also where the cursor's type does not say that it
+     points to owners: `struct node **at = &l->head; while (*at) at =
+     &(*at)->next; *at = n;`.
+
+     - A pointer that may be one of several nodes of the list (`k = c ? l->head
+     : l->head->next;`) stays after such a call.
+
+     Test: `test/Safe/ownership-node-linked.c`.
+232. **A pointer that may be into what is given away beside it.** (2026-12-29)
+     `k = c ? n : NULL; add(k, n);`: the call gives `n` away, and `k` may point
+     to the same block, which the callee may release before it reads it through
+     `k`. It was `owner-moved` only where `k` was `n`, or below it, on every
+     path. Test: `test/Safe/ownership-given-beside.c`.
+233. **One object, given twice.** (2026-12-29) `big_add(&a, &a, &b)` was
+     `call-alias` wherever the callee changes what the first owns. If the callee
+     is a function of the file, its body is read again with both parameters as
+     one object: what it read through the one ends where it changes the other.
+     If nothing it then does is an error, neither is the call; if something is,
+     the error is still at the call, and its note says what goes wrong in the
+     callee ("in 'add', where both are one object, …"). A comparison of the two
+     in the callee (`if (to == from) return;`) is taken as true there. The same
+     is asked of two arguments that may be one object and of which neither may
+     own the other. Tests: `test/Safe/ownership-one-object-twice.c`,
+     `ownership-one-object-compared.c`, `ownership-one-element-twice.c`.
+234. **A place that is filled again after a call that is given text.**
+     (2026-12-29) `free(it->name); it->name = dup_text(new_name, n);` in one
+     function: a released place may be filled again where nothing between can
+     read it, and a call of another file's function may. One
+     that is given only numbers and text (a `const char *` that is not into the
+     block) gets no way to the place from its caller; it may still have one of
+     its own (a global). The compiler stores null in the place before the call,
+     as RFC 0062 §5 does, so that such a function finds null there. Test:
+     `test/Guards/slot-emptied-for-calls.c`.
+235. **What a second pointer leads to.** (2026-12-29) `struct vec *v = b->v;
+     const int *q = v->at; clear(b->v); use(*q);`: the borrow `q` was read
+     through `v`, a pointer that was itself read from the place that the call is
+     given. It ended only for calls that were given `v`, or what owns what `v`
+     points to. It ends too where the call is given a pointer that is known to
+     lead to what `v` does. Where it only may, the compiler says nothing, and
+     RFC 0062 holds the block when the program runs. Tests:
+     `test/Safe/ownership-through-a-second.c`,
+     `ownership-two-that-may-be-one.c`.
+236. **Places given as sums.** (2026-12-29) A function whose only owners were
+     behind arguments such as `p->vecs + i`, or `c ? a : b`, was not read at
+     all, as one that touches none. Test: `test/Safe/ownership-sums-given.c`.
+237. **An owner taken out of the block that is replaced.** (2026-12-29)
+     `e->child = n->edges[0].child; free(n->edges[0].label); free(n->edges);
+     free(n);`, where `n` is `e->child`: what a tree does when a node has one
+     child left. The assignment replaced the block of `n` while an array that
+     this owns still had the new one. It is accepted where what is assigned was
+     read from that array: the block that was in the place is then the local's,
+     with everything that points into it, and the element is one that was taken
+     out. Tests: `test/Safe/ownership-child-taken.c`,
+     `ownership-first-element-taken.c`, `ownership-first-pointer-taken.c`.
+
+     It also means that a stale use of what pointed into the old block is now
+     said to be after the release, where it is one, and not after the
+     assignment.
+238. **Leaks of a table of owners.** (2026-12-29) `free(v->names);` where
+     `names` is a `char *WEAVEC_OWNED *` and no loop released its elements was
+     silent (the drawback "leaks through elements are still silent"), and is
+     `owner-leak`: "the elements of 'v->names' may still own blocks when
+     'v->names' is released". An array of structs with owners was already asked. A release of one element, in a loop or not, answers it:
+     the rules do not count. Test: `test/Safe/ownership-names-released.c`.
+239. **Elements of an array that is a member.** (2026-12-29) `free(n->kids[0]);
+     free(n->kids[1]); free(n);`: each was to be cleared (`owner-slot`), since
+     the rules knew only that some element of `kids` was released. An element
+     that a constant names is a place of its own here: it need not be cleared if
+     its block goes next, unless something may read it before (an element that a
+     variable names, a loop, a pointer to the array). And `n->kids[i]` is not
+     taken for `n->name`, two members of one object. Tests:
+     `test/Safe/ownership-array-members-end.c`,
+     `ownership-members-of-one-type.c`.
+240. **A test after the scope.** (2026-12-29) `struct node *last; { struct node
+     *made = make(); append(l, made); last = made; } if (last) remove_node(l,
+     last); return last->v;` was accepted. The flow knew `last` as a copy of
+     `made` (amendment 121), and a test of the one says what the other holds;
+     `made` was gone, a local that is gone owns nothing, and so the branch in
+     which `last` is not null was taken to be one that never runs, with
+     everything in it. What the flow says of a local ends with its scope, and
+     copies of it stay copies of each other. A generated program found it. Test:
+     `test/Safe/ownership-kept-past-the-scope.c`.
+241. **What a returned block was made of.** (2026-12-29) `struct expr *e =
+     binary('+', left, right); left->parent = e;`, where the body of `binary`
+     stores `left` in the block that it returns: `left` was moved, and a use of
+     it was `owner-moved`. Amendment 50 follows a block that a call stores below
+     one of its arguments, and does so for the result too: the local is a borrow
+     of the place that the result was assigned to, `e`, from then on, as after
+     `e->left = left;`, and so is what pointed into its block, if the call
+     releases nothing. `return l;`, a call of another such function, and
+     `push(list, binary(op, l, r))` are followed. If the function may release
+     the block and return null, the local may be used where a test has shown
+     that the result is not null, and the error elsewhere says so.
+
+     A parameter of a function that returns an owner may be declared
+     `WEAVEC_OWNED WEAVEC_ESCAPES` (amendment 100): its block is then below
+     another argument, or below what is returned, whenever that is not null.
+     (With a result of null, nothing is said of it, in every such function: a
+     caller tests the result first.) The file that defines the function is
+     checked for it, and `weavec fix` writes it where that file shows it. Not
+     followed: a block that two assignments moved within the new one. (Where in
+     the new block it is: amendment 242.) Tests:
+     `test/Safe/ownership-made-of.c`, `ownership-made-of-wrong.c`,
+     `ownership-made-of-inside.c`, `ownership-made-of-declared.c`.
+242. **Where in the block it is.** (2026-12-29) After amendment 241, `m` was
+     somewhere below `w = pair(m, k)`, and `w->next = NULL;` or `cut(m)` ended
+     it. The summary of `pair` now has the member of the new block that holds
+     each parameter, if that is the same on every path, and the caller reads the
+     call as the assignment `w->first = m`: with that it follows each block as
+     if the function had been written out, and a change of another member ends
+     nothing. A result that is the parameter itself (`return n;`) makes the two
+     locals names of one block. Where the place is not known, `m` is below `w`
+     and no name of `*w`, which it was (a use of a released block was accepted
+     in `drop(w->kids); m->v`). Test: `test/Safe/ownership-made-where.c`.
+243. **What may be the node that is taken out.** (2026-12-29) `first = l->head;
+     list_remove(l, n); first->v`, where `list_remove` takes `n` out of the list
+     and frees it: `n` may be the first node, and the use was accepted (a trap
+     in the checked build, the block's own bytes in a fast one). After such a
+     call every borrow of a place that holds a pointer to such a node is ended,
+     as one of what a node owns is (amendment 70), unless it cannot be `n`: it
+     is above `n` (`n = first->next`), in another list as the places say, or a
+     test found the two different (`if (first != n)`), neither has another value
+     since, and the function releases no node that `n` led to. The members of a
+     node that a function empties before it releases it are recorded for that. A
+     function that gives its parameter to a call which stores it below what it
+     returns, and returns that or a call that is given it (`N *a = wrap(n);
+     return wrap(a);`), keeps its parameter below its result (`WEAVEC_ESCAPES`
+     on an owner: amendment 241). Tests: `test/Safe/ownership-node-taken-out.c`,
+     `ownership-made-of-made.c`.
+244. **What was after a node that is taken out with all below it.** (2026-12-29)
+     `next = n->next; list_remove(l, n); n = next;`, the way C walks a list from
+     which it removes: amendment 141 followed it where the function releases one
+     node, and not where a node owns others of its type (`free_tree(n->kids)`),
+     because by the types those could be `next`. A function *passes a link on*
+     if all that its body does with `n->next` is to test it, to store it in
+     another place (at once, or from a local that has nothing else) and to
+     assign null to it, stores no other node in a link of that name, and gives
+     `n` only to what takes it or reads it. What the link had when the function
+     was called is then where the node was, and no pointer reached through `n`
+     that the function releases is that one: only what it reached otherwise, by
+     the types, may be. What a function with one pointer and no global or result
+     to take others from releases was reached through that pointer, however it
+     walks (`while (n) { next = n->next; free(n); n = next; }`). A borrow whose
+     owner another pointer names (amendment 235) is asked for as every other is:
+     whether the call releases it. Test:
+     `test/Safe/ownership-links-passed-on.c`.
+245. **What a call leaves alone, above a node and beside it.** (2026-12-29)
+     Amendment 243 took a local that is *above* a node (that the node was
+     reached from through a link) to outlast its release. Four things were not
+     known. (a) A local that is null on every path but the one that gives it a
+     node (`best = NULL; while (n) { if (…) best = n; n = n->next; }`) is above
+     what `n` goes to, for null is no node. (b) Two locals that may point into
+     one block (`k = j;`, `T **p = &n->next;`, `int *v = &n->v;`, or two that
+     were read from one place) are *level*: neither outlasts the other, whatever
+     is above whom, until a comparison says that they are two. Where that was
+     not asked, `if (c) j = k; list_remove(l, k); j->v` was accepted. (c) A
+     copy, `n = next;`, is above what `next` was, and where a call puts `next`
+     in the place of the node that it took out, `next` is below what the node
+     was below. (d) A place that is named through a local (`n->kids`, where `n`
+     is `l->head`) is below what the local is below, and a call that changes
+     only what it names there (`clear_children(n)`) leaves what points to other
+     members of `n`'s block. Test: `test/Safe/ownership-beside-a-node.c`.
+246. **A node that was found, and is then taken out.** (2026-12-29) `best =
+     l->head; while (n) …; while (*p != best) p = &(*p)->next; *p = best->next;
+     best->next = NULL; free_node(best);`: a local that is compared with `*p`
+     and whose link is then stored there is a node that the function takes out
+     (amendment 70), wherever it was read from, and so borrows until then; so
+     does each local that it was copied from or to. What was saved of its link
+     (amendment 150) is where the node was, no matter that the saving local may
+     own. A function that takes a node out may return it, `T *t = detach(l,
+     n);`: `n` then points to what `t` has, where every path returns it, and is
+     followed from there. It was taken to stay where it was, so that a use of
+     `n` after `free_node(t)` was accepted. A link that such a function passes
+     on (amendment 244) stays, too: `next = n->next; t = detach(l, n);`. Not
+     followed: a function that returns the node by another name, `t = *p; *p =
+     t->next; return t;`, for which `next` ends. Test:
+     `test/Safe/ownership-found-and-taken.c`.
+247. **What may be a node that a call returns.** (2026-12-29) `k = l->head; t =
+     detach(l, n);`: `k` may be `n`. After amendment 243 it ended there. Where
+     the body of `detach` shows that it returns `n` on every path and releases
+     nothing, `k` points into the list or to what `t` has, and ends when `t` is
+     released. And a node that was found in the list of one parameter is not in
+     the list of another, `a->head` and `b->head`: where the caller gives one
+     list as both, the block waits for a sweep (RFC 0062). Test:
+     `test/Safe/ownership-found-and-taken.c`.
+248. **Elements that a function gives to its caller.** (2026-12-29) `return
+     v->at[--v->n];`, or the same through a local, was not among the owners that
+     a function changes (amendment 39), nor was what it stores in another place
+     (`o->at[o->n++] = v->at[--v->n];`): only assignments, copies of structs and
+     what calls take were. So `p = v->at[v->n - 1]; free(pop(v)); p->count` was
+     accepted where the file shows `pop`, and `while (v->n > 0) free(pop(v));
+     free(v->at);` was an error of amendment 238. Both are changes now. A count
+     that a statement of the loop lowers, `v->n--; free(v->at[v->n]);`, is
+     lowered as one in the index is (amendment 136), so that the array may be
+     released after the loop. Test: `test/Safe/ownership-popped-elements.c`.
+249. **What a call takes over, beside what a pointer refers to.** (2026-12-29)
+     `p = v->at[0]; push(v, x); p->count`: after the call `p` was also a borrow
+     of `x`, which `push` took, and ended with it. A block that a function takes
+     over is below its other arguments then, or gone: `p` is below those as
+     before. Where the function may release the block (`if (full(v)) free(x);`),
+     its type said that `p` may point to it. It does not: nothing but the
+     caller's local pointed to the block, unless the function stored something
+     in it first (`x->next = v->head; v->head = NULL; free(x);`), through a
+     local that points into it as well. What the function releases of its other
+     arguments counts as before. Test: `test/Safe/ownership-taken-beside.c`.
+250. **The address of an owner that a function changes.** (2026-12-29) `p =
+     head; push(&head, n); p->v`: a function that is given the address of an
+     owner ended every borrow below it, as if it had released the block. It is
+     now read as one that is given the struct (amendment 135): where its body,
+     which the unit has, releases nothing that `p` may point to, `p` stays. And
+     what a function stores through a local of the type `T **` (`p = &l->head;
+     while (*p) p = &(*p)->next; *p = n;`) was not among what it changes, so
+     that `l->head`, null before, was null after the call too, and `l->head =
+     other;` lost a list with no error. It may hold a block then. Test:
+     `test/Safe/ownership-pushed-before.c`.
+251. **A part of a node that a call stores.** (2026-12-29) `s = n->name; push(v,
+     n); s[0]`: amendment 231 follows `s` below `v` where the call releases
+     nothing, which a table that grows does (`realloc`). It is enough that the
+     call releases nothing that `s` may point to, by the types. The part may
+     also leave the node on the way, to a global of the program or in what the
+     call returns (`t = n->name; n->name = NULL; push(v, n); return t;`): `s`
+     followed the node then, and was accepted after `free(t)`, where the call
+     released nothing. It ends there now. Test:
+     `test/Safe/ownership-parts-pushed.c`.
+252. **The array of a table that is replaced.** (2026-12-29) `the = intern(&t,
+     text, n); … s = intern(&t, text, n); if (s == the)`, where `intern` may
+     grow the table: a new array is made, the nodes move over to it, and
+     `free(t->slots)` releases the old one. By amendment 180 a release may be of
+     a larger object than its type says, which the released one begins
+     (`free(&r->base)`), and a node begins with a pointer to a node, so the
+     release of an array of pointers was taken for one of a node, and each
+     borrow ended. A block that is released through a pointer to pointers is an
+     array of pointers: a struct's first member that is one owns no block at its
+     own address. Test: `test/Safe/ownership-table-replaced.c`.
+253. **An index that a function computes.** (2026-12-29) `e->next =
+     t->slots[slot(key)]; t->slots[slot(key)] = e;`: the two name one place if
+     `slot` gives the same number twice, and it was not known to. It does if the
+     file has the function, and all that its body reads is its parameters, its
+     own locals and constants, each of them a number, and it calls only such
+     functions. Its arguments are the same if nothing between the two may change
+     what they read, as for an index that is written out. A function that reads
+     a global, a `static` local or memory is as before: the index goes into a
+     local. Test: `test/Safe/ownership-computed-index.c`.
 
 ## Measured gates
 

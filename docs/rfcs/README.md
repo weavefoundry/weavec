@@ -125,5 +125,6 @@ decision is a new RFC that supersedes the relevant section.
 | [0072](0072-elements-that-are-borrowed.md) | Elements that are borrowed | Accepted |
 | [0073](0073-coroutines.md) | Coroutines | Accepted |
 | [0074](0074-iterators-that-may-be-the-end.md) | Iterators that may be the end | Accepted |
+| [0075](0075-loops-in-several-threads.md) | Loops in several threads | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

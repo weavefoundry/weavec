@@ -756,6 +756,25 @@ building it and from what S0 and the gates found. They override the body.
     (506 against 397). RFC 0044's port and the Safe C port are 1.21 and
     1.22 times Clang with the heap at parity. The gates of §10 that compare
     with Clang are reported below as measured.
+16. **Threads that start and end (§4).** (2026-12-30) A thread that ended gave
+    its block of entries back as a fresh mapping of 12 MB, and the next one
+    touched it again: with its cache, its alternate stack and what it was
+    started with, a thread cost the kernel eight changes of the address space,
+    under one lock for all threads, and some 30 page faults. A call that starts
+    three threads and joins them took 430 µs, and 73 µs without WeaveC.
+
+    The runtime keeps up to 16 of each of the three small mappings for the
+    threads that start next. A thread knows the highest pool that it used
+    (`usedPools`); if that is 64 or less, its block of entries has those zeroed
+    and stays mapped, and a thread's end looks at no other pool. Its stale slots
+    are never read, and the sweep does not see them (6). A thread that used more
+    pools gives the memory back as before.
+
+    The unwinder asked the system for the alternate stack whenever the frame
+    register held no frame, as it does in a library without frame pointers. It
+    asks only while it runs on one.
+
+    The same call takes 81 µs. Test `entries-of-ended-threads` of `rt_test`.
 
 ## Measured gates
 

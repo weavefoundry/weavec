@@ -46,7 +46,7 @@ void another_between(struct map *m, struct map *other,
   for (int i = 0; i < m->cap && i < n; i++)
     to[i] = m->slots[i]; // expected-error {{'m->slots[i]' is moved out and still holds the pointer}}
   m = other;
-  free(m->slots);
+  free(m->slots); // expected-error {{the elements of 'other->slots' may still own blocks when 'other->slots' is released: 'other->slots[i]'}}
   m->slots = NULL;
   m->cap = 0;
 }

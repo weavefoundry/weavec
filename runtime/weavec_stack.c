@@ -153,8 +153,11 @@ static unsigned unwindIn(uintptr_t *frames, unsigned max, uintptr_t fp,
   int skipping = pc == 0;
   if (pc != 0 && max != 0)
     frames[count++] = pc;
-  /* A frame on the signal stack the thread runs on (a handler's). */
-  if (!within(&own, fp)) {
+  /* A frame on the signal stack the thread runs on (a handler's). (While this
+   * function is on the thread's own stack, `fp` is no frame: code without
+   * frame pointers left something else in the register.) */
+  if (!within(&own, fp) &&
+      !within(&own, (uintptr_t)__builtin_frame_address(0))) {
     stack_t alternate;
     if (sigaltstack(NULL, &alternate) == 0 &&
         (alternate.ss_flags & SS_ONSTACK) != 0) {

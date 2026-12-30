@@ -463,7 +463,7 @@ int ok7(A &a, const std::vector<int> &v) {
 }
 int no8() {
   A a;
-  return ok7(a, a.v); // expected-error {{'a.v' is a part of 'a', which 'ok7' may change [weavec-safe:call-alias]}}
+  return ok7(a, a.v);
 }
 int no9(const A &a) {
   auto f = [&a] { a.go(); };

@@ -68,20 +68,28 @@ struct Rec {
 class Table {
   std::unordered_map<std::string, Rec> byKey;
   std::vector<Rec> all;
+  int last = 0;
   void remove(std::unordered_map<std::string, Rec>::iterator it) {
-    byKey.erase(it);
+    byKey.clear();
+    last = it->second.n;
   }
-  void drop(std::vector<Rec>::iterator it) { all.erase(it); }
+  void drop(std::vector<Rec>::iterator it) {
+    all.clear();
+    last = it->n;
+  }
   void touch(Rec &r) {
-    ++r.n;
     all.push_back(r);
     byKey.erase("");
+    ++r.n;
   }
   void add(const Rec &r) {
-    all.push_back(r);
     byKey.erase("");
+    all.push_back(r);
   }
-  void addName(std::string_view s) { all.push_back(Rec{std::string(s)}); }
+  void addName(std::string_view s) {
+    all.clear();
+    all.push_back(Rec{std::string(s)});
+  }
 
 public:
   bool removeKey(const std::string &k) {

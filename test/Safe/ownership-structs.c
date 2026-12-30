@@ -200,10 +200,18 @@ void run_reads(struct pair *WEAVEC_COUNTED_BY(n) p, size_t n, size_t i, size_t j
   p[i].a = NULL;
   p[j].a = NULL;
 }
+// (One of the program's that is given only text may read more through a global:
+// the slot is null while it runs. RFC 0043, amendment 234.)
 void released(const char *WEAVEC_NULL_TERMINATED what);
 void run_calls(struct pair *WEAVEC_COUNTED_BY(n) p, size_t n, size_t i) {
-  free(p[i].a); // expected-error {{'p[i].a' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  free(p[i].a);
   released("a");
+  p[i].a = NULL;
+}
+void changed(struct pair *p);
+void run_gives(struct pair *WEAVEC_COUNTED_BY(n) p, size_t n, size_t i) {
+  free(p[i].a); // expected-error {{'p[i].a' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
+  changed(p);
   p[i].a = NULL;
 }
 // (A library function that is given only text reads nothing else.)

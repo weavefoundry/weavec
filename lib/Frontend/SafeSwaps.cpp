@@ -1,4 +1,4 @@
-//===- SafeSwaps.cpp - Functions that exchange two objects ------*- C++ -*-===//
+//===- SafeSwaps.cpp - Exchanges and links to owners ------------*- C++ -*-===//
 //
 // Part of WeaveC, under the Apache License v2.0 with LLVM Exceptions.
 // See LICENSE for license information.
@@ -10,7 +10,7 @@
 // one. A function that only copies what two parameters point to between them
 // and its locals, each part to the same part, is right for one object too: each
 // of its owners has one place, and what was there is there again (RFC 0043,
-// amendment 212).
+// amendment 212). And a node that is told which one owns it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -20,6 +20,7 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/Stmt.h"
+#include "clang/Basic/Builtins.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -173,6 +174,118 @@ bool exchanges(const clang::CallExpr &call, unsigned one, unsigned other,
              first.getType()->getPointeeType(),
              second.getType()->getPointeeType()) &&
          Exchange(first, second, ast).only(definition->getBody());
+}
+
+static const clang::ValueDecl *named(const clang::Expr *value) {
+  const auto *reference = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
+      value == nullptr ? nullptr : value->IgnoreParenCasts());
+  return reference == nullptr ? nullptr : reference->getDecl();
+}
+
+llvm::SmallVector<const clang::FieldDecl *, 2>
+sparedLinks(const clang::FunctionDecl &function) {
+  llvm::SmallVector<const clang::FieldDecl *, 2> spared;
+  if (function.getNumParams() != 1 || !function.getReturnType()->isVoidType() ||
+      function.getASTContext().getLangOpts().CPlusPlus)
+    return spared;
+  const clang::ParmVarDecl *given = function.getParamDecl(0);
+  const clang::QualType type = given->getType();
+  const clang::RecordDecl *record =
+      type->isPointerType() ? type->getPointeeType()->getAsRecordDecl()
+                            : nullptr;
+  record = record == nullptr ? nullptr : record->getDefinition();
+  if (record == nullptr)
+    return spared;
+  llvm::SmallVector<const clang::ValueDecl *, 4> mentioned;
+  bool walks = false;
+  bool releases = false;
+  forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each))
+      mentioned.push_back(member->getMemberDecl());
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+    const clang::FunctionDecl *callee =
+        call == nullptr ? nullptr : call->getDirectCallee();
+    if (callee == nullptr || call->getNumArgs() != 1)
+      return;
+    const clang::Expr *argument = call->getArg(0)->IgnoreParenCasts();
+    if (callee->getCanonicalDecl() == function.getCanonicalDecl())
+      walks = walks || llvm::isa<clang::MemberExpr>(argument);
+    else
+      releases =
+          releases ||
+          (named(argument) == given &&
+           (callee->getMemoryFunctionKind() == clang::Builtin::BIfree ||
+            (callee->getNumParams() == 1 &&
+             hasAnnotation(annotationsOf(callee->getParamDecl(0)->getType(),
+                                         function.getASTContext()),
+                           OwnedAnnotation))));
+  });
+  if (!walks || !releases)
+    return spared;
+  for (const clang::FieldDecl *field : record->fields())
+    if (clang::ASTContext::hasSameUnqualifiedType(field->getType(), type) &&
+        !llvm::is_contained(mentioned, field))
+      spared.push_back(field);
+  return spared;
+}
+
+bool storesReference(const clang::BinaryOperator &assign,
+                     const clang::FunctionDecl &function) {
+  const auto *link =
+      llvm::dyn_cast<clang::MemberExpr>(assign.getLHS()->IgnoreParens());
+  const clang::ValueDecl *owner = named(assign.getRHS());
+  const clang::ValueDecl *part =
+      link == nullptr || !link->isArrow() ? nullptr : named(link->getBase());
+  if (assign.getOpcode() != clang::BO_Assign || owner == nullptr ||
+      part == nullptr || owner == part)
+    return false;
+  const clang::ASTContext &ast = function.getASTContext();
+  if (llvm::any_of(
+          ast.getTranslationUnitDecl()->decls(), [&](const clang::Decl *each) {
+            const auto *other = llvm::dyn_cast<clang::FunctionDecl>(each);
+            return other != nullptr && other->isThisDeclarationADefinition() &&
+                   llvm::is_contained(sparedLinks(*other),
+                                      link->getMemberDecl());
+          }))
+    return true;
+  const auto owns = [&](clang::QualType type) {
+    return hasAnnotation(annotationsOf(type, ast), OwnedAnnotation);
+  };
+  // (`owner = made(…, part, …)`, which takes it.)
+  const auto takes = [&](const clang::Expr *value) {
+    const auto *call =
+        value == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::CallExpr>(value->IgnoreParenCasts());
+    const clang::FunctionDecl *callee =
+        call == nullptr ? nullptr : call->getDirectCallee();
+    return callee != nullptr &&
+           llvm::any_of(llvm::zip(call->arguments(), callee->parameters()),
+                        [&](const auto &each) {
+                          const auto &[argument, parameter] = each;
+                          return named(argument) == part &&
+                                 owns(parameter->getType());
+                        });
+  };
+  bool below = false;
+  forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+    if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each)) {
+      for (const clang::Decl *local : declared->decls())
+        if (local == owner)
+          below = below || takes(llvm::cast<clang::VarDecl>(local)->getInit());
+      return;
+    }
+    const auto *other = llvm::dyn_cast<clang::BinaryOperator>(each);
+    if (other == nullptr || other->getOpcode() != clang::BO_Assign)
+      return;
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(other->getLHS()->IgnoreParens());
+    below = below ||
+            (named(other->getLHS()) == owner && takes(other->getRHS())) ||
+            (member != nullptr && named(member->getBase()) == owner &&
+             named(other->getRHS()) == part && owns(member->getType()));
+  });
+  return below;
 }
 
 } // namespace weavec::frontend

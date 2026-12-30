@@ -73,6 +73,7 @@ constexpr llvm::StringLiteral UnsafeBlock = "unsafe-block";
 constexpr llvm::StringLiteral BadAnnotation = "bad-annotation";
 constexpr llvm::StringLiteral NotModeled = "not-modeled";
 constexpr llvm::StringLiteral ThreadShare = "thread-share";
+constexpr llvm::StringLiteral ThreadLent = "thread-lent";
 } // namespace rule
 
 /// RFC 0046 §4: whether the initializer of a global with static storage
@@ -2435,6 +2436,60 @@ public:
     kinds.fixes = bounds.fixes;
   }
 
+  /// RFC 0046, amendment 62: the lambdas that a call gives a function whose
+  /// threads may change, at the same time, what they read.
+  void checkClosures() {
+    std::vector<CxxKinds::ClosureNeed> needs = kinds.closureNeeds;
+    // (What a function needs of two of its parameters that it passes on, its
+    // callers have to give it.)
+    for (std::size_t next = 0; next < needs.size(); ++next)
+      for (const CxxKinds::ClosurePass &pass : kinds.closurePasses)
+        if (pass.use == needs[next].use &&
+            llvm::none_of(needs, [&](const CxxKinds::ClosureNeed &each) {
+              return each.use == pass.from && each.reads == needs[next].reads;
+            }))
+          needs.push_back({.use = pass.from,
+                           .thread = needs[next].thread,
+                           .reads = needs[next].reads});
+    for (const CxxKinds::ClosureMeet &meet : kinds.closureMeets) {
+      const auto need =
+          llvm::find_if(needs, [&](const CxxKinds::ClosureNeed &each) {
+            return each.use == meet.use && (!each.reads || meet.changes);
+          });
+      if (need == needs.end())
+        continue;
+      const std::string callee = meet.use.callee->getNameAsString();
+      const clang::PresumedLoc place =
+          ast.getSourceManager().getPresumedLoc(meet.caller->getLocation());
+      const ErrorOwner owner{.name = meet.caller->getQualifiedNameAsString(),
+                             .file = place.isValid() ? place.getFilename() : "",
+                             .line = place.isValid() ? place.getLine() : 0,
+                             .function = meet.caller};
+      bounds.owner(&owner);
+      std::string message = "the lambda ";
+      std::string note = "a thread is given one of the two here; ";
+      if (meet.both) {
+        message += "uses " + meet.name + ", which the other that '" + callee;
+        message += "' runs at the same time uses too, and one of them may "
+                   "change it";
+        note += "let each change what is its own, and join the results after "
+                "the call";
+      } else {
+        message += meet.changes ? "may change " : "reads ";
+        message += meet.name + ", which a thread of '" + callee;
+        message += need->reads ? "' may be reading at the same time"
+                               : "' may be changing at the same time";
+        note += meet.changes
+                    ? "let the lambda return its result, or change "
+                    : "read what the lambda needs before the call of '";
+        note += meet.changes ? meet.name + " after the call"
+                             : callee + "', and capture that by value";
+      }
+      report(meet.at, rule::ThreadLent, message, need->thread, note);
+      bounds.owner(nullptr);
+    }
+  }
+
   /// RFC 0046, amendment 49: the classes with virtual functions whose derived
   /// classes the unit took to be safe to send or share, and those that it
   /// derives and that are not.
@@ -4779,8 +4834,8 @@ private:
     }
     CxxKinds kinds(ast);
     // (`std::ranges::find` is an object with nothing in it.)
-    if (object != nullptr && !(isLibrary(*callee) && method != nullptr &&
-                               method->getParent()->isEmpty())) {
+    if (object != nullptr && (!isLibrary(*callee) || method == nullptr ||
+                              !method->getParent()->isEmpty())) {
       const clang::QualType type = object->getType()->isPointerType()
                                        ? object->getType()->getPointeeType()
                                        : object->getType();
@@ -5177,8 +5232,10 @@ void checkCxx(clang::ASTContext &ast, bool unitSafe, SafeUnit &unit,
               const RuleReport &report, const BoundsRules &bounds) {
   CxxUnit rules(ast, unitSafe, unit, report, bounds);
   rules.TraverseDecl(ast.getTranslationUnitDecl());
-  if (threadRules)
+  if (threadRules) {
     rules.recordDerived();
+    rules.checkClosures();
+  }
 }
 
 } // namespace weavec::frontend

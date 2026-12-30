@@ -465,7 +465,10 @@ struct Fixer {
           continue;
         // (RFC 0061 amendment 49: a member that another file steps.)
         if (fix.aspect == "owned" &&
-            !unitOf("stepped " + fix.declaration).empty())
+            (!unitOf("stepped " + fix.declaration).empty() ||
+             // (Amendment 55: or that the function that releases such a struct
+             // leaves alone.)
+             !unitOf("spared " + fix.declaration).empty()))
           continue;
         if ((fix.level != "choice" || shown(fix, late)) &&
             !withdrawn.contains(keyOf(fix)) && !applied.contains(keyOf(fix)) &&

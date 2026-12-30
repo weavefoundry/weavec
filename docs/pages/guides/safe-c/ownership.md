@@ -432,6 +432,35 @@ struct item *add(struct item *list WEAVEC_LIFETIMEBOUND, int type) {
 
 The file that defines `append` is checked for it: the block must be below another parameter on every path, whatever the function returns. In one file, the compiler sees this without the annotation.
 
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not accept this for a block that is stored in the one that the function returns, as in the next example.
+<!-- /since -->
+
+The same two words are for a function that builds a node out of others and returns it. The caller can go on using them, unless the result is null, and so tests that first:
+
+```c accepted
+struct expr {
+  int op;
+  struct expr *WEAVEC_OWNED left, *WEAVEC_OWNED right;
+  struct expr *parent;
+};
+
+struct expr *WEAVEC_OWNED binary(int op,
+                                 struct expr *WEAVEC_OWNED WEAVEC_ESCAPES left,
+                                 struct expr *WEAVEC_OWNED WEAVEC_ESCAPES right);
+
+struct expr *WEAVEC_OWNED sum(struct expr *WEAVEC_OWNED left,
+                              struct expr *WEAVEC_OWNED right) {
+  struct expr *e = binary('+', left, right);
+  if (!e)
+    return NULL;
+  left->parent = e;
+  right->parent = e;
+  return e;
+}
+```
+
 A struct that lives on the stack and holds a borrowed pointer, such as a cursor over some text, marks the field `WEAVEC_BORROWED`:
 
 ```c accepted
