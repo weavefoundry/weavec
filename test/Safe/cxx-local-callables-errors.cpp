@@ -129,23 +129,23 @@ int no5() {
   return f(3);
 }
 int no6(Node &root) {
-  std::function<void(Node &, const std::string &)> w =
-      [&](Node &n, const std::string &s) {
+  std::function<void(Node &, std::string_view)> w =
+      [&](Node &n, std::string_view s) {
         n.name += "x";
         n.value += static_cast<int>(s.size());
       };
-  w(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change [weavec-safe:call-alias]}}
+  w(root, root.name); // expected-error {{'root.name' points into 'root', which the lambda may change [weavec-safe:call-alias]}}
   return 0;
 }
 int no9(Node &root) {
   std::vector<Node *> order;
   std::function<void(Node &)> go = [&](Node &n) {
     order.push_back(&n); // expected-error {{the address of 'n' is kept by 'push_back', and 'no9' only borrows it [weavec-safe:escape]}}
-    for (auto &k : n.kids) // expected-error {{the loop over 'n.kids' continues after the call of 'go', which changes 'n' [weavec-safe:stale-borrow]}}
-      go(*k); // expected-error {{'go' was taken from 'n' before the call of 'go', which changes 'n' [weavec-safe:stale-borrow]}} expected-error {{'go' may change 'n', which is passed with it [weavec-safe:call-alias]}}
+    for (auto &k : n.kids)
+      go(*k); // expected-error {{'go' was taken from 'n.kids' before the call to the lambda, which may change what 'n.kids' owns [weavec-safe:stale-borrow]}} expected-error {{'go' points into 'n.kids', which the lambda may change through '*k' [weavec-safe:call-alias]}}
   };
   go(root);
-  return static_cast<int>(order.size()); // expected-error {{'order' was taken from 'root' before the call to 'operator()', which may change what 'root' owns [weavec-safe:stale-borrow]}}
+  return static_cast<int>(order.size()); // expected-error {{'order' was taken from 'root' before the call to the lambda, which may change what 'root' owns [weavec-safe:stale-borrow]}}
 }
 int no10(int n) {
   std::vector<int> v{1};
@@ -633,18 +633,18 @@ struct Node {
   std::vector<std::unique_ptr<Node>> kids;
 };
 void no11(Node &root) {
-  auto set = [](Node &n, const std::string &name) {
+  auto set = [](Node &n, std::string_view name) {
     n.name.clear();
     n.value = static_cast<int>(name.size());
   };
-  set(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change [weavec-safe:call-alias]}}
+  set(root, root.name); // expected-error {{'root.name' points into 'root', which the lambda may change [weavec-safe:call-alias]}}
 }
 void no12(Node &root) {
-  auto set = [](Node &n, const std::string &name) {
+  auto set = [](Node &n, std::string_view name) {
     n = Node();
     n.value = static_cast<int>(name.size());
   };
-  set(root, root.name); // expected-error {{'root.name' is a part of 'root', which 'operator()' may change [weavec-safe:call-alias]}}
+  set(root, root.name); // expected-error {{'root.name' points into 'root', which the lambda may change [weavec-safe:call-alias]}}
 }
 int no13(int n) {
   std::vector<int> v{1};

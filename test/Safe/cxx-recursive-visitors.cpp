@@ -104,8 +104,8 @@ void changesListed(std::vector<std::string> &all) {
   };
   for (std::string &one : all) {
     const std::string_view text = one;
-    visit(one); // expected-error {{'visit' was taken from 'all' before the call to 'operator()', which may change what 'all' owns [weavec-safe:stale-borrow]}} // expected-error {{'visit' points into 'all', which 'operator()' may change through 'one' [weavec-safe:call-alias]}}
-    use(text); // expected-error {{'text' was taken from 'all' before the call to 'operator()', which may change what 'all' owns [weavec-safe:stale-borrow]}}
+    visit(one); // expected-error {{'visit' was taken from 'all' before the call to the lambda, which may change what 'all' owns [weavec-safe:stale-borrow]}} expected-error {{'visit' points into 'all', which the lambda may change through 'one' [weavec-safe:call-alias]}}
+    use(text); // expected-error {{'text' was taken from 'all' before the call to the lambda, which may change what 'all' owns [weavec-safe:stale-borrow]}}
   }
 }
 void writesListed(std::vector<std::vector<int>> &all) {
@@ -116,7 +116,7 @@ void writesListed(std::vector<std::vector<int>> &all) {
   };
   const int &first = all[0][0];
   visit(all[0]);
-  use(std::to_string(first)); // expected-error {{'first' was taken from 'all' before the call to 'operator()', which may change what 'all' owns [weavec-safe:stale-borrow]}}
+  use(std::to_string(first)); // expected-error {{'first' was taken from 'all' before the call to the lambda, which may change what 'all' owns [weavec-safe:stale-borrow]}}
 }
 
 void clearsListed(std::vector<std::string> &all) {

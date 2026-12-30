@@ -86,7 +86,7 @@ void s8(Vs &v) {
   const auto f = [](int, Vs &w) static { w.clear(); };
   const auto &s = v[0];
   f(1, v);
-  use(s); // expected-error {{'s' was taken from 'v' before the call to 'operator()', which may change what 'v' owns [weavec-safe:stale-borrow]}}
+  use(s); // expected-error {{'s' was taken from 'v' before the call to the lambda, which may change what 'v' owns [weavec-safe:stale-borrow]}}
 }
 const std::string &s9() {
   Vs v;
@@ -176,5 +176,5 @@ void tc(Vs &v) {
   auto f = [](this auto, Vs &w) { w.clear(); };
   const auto &s = v[0];
   f(v);
-  use(s); // expected-error {{'s' was taken from 'v' before the call to 'operator()', which may change what 'v' owns [weavec-safe:stale-borrow]}}
+  use(s); // expected-error {{'s' was taken from 'v' before the call to the lambda, which may change what 'v' owns [weavec-safe:stale-borrow]}}
 }

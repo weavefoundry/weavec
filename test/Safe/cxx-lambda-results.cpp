@@ -212,7 +212,7 @@ int a13() {
     };
     v = [&] { return g(); }();
   }
-  return v->call();
+  return v->call(); // expected-error {{'v' points into 's', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 struct H {
   std::string s;

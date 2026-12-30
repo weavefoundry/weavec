@@ -114,7 +114,7 @@ int bad6() {
     User u;
     f(u);
   }
-  return h.kept[0]->age; // expected-error {{'h' was taken from 'u' before the call to 'operator()', which may change what 'u' owns [weavec-safe:stale-borrow]}}
+  return h.kept[0]->age; // expected-error {{'h' points into 'u', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 void bad7(Holder &h) {
   auto f = [&](User &e) { h.kept.push_back(&e); };
@@ -208,7 +208,7 @@ int a9(std::vector<User> v) {
     User u;
     f(u);
   }
-  return out[0]->age; // expected-error {{'out' was taken from 'u' before the call to 'operator()', which may change what 'u' owns [weavec-safe:stale-borrow]}}
+  return out[0]->age; // expected-error {{'out' points into 'u', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 void a10(std::vector<User> &v) {
   std::vector<User *> out;

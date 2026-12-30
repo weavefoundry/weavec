@@ -77,7 +77,7 @@ struct R {
     Nm &n = v[0];
     int &x = n.d[0];
     f(n);
-    x = 1; // expected-error {{'x' was taken from 'v' before the call to 'operator()', which may change what 'v' owns [weavec-safe:stale-borrow]}}
+    x = 1; // expected-error {{'x' was taken from 'v' before the call to the lambda, which may change what 'v' owns [weavec-safe:stale-borrow]}}
   }
   template <class F> void holdit(F &&f) {
     struct H {

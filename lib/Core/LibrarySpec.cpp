@@ -1333,13 +1333,13 @@ bool LibrarySpecParser::parseClass(bool function) {
           clause != "walks" && clause != "counts" && clause != "halves" &&
           clause != "least" && clause != "part" && clause != "parts" &&
           clause != "invokes" && clause != "refills" && clause != "steps" &&
-          clause != "replaces")
+          clause != "replaces" && clause != "answers")
         return fail(
             "expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
             "'writes', 'fills', 'locks', 'reaches', 'swaps', 'keeps', "
             "'compares', 'adopts', 'signal-safe', 'searches', "
             "'starts', 'ends', 'walks', 'counts', 'halves', 'least', 'part', "
-            "'parts', 'invokes', 'refills', 'steps' or 'replaces'");
+            "'parts', 'invokes', 'refills', 'steps', 'replaces' or 'answers'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "reenters" ||

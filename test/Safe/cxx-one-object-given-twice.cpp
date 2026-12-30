@@ -20,13 +20,13 @@ static void append(N &a, const N &b) { for (const auto &x : b.list) a.list.push_
 static void adopt(N &a, const N &b) { a.kids.push_back(N{}); a.v = b.v; }
 static void adopt2(N &a, const N &b) { a.kids.push_back(N{}); a.kids.push_back(N{}); a.v = (int)b.name.size(); }
 void t1(std::vector<N> &v, std::size_t i, std::size_t j) { swapNames(v[i], v[j]); }
-void t2(std::vector<N> &v, std::size_t i, std::size_t j) { moveAll(v[i], v[j]); } // expected-error {{'v[i]', which 'moveAll' may change, may be 'v[j]' [weavec-safe:call-alias]}}
+void t2(std::vector<N> &v, std::size_t i, std::size_t j) { moveAll(v[i], v[j]); } // expected-error {{'v[j]', which 'moveAll' may change, may be 'v[i]' [weavec-safe:call-alias]}}
 void t3(std::vector<N> &v, std::size_t i, std::size_t j) { add(v[i], v[j]); }
-int t4(std::vector<N> &v, std::size_t i, std::size_t j) { return late(v[i], v[j]); } // expected-error {{'v[i]', which 'late' may change, may be 'v[j]' [weavec-safe:call-alias]}}
+int t4(std::vector<N> &v, std::size_t i, std::size_t j) { return late(v[i], v[j]); } // expected-error {{'v[j]', which 'late' may change, may be 'v[i]' [weavec-safe:call-alias]}}
 int t5(std::vector<N> &v, std::size_t i, std::size_t j) { return early(v[i], v[j]); }
-int t6(std::vector<std::unique_ptr<N>> &v, std::size_t i, std::size_t j) { return own(v[i], v[j]); } // expected-error {{'v[i]', which 'own' may change, may be 'v[j]' [weavec-safe:call-alias]}}
+int t6(std::vector<std::unique_ptr<N>> &v, std::size_t i, std::size_t j) { return own(v[i], v[j]); } // expected-error {{'v[j]', which 'own' may change, may be 'v[i]' [weavec-safe:call-alias]}}
 int t7(std::vector<std::unique_ptr<N>> &v, std::size_t i, std::size_t j) { return own2(v[i], v[j]); }
-int t8(std::vector<std::unique_ptr<N>> &v, std::size_t i, std::size_t j) { return own3(v[i], v[j]); } // expected-error {{'v[i]', which 'own3' may change, may be 'v[j]' [weavec-safe:call-alias]}}
+int t8(std::vector<std::unique_ptr<N>> &v, std::size_t i, std::size_t j) { return own3(v[i], v[j]); } // expected-error {{'v[j]', which 'own3' may change, may be 'v[i]' [weavec-safe:call-alias]}}
 void t9(std::vector<N> &v, std::size_t i, std::size_t j) { copy(v[i], v[j]); }
 void u1(std::vector<N> &v, std::size_t i, std::size_t j) { append(v[i], v[j]); } // expected-error {{'v[i]', which 'append' may change, may be 'v[j]' [weavec-safe:call-alias]}}
 void u2(N &n) { if (!n.kids.empty()) adopt(n, n.kids[0]); } // expected-error {{'n.kids[0]' points into 'n', which 'adopt' may change [weavec-safe:call-alias]}}

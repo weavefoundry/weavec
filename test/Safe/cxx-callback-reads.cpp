@@ -99,5 +99,5 @@ int no12(std::vector<int> &v) {
     x.clear();
     return *it;
   };
-  return f(v); // expected-error {{'f' points into 'v', which 'operator()' may change [weavec-safe:call-alias]}}
+  return f(v); // expected-error {{'f' points into 'v', which the lambda may change [weavec-safe:call-alias]}}
 }

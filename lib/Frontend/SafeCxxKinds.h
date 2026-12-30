@@ -1047,6 +1047,81 @@ public:
     return nullptr;
   }
 
+  /// The member through which an object of `type` may refer to what one of type
+  /// `owner` owns, wherever it is in what the first holds or shares: the name,
+  /// a `std::string_view`, of a scope that the values of a program share. Or
+  /// else one with callables, which may have captured it.
+  [[nodiscard]] const clang::FieldDecl *memberInto(clang::QualType type,
+                                                   clang::QualType owner) {
+    for (const bool callables : {false, true}) {
+      llvm::SmallPtrSet<const clang::CXXRecordDecl *, 8> visited;
+      if (const clang::FieldDecl *found =
+              memberInto(type, owner, visited, callables))
+        return found;
+    }
+    return nullptr;
+  }
+  [[nodiscard]] const clang::FieldDecl *
+  memberInto(clang::QualType type, clang::QualType owner,
+             llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &visited,
+             bool callables) {
+    type = type.getNonReferenceType();
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if (record == nullptr || !tracked(type) || !visited.insert(record).second)
+      return nullptr;
+    if (isLibrary(*record)) {
+      if (const auto *specialization =
+              llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record))
+        for (const clang::QualType argument : typeArguments(*specialization))
+          if (const clang::FieldDecl *found =
+                  memberInto(argument, owner, visited, callables))
+            return found;
+      return nullptr;
+    }
+    for (const clang::FieldDecl *field : record->fields()) {
+      const clang::QualType held = field->getType();
+      if (!pointerLike(held) && !tracked(held))
+        continue;
+      if (const clang::FieldDecl *inner =
+              memberInto(held, owner, visited, callables))
+        return inner;
+      if (callables) {
+        // (`std::vector<std::function<void()>>`)
+        clang::QualType kept = held;
+        for (unsigned step = 0; step < 4 && !anyCallable(kept); ++step) {
+          const auto *library =
+              llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+                  kept->getAsCXXRecordDecl());
+          if (library == nullptr || !isLibrary(*library) ||
+              typeArguments(*library).empty())
+            break;
+          kept = typeArguments(*library).front();
+        }
+        if (anyCallable(kept) && erased(kept))
+          return field;
+        continue;
+      }
+      llvm::SmallVector<clang::QualType, 4> named;
+      if (pointerLike(held))
+        named.push_back(held->getPointeeType());
+      else if (!pureView(held) || !pointees(held, named))
+        continue;
+      if (llvm::any_of(named, [&](clang::QualType target) {
+            return reaches(owner, target);
+          }))
+        return field;
+    }
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      if (const clang::FieldDecl *found =
+              memberInto(base.getType(), owner, visited, callables))
+        return found;
+    return nullptr;
+  }
+
   /// A class whose objects hold a borrow.
   [[nodiscard]] bool viewClass(const clang::CXXRecordDecl *record) {
     if (record != nullptr)

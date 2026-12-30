@@ -18,16 +18,16 @@ struct WEAVEC_ALIASED Al {
 template <typename F>
 void each(Al &n, F f) {
   const auto &v = n.names;
-  for (auto &s : v) // expected-error {{the loop over 'v' continues after the call to 'operator()', which may change what 'n' owns [weavec-safe:stale-borrow]}}
-    f(n, s); // expected-error {{'s' points into 'n', which 'operator()' may change [weavec-safe:call-alias]}}
+  for (auto &s : v) // expected-error {{the loop over 'v' continues after the call to the lambda, which may change what 'n' owns [weavec-safe:stale-borrow]}}
+    f(n, s); // expected-error {{'s' points into 'n', which the lambda may change [weavec-safe:call-alias]}}
 }
 void w1(Al &a) {
   each(a, [](Al &n, const std::string &) { n.names.clear(); });
 }
 template <typename F>
 void each2(Al &n, F f) {
-  for (auto &s : std::as_const(n.names)) // expected-error {{the loop over 'std::as_const(n.names)' continues after the call to 'operator()', which may change what 'n' owns [weavec-safe:stale-borrow]}}
-    f(n, s); // expected-error {{'s' points into 'n', which 'operator()' may change [weavec-safe:call-alias]}}
+  for (auto &s : std::as_const(n.names)) // expected-error {{the loop over 'std::as_const(n.names)' continues after the call to the lambda, which may change what 'n' owns [weavec-safe:stale-borrow]}}
+    f(n, s); // expected-error {{'s' points into 'n', which the lambda may change [weavec-safe:call-alias]}}
 }
 void w2(Al &a) {
   each2(a, [](Al &n, const std::string &) { n.names.clear(); });
@@ -37,8 +37,8 @@ void w3(Al &a, Al &b) {
 }
 template <typename F>
 void each3(Al &n, F f) {
-  for (auto &s : n.names) // expected-error {{the loop over 'n.names' continues after the call to 'operator()', which may change what 'n' owns [weavec-safe:stale-borrow]}}
-    f(n, s); // expected-error {{'s' points into 'n', which 'operator()' may change [weavec-safe:call-alias]}}
+  for (auto &s : n.names) // expected-error {{the loop over 'n.names' continues after the call to the lambda, which may change what 'n' owns [weavec-safe:stale-borrow]}}
+    f(n, s); // expected-error {{'s' points into 'n', which the lambda may change [weavec-safe:call-alias]}}
 }
 void w4(Al &a) {
   each3(a, [](Al &n, const std::string &) { n.names.clear(); });
@@ -212,16 +212,16 @@ struct WEAVEC_ALIASED Al {
 template <typename F>
 void each(Al &n, F f) {
   const auto &v = n.names;
-  for (auto &s : v) // expected-error {{the loop over 'v' continues after the call to 'operator()', which may change what 'n' owns [weavec-safe:stale-borrow]}}
-    f(n, s); // expected-error {{'s' points into 'n', which 'operator()' may change [weavec-safe:call-alias]}}
+  for (auto &s : v) // expected-error {{the loop over 'v' continues after the call to the lambda, which may change what 'n' owns [weavec-safe:stale-borrow]}}
+    f(n, s); // expected-error {{'s' points into 'n', which the lambda may change [weavec-safe:call-alias]}}
 }
 void w1(Al &a) {
   each(a, [](Al &n, const std::string &) { n.names.clear(); });
 }
 template <typename F>
 void each2(Al &n, F f) {
-  for (auto &s : std::as_const(n.names)) // expected-error {{the loop over 'std::as_const(n.names)' continues after the call to 'operator()', which may change what 'n' owns [weavec-safe:stale-borrow]}}
-    f(n, s); // expected-error {{'s' points into 'n', which 'operator()' may change [weavec-safe:call-alias]}}
+  for (auto &s : std::as_const(n.names)) // expected-error {{the loop over 'std::as_const(n.names)' continues after the call to the lambda, which may change what 'n' owns [weavec-safe:stale-borrow]}}
+    f(n, s); // expected-error {{'s' points into 'n', which the lambda may change [weavec-safe:call-alias]}}
 }
 void w2(Al &a) {
   each2(a, [](Al &n, const std::string &) { n.names.clear(); });
@@ -291,8 +291,8 @@ struct Node {
   }
   template <typename F>
   void both(F &&f) {
-    for (auto &s : names) // expected-error {{the loop over 'this->names' continues after the call to 'operator()', which may change what 'this object' owns [weavec-safe:stale-borrow]}}
-      f(*this, s); // expected-error {{'s' points into 'this object', which 'operator()' may change through '*this' [weavec-safe:call-alias]}}
+    for (auto &s : names) // expected-error {{the loop over 'this->names' continues after the call to the lambda, which may change what 'this object' owns [weavec-safe:stale-borrow]}}
+      f(*this, s); // expected-error {{'s' points into 'this object', which the lambda may change through '*this' [weavec-safe:call-alias]}}
   }
   virtual void virt(const std::function<void(const std::string &)> &f) {
     for (auto &s : names)

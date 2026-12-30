@@ -3001,6 +3001,108 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      f(1); }`), the body of a lambda, and what a constructor given its options
      by value stores in another object were missed, and the callers accepted:
      they are errors now. Test `test/Safe/cxx-options-with-callbacks.cpp`.
+210. **What the lambdas of a call return** (amendments 126 and 168).
+     (2026-12-30) `std::visit(Match{[&](const Num &n) { … }, …}, node.kind)`, a
+     tokenizer's `run([&](char c) { … })` and a middleware's `next(context)`
+     were taken to return a borrow of all that the lambdas captured and of all
+     that the call was given. Now: - A struct that is returned borrows only from
+     what its class can borrow from: not from a counter that a lambda captured,
+     nor from the characters of a number, unless a lambda of the call casts
+     pointers or calls a function that says it returns a view
+     (WEAVEC_LIFETIMEBOUND). - What a library function returns that runs lambdas
+     of this function is what their bodies return, for every type, where
+     amendment 126 read them for polymorphic owners only. A lambda that another
+     one captured, and calls, counts with what it captured. - What
+     `std::invoke`, `std::invoke_r`, `std::visit` and `std::apply` return is
+     that alone (the clause `answers` of the library table): the other arguments
+     count only if a lambda returns a borrow of what it was given. - A `const`
+     reference in a struct, to a struct that holds views (`struct Context {
+     const Request &request; … }`), changes nothing of what those refer to; and
+     an object that only holds lambdas is not a call of them. - A lambda given
+     beside an object that holds views hands out nothing of what it captured if
+     it returns a value that owns its data (a response), as if it returned a
+     number.
+
+     The note of an error names the member that borrows from this owner (the
+     `name` of a scope that a value shares), where it named the first member
+     that borrows from anything. Tests `test/Safe/cxx-lambda-answers.cpp`,
+     `cxx-lambda-given-to-callables.cpp`.
+211. **A lambda that keeps what it is given has to be followed** (amendment
+     203). (2026-12-30) `[&](const Function &f) { scope_.push_back(f.name); }`,
+     in a `std::visit` of a type checker, stores a view that the object's node
+     holds: it is judged where the lambda is called, as one that is given the
+     view itself is, and not in its body, which said that `f` is lent for the
+     call only. Such a lambda needs a function that sees each call: it is called
+     here, given to a function of the library or of the program (which may end
+     what it gives, amendment 203), or held in a local of which that is true.
+     One that goes elsewhere (returned as itself, put in a pair, a tuple, a
+     `std::bind`, an optional or a range adaptor, captured by a lambda that is)
+     is an error, `the lambda keeps what it is given in 'this->scope_', and this
+     function does not see all that calls it`. Those were accepted where the
+     view was given by value. One that stores in a local of the function does
+     not outlive that, and its calls through an object are followed (amendment
+     203). Test `test/Safe/cxx-lambda-keeps-given.cpp`.
+212. **Members of an element, and a lambda that calls itself.** Two borrows that
+     amendment 109 and 184 kept apart only in their plainest form.
+
+     A member of an element that an iterator, a lookup or a structured binding
+     gives (`cells_.find(u)->second.deps`, `for (auto &[name, cell] : cells_)`)
+     is apart from another member of the class of the same elements, whichever
+     element either is of: `for (int u : cells_[p].uses)
+     cells_.find(u)->second.deps.erase(p);` changes no `uses`. The two places
+     were compared only where both were reached by an index.
+
+     What the body of a lambda that calls itself does (by the `std::function`
+     that holds it, or by a parameter: `self(self, child)`) is found as a
+     function's is (amendment 51): its body is read with what is known so far,
+     until nothing grows. Before, a call of itself was taken to change
+     everything that it had captured, so that a walk over a map of nodes had to
+     copy each list of neighbors.
+
+     Test: `test/Safe/cxx-elements-members-apart.cpp`,
+     `test/Safe/cxx-lambda-recursion.cpp`.
+213. **A local callable that is given one lambda.** A call of a local
+     `std::function` that the function gives one lambda, and that nothing else
+     could assign, is a call of that lambda, if the two take the same types:
+     what its body says of its parameters (amendments 154 and 197) is known,
+     where a call of the library's `operator()` was taken to change whatever it was given
+(`visit(child, node.path)`). What a call
+     returns is still of the `std::function`, which owns what the lambda
+     captured, and ends with it. The body of a lambda is asked, as a function's
+     is, whether it is as good where one argument is a part of another
+     (amendment 197), except for what it captured. A message says `the lambda`
+     where it said `'operator()'`.
+
+     Test: `test/Safe/cxx-lambda-recursion.cpp`,
+     `test/Safe/cxx-local-callables-errors.cpp`.
+214. **What a function leaves alone, by its parameters.** A call reached
+     everything that the pointers in its arguments' objects could lead to, by
+     their types: with `struct Node { std::vector<Node> kids; Node *parent; }`,
+     the walk `void indent(Node &node) { node.depth += 1; node.label += ' '; for
+     (Node &each : node.kids) indent(each); }` was an error in its loop, since
+     `each.parent` could be `node`. Where the unit has the body, it says more.
+     The facts of a function (amendment 51) now hold
+
+     - whether it changes anything that a pointer, a reference or a view leads
+     to that is kept in what it is given, or that it is given by value. If it
+     does not, a call of it ends no borrow by that way. A place that the text
+     shows to be owned by a parameter's object (a member, an element of a
+     container, what a `std::unique_ptr` owns, the variable of a loop over such
+     elements) is the object's own, whatever the types in it hold; - which of
+     its parameters' objects it changes. An argument that it does not change is
+     one that it was given as `const`: `link(*child, &node)` ends no loop over
+     the children of `node`, and `take(a, b)` that only reads `b` is told so.
+
+     A pointer to an owner that is reached through a pointer kept in memory is
+     changed only under §5.2 of RFC 0047 as before, and a call whose body is
+     elsewhere is judged by its types.
+
+     The same facts say that a call leaves the characters of a string alone (RFC
+     0047 §5.2) that it is not given: `char &first = name[0]; ++count;
+     bump(count);`.
+
+     Test: `test/Safe/cxx-walks-with-parents.cpp`,
+     `test/Safe/cxx-changed-parameters.cpp`.
 
 ## Measured gates
 

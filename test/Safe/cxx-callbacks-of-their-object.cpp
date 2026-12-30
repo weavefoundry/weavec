@@ -270,7 +270,7 @@ struct R { std::string &v; std::string own;
   void a6() { std::string_view s = own; run([this] { mine(); }); use(s); } // expected-error {{'s' was taken from 'own' before the call to 'run', which may call the lambda, which changes 'own' [weavec-safe:stale-borrow]}}
   void a7() { std::string_view s = own; run([this] { flip(); }); use(s); }
   void a8() { for (char c : v) { run([this] { flip(); }); use(std::string_view(&c, 1)); } } // expected-error {{the loop over 'this->v' continues after the call to 'run', which may call the lambda, which changes 'v' [weavec-safe:stale-borrow]}}
-  template <class F> void each(F f) { for (char c : v) f(c); } // expected-error {{the loop over 'this->v' continues after the call to 'operator()', which may change 'v' through 'f' [weavec-safe:stale-borrow]}}
+  template <class F> void each(F f) { for (char c : v) f(c); } // expected-error {{the loop over 'this->v' continues after the call to the lambda, which may change 'v' through 'f' [weavec-safe:stale-borrow]}}
   void a9() { each([this](char) { flip(); }); } // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
 };
 void b1(std::string &t) { R r{t, ""}; std::string_view s = t; run([&] { r.flip(); }); use(s); } // expected-error {{'s' was taken from 't' before the call to 'run', which may call the lambda, which changes 't' [weavec-safe:stale-borrow]}}

@@ -76,7 +76,7 @@ struct C { std::shared_ptr<Lexer> lexer; SV now; void step() { now = lexer->next
 struct D { std::span<std::string> all; SV now; void step() { now = all[0]; } void load() { all[0] += "a"; } }; // expected-error {{'now' keeps a borrow of 'all', which 'operator+=' may have changed [weavec-safe:stale-borrow]}}
 struct E { Lexer &lexer; struct { SV text; int n; } now; void step() { now.text = lexer.next(); } void load() { lexer.load(); now.text = {}; } };
 struct F { Lexer &lexer; struct { SV text; int n; } now; void step() { now.text = lexer.next(); } void load() { lexer.load(); } }; // expected-error {{'now' keeps a borrow of 'lexer', which 'load' may have changed [weavec-safe:stale-borrow]}}
-struct G { Lexer &lexer; SV now; void step() { now = lexer.next(); } void load() { auto f = [this] { lexer.load(); }; f(); } }; // expected-error {{'now' keeps a borrow of 'lexer', which 'operator()' may have changed [weavec-safe:stale-borrow]}}
+struct G { Lexer &lexer; SV now; void step() { now = lexer.next(); } void load() { auto f = [this] { lexer.load(); }; f(); } }; // expected-error {{'now' keeps a borrow of 'lexer', which the lambda may have changed [weavec-safe:stale-borrow]}}
 struct H { Lexer &lexer; SV now; void step() { now = lexer.next(); } void load() { auto f = [&] { lexer.load(); now = {}; }; f(); } };
 struct I { Lexer &lexer; SV now; void step() { now = lexer.next(); } }; void load(I &i) { i.lexer.load(); } // expected-error {{'i.now' keeps a borrow of 'i.lexer', which 'load' may have changed [weavec-safe:stale-borrow]}}
 struct J { Lexer &lexer; SV now; void step() { now = lexer.next(); } }; void load(J &i) { i.lexer.load(); i.now = {}; }

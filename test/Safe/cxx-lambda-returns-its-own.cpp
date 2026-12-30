@@ -51,7 +51,7 @@ void a8() {
   };
   const auto &s = f();
   f();
-  use(s); // expected-error {{'s' points into 'f', which 'operator()' may have changed [weavec-safe:stale-borrow]}}
+  use(s); // expected-error {{'s' points into 'f', which the lambda may have changed [weavec-safe:stale-borrow]}}
 }
 void b1() {
   auto f = [p = std::make_unique<Vs>(make())]() -> const std::string & {

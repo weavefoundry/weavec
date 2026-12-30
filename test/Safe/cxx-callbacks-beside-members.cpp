@@ -36,7 +36,7 @@ private:
   }
   template <typename Each>
   void each(Each &&each) {
-    for (int i : v_) // expected-error {{the loop over 'this->v_' continues after the call to 'operator()', which may change 'v_' through 'each' [weavec-safe:stale-borrow]}}
+    for (int i : v_) // expected-error {{the loop over 'this->v_' continues after the call to the lambda, which may change 'v_' through 'each' [weavec-safe:stale-borrow]}}
       each(i);
   }
   template <typename Each>

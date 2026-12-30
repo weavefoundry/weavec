@@ -232,7 +232,7 @@
 #   fclause  ::= 'spawns' | 'fresh' | 'makes' | 'reads' | 'moves' | 'writes' | 'fills' | 'locks' | 'reaches'
 #              | 'swaps' | 'keeps' | 'compares' | 'adopts' | 'signal-safe'
 #              | 'halves' | 'part' | 'parts' | 'least' | 'invokes'
-#              | 'refills' | 'steps' | 'replaces'
+#              | 'refills' | 'steps' | 'replaces' | 'answers'
 #   cclause  ::= 'erased' | 'shared' | 'resets' '(' NAME { ',' NAME } ')'
 #              | 'thread' | 'joins' '(' NAME { ',' NAME } ')'
 #              | 'detaches' '(' NAME { ',' NAME } ')' | 'locks' '(' NAME { ',' NAME } ')'
@@ -317,6 +317,9 @@
 #   `new` makes in its argument, as the standard says (std::locale's facet).
 #   invokes (RFC 0053, amendment 187): the function calls its first argument
 #   with the others (std::invoke).
+#   answers (RFC 0053, amendment 210): what the function returns is what its
+#   first argument, which it calls with the others or with what is in them,
+#   returns (std::visit).
 #   refills (RFC 0053, amendment 192): the function writes its second
 #   argument, a string, without reading what was in it (std::getline). steps:
 #   the function gives an iterator one element after, or before, the one that
@@ -2293,7 +2296,10 @@ function std::make_shared : makes;
 function std::basic_ios::rdbuf : keeps;
 function std::erase : compares;
 function std::locale::locale : adopts;
-function std::invoke : invokes;
+function std::invoke : invokes, answers;
+function std::invoke_r : answers;
+function std::visit : answers;
+function std::apply : answers;
 function std::getline : refills;
 function std::next : steps;
 function std::prev : steps;

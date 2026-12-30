@@ -134,8 +134,8 @@ struct Q { View x; std::vector<int> &v; int go() { return x.two(v); } void set()
 }
 namespace f {
 int two(SV x, std::string &t) { t.clear(); return (int)x.size(); }
-int a(std::string &t) { auto g = [x = SV(t)](std::string &u) { u.clear(); return x.size(); }; return (int)g(t); } // expected-error {{'g' points into 't', which 'operator()' may change [weavec-safe:call-alias]}}
-int b(std::string &t) { std::function<int(std::string &)> g = [x = SV(t)](std::string &u) { u.clear(); return (int)x.size(); }; return g(t); } // expected-error {{what 'g' holds points into 't', which 'operator()' may change [weavec-safe:call-alias]}}
+int a(std::string &t) { auto g = [x = SV(t)](std::string &u) { u.clear(); return x.size(); }; return (int)g(t); } // expected-error {{'g' points into 't', which the lambda may change [weavec-safe:call-alias]}}
+int b(std::string &t) { std::function<int(std::string &)> g = [x = SV(t)](std::string &u) { u.clear(); return (int)x.size(); }; return g(t); } // expected-error {{'g' points into 't', which the lambda may change [weavec-safe:call-alias]}}
 int c(std::string &t) { auto g = std::bind_front(two, SV(t)); return g(t); } // expected-error {{what 'g' holds points into 't', which 'operator()' may change [weavec-safe:call-alias]}}
 int d(std::string &t) { auto g = std::bind(two, SV(t), std::placeholders::_1); return g(t); } // expected-error {{what 'g' holds points into 't', which 'operator()' may change [weavec-safe:call-alias]}}
 struct F { SV x; int operator()(std::string &u) const { u.clear(); return (int)x.size(); } };
