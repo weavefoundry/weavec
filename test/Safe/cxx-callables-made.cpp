@@ -42,7 +42,7 @@ struct D {
 struct E {
   Fn f;
   template <class F>
-  explicit E(F g) : f(g) {} // expected-error {{'f' would keep a borrow of the parameter 'g', which its type does not show [weavec-safe:escape]}}
+  explicit E(F g) : f(g) {}
   E() = default;
 };
 struct G {
@@ -76,7 +76,7 @@ struct R {
   }
   void b1() {
     int x = 0;
-    b = B([&x] { ++x; }); // expected-error {{the lambda is kept by what 'B' keeps and captures 'x' by reference [weavec-safe:escape]}}
+    b = B([&x] { ++x; }); // expected-error {{a borrow of 'x' is stored in 'this->b', which outlives it [weavec-safe:escape]}}
   }
   void c1() {
     int x = 0;
@@ -145,29 +145,29 @@ struct P {
         queue_);
   }
   void d() {
-    std::exchange(task_, Task([this] { ++n_; })); // expected-error {{the lambda is kept by what 'Task' keeps and captures 'this' [weavec-safe:escape]}}
+    std::exchange(task_, Task([this] { ++n_; })); // expected-error {{a callable that captures 'this' is stored in 'this->task_' [weavec-safe:escape]}}
   }
   void e() {
-    std::fill(all_.begin(), all_.end(), Task([this] { ++n_; })); // expected-error {{the lambda is kept by what 'Task' keeps and captures 'this' [weavec-safe:escape]}}
+    std::fill(all_.begin(), all_.end(), Task([this] { ++n_; })); // expected-error {{a callable that captures 'this' is stored in 'this->all_.begin()' [weavec-safe:escape]}}
   }
   void f() {
-    std::apply([&](Queue &q, int &) { q.q.push_back(Task([this] { ++n_; })); }, // expected-error {{the lambda is kept by what 'Task' keeps and captures 'this' [weavec-safe:escape]}}
+    std::apply([&](Queue &q, int &) { q.q.push_back(Task([this] { ++n_; })); }, // expected-error {{a callable that captures 'this' is stored in 'q.q' [weavec-safe:escape]}}
                both_);
   }
   void g() {
     std::visit(
         [&](auto &s) {
           if constexpr (requires { s.q; })
-            s.q.push_back(Task([this] { ++n_; })); // expected-error {{the lambda is kept by what 'Task' keeps and captures 'this' [weavec-safe:escape]}}
+            s.q.push_back(Task([this] { ++n_; })); // expected-error {{a callable that captures 'this' is stored in 's.q' [weavec-safe:escape]}}
         },
         one_);
   }
   void h() {
     auto keep = [this] { ++n_; };
-    std::apply([&](Queue &q, int &) { q.q.push_back(Task(keep)); }, both_); // expected-error {{'keep' is kept by what 'Task' keeps and captures 'this' [weavec-safe:escape]}}
+    std::apply([&](Queue &q, int &) { q.q.push_back(Task(keep)); }, both_); // expected-error {{'q.q' would keep a callable that holds a borrow of 'keep' [weavec-safe:escape]}}
   }
   void i() {
-    std::invoke([](Queue &q, auto f) { q.q.push_back(Task(f)); }, queue_, // expected-error {{what 'Task' keeps would keep a borrow of the parameter 'f', which is lent for the call only [weavec-safe:escape]}}
+    std::invoke([](Queue &q, auto f) { q.q.push_back(Task(f)); }, queue_, // expected-error {{'q.q' would keep a borrow of the parameter 'f', which is lent for the call only [weavec-safe:escape]}}
                 [this] { ++n_; });
   }
   void j() {
@@ -179,11 +179,11 @@ struct P {
   void k() {
     int x = 0;
     std::for_each(all_.begin(), all_.end(),
-                  [&](Task &t) { t = Task([&x] { ++x; }); }); // expected-error {{the lambda is kept by what 'Task' keeps and captures 'x' by reference [weavec-safe:escape]}}
+                  [&](Task &t) { t = Task([&x] { ++x; }); }); // expected-error {{'t' would keep a callable that holds a borrow of 'x' [weavec-safe:escape]}}
   }
   void l() {
     int x = 0;
-    std::apply([&](Queue &q, int &) { q.q.push_back(Task([&x] { ++x; })); }, // expected-error {{the lambda is kept by what 'Task' keeps and captures 'x' by reference [weavec-safe:escape]}}
+    std::apply([&](Queue &q, int &) { q.q.push_back(Task([&x] { ++x; })); }, // expected-error {{'q.q' would keep a callable that holds a borrow of 'x' [weavec-safe:escape]}}
                both_);
   }
 };

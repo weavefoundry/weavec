@@ -1559,15 +1559,41 @@ static bool onlyAccessed(const llvm::Value &address) {
   });
 }
 
+/// Whether a question of this function is about `address`, a local's: about the
+/// number that the function it was given to, inlined here, takes for the first
+/// of an array (amendment 78).
+static bool isAsked(const llvm::Value &address) {
+  llvm::SmallVector<const llvm::Value *, 8> work = {&address};
+  llvm::SmallPtrSet<const llvm::Value *, 8> seen;
+  while (!work.empty()) {
+    const llvm::Value *each = work.pop_back_val();
+    if (!seen.insert(each).second)
+      continue;
+    for (const llvm::User *user : each->users()) {
+      if (llvm::isa<llvm::GetElementPtrInst, llvm::PHINode, llvm::SelectInst,
+                    llvm::CastInst>(user))
+        work.push_back(user);
+      else if (const auto *call = llvm::dyn_cast<llvm::CallInst>(user);
+               call != nullptr && call->getCalledFunction() != nullptr &&
+               call->getCalledFunction()->getName() == BoundMarker &&
+               call->getArgOperand(0) == each)
+        return true;
+    }
+  }
+  return false;
+}
+
 /// Whether `call` ends the lifetime of an array that a question may have been
-/// about: its space may be another local's from here (amendment 69).
+/// about, or of a number that one was about: its space may be another local's
+/// from here (amendments 69 and 78).
 static bool endsArray(const llvm::IntrinsicInst &call) {
   if (call.getIntrinsicID() != llvm::Intrinsic::lifetime_end)
     return false;
   const auto *local = llvm::dyn_cast<llvm::AllocaInst>(call.getArgOperand(0));
   return local == nullptr ||
-         (holdsArray(local->getAllocatedType()) &&
-          !local->hasMetadata(HeldMetadata) && !onlyAccessed(*local));
+         (!local->hasMetadata(HeldMetadata) &&
+          (holdsArray(local->getAllocatedType()) ? !onlyAccessed(*local)
+                                                 : isAsked(*local)));
 }
 
 /// What `instruction` may do to an answer: release its block, or let its

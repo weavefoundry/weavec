@@ -157,7 +157,7 @@ void b2(T &t) { T u; u.put(1, [] {}); t.add(u.take()); t = u; }
 void b3(T &t, Job j) { T u; u.put(1, j); t.add(u.take()); t.add(u.top()); }
 void b4(T &t, T &o) { t.add(o.take()); t.add(o.top()); }
 E mk(Job j) { return {1, j}; }
-void b5(T &t) { int n = 0; t.add(mk([&n] { ++n; })); } // expected-error {{the lambda is kept by what 'mk' keeps and captures 'n' by reference [weavec-safe:escape]}}
+void b5(T &t) { int n = 0; t.add(mk([&n] { ++n; })); } // expected-error {{a borrow of 'n' is stored in what 'add' keeps, which outlives it [weavec-safe:escape]}}
 void b6(T &t) { t.add(mk([n = 1] { (void)n; })); }
 E mk2(T &t) { return t.take(); }
 void b7(T &t) { int n = 0; T u; u.put(1, [&n] { ++n; }); t.add(mk2(u)); } // expected-error {{a borrow of 'n' is stored in what 'add' keeps, which outlives it [weavec-safe:escape]}}

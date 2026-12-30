@@ -40,11 +40,11 @@ public:
 };
 template <class F>
 static Edited run(const F &f) {
-  return f(1); // expected-error {{what is returned holds a borrow of 'f', which its type 'Edited' does not show [weavec-safe:escape]}}
+  return f(1);
 }
 Edited borrowed() {
   std::string text = "x";
-  return run([&](std::size_t i) -> Edited {
+  return run([&](std::size_t i) -> Edited { // expected-error {{the value holds a borrow of 'text' and is returned [weavec-safe:escape]}}
     return {i, std::make_shared<Names>(text)};
   });
 }

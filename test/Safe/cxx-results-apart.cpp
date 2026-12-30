@@ -217,7 +217,7 @@ Memo ok14() {
 Memo ok15() { return Memo(pw); }
 Memo no16(std::string s) {
   auto f = [&s](long, int) { return (long)s.size(); };
-  return Memo(f); // expected-error {{'f' is kept by what 'Memo' keeps and captures 's' by reference [weavec-safe:escape]}}
+  return Memo(f); // expected-error {{'Memo(f)' holds a borrow of 's' and is returned [weavec-safe:escape]}}
 }
 struct Run {
   std::vector<std::function<int(int)>> fs;

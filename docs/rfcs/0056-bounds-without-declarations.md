@@ -1579,6 +1579,16 @@ building it and from what S0 and the gates found. They override the body.
     functions held different bounds for it: `sum(m.at[0], 3)` was given a row,
     and `sum(&m.at[0][0], 9)` beside it the matrix, and the second was compared
     with the row. Two questions are now one only if `held` is too.
+78. **An answer about one number ends with it too** (§6, amendment 69).
+    Amendment 69 ended the kept answers where the lifetime of an array ends. A
+    function that takes a `const void *`, inlined, may be given the address of a
+    number (`put(b, &length, 1)`), and its question then has the number's bound
+    for an answer. In a large frame, whose locals share their space, the next
+    local at that address may be a larger array (`put(b, (uint8_t[]){1, 2},
+    2)`), which was compared with the bound of one byte: a false
+    `pointer-out-of-bounds`. The lifetime of a local that a question of the
+    function is about ends the answers now, whatever its type. Test
+    `test/Guards/found-bounds-scope.c`.
 
 ## Measured gates
 

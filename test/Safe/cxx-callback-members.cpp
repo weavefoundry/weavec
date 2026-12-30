@@ -132,7 +132,7 @@ struct Kp {
 };
 void no31(Kp &k) {
   int i = 0;
-  k.keep([&] { i++; }); // expected-error {{a borrow of 'i' is stored in 'k', which outlives it [weavec-safe:escape]}}
+  k.keep([&] { i++; }); // expected-error {{the lambda is kept by what 'keep' keeps and captures 'i' by reference [weavec-safe:escape]}}
 }
 void ok32(Kp &k) {
   int i = 0;

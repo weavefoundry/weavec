@@ -44,8 +44,8 @@ class B { public: explicit B(std::function<void()> f); virtual ~B() = default; v
 struct Any { virtual ~Any() = default; virtual void go() = 0; };
 struct D : Any { explicit D(std::function<void()> f) : kept(std::move(f)) {} void go() override { kept(); } std::function<void()> kept; };
 void a1() { std::optional<B> b; { int n = 0; b.emplace([&] { ++n; }); } b->go(); } // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}
-void a2() { std::optional<B> b; { int n = 0; b = B([&] { ++n; }); } b->go(); } // expected-error {{the lambda is kept by what 'B' keeps and captures 'n' by reference [weavec-safe:escape]}} // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}
-void a3() { std::vector<B> b; { int n = 0; b.push_back(B([&] { ++n; })); } b[0].go(); } // expected-error {{the lambda is kept by what 'B' keeps and captures 'n' by reference [weavec-safe:escape]}} // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}
+void a2() { std::optional<B> b; { int n = 0; b = B([&] { ++n; }); } b->go(); } // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}
+void a3() { std::vector<B> b; { int n = 0; b.push_back(B([&] { ++n; })); } b[0].go(); } // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}
 void a4() { std::unique_ptr<Any> b; { int n = 0; b = std::make_unique<D>([&] { ++n; }); } b->go(); } // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}
 void a5() { std::vector<std::unique_ptr<Any>> b; { int n = 0; b.push_back(std::make_unique<D>([&] { ++n; })); } b[0]->go(); } // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}
 void a6() { std::vector<std::unique_ptr<Any>> b; { int n = 0; auto d = std::make_unique<D>([&] { ++n; }); b.push_back(std::move(d)); } b[0]->go(); } // expected-error {{'b' points into 'n', whose lifetime has ended [weavec-safe:stale-borrow]}}

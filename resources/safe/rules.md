@@ -1845,6 +1845,37 @@ int count_here() {
 }
 ```
 
+#### Functions that return what holds a callable
+
+A factory, a combinator or a constructor puts the callable into what it returns. Take it by value there too. The caller then has to keep what the lambda captured for as long as it has the result:
+
+```cpp accepted
+struct Node {
+  virtual ~Node() = default;
+  virtual bool run() = 0;
+};
+std::unique_ptr<Node> leaf(std::function<bool()> action);
+bool attack() {
+  int shots = 0;
+  auto shoot = leaf([&shots] { return ++shots > 2; });  // ends before 'shots'
+  return shoot->run();
+}
+```
+
+```cpp rejected
+struct Node {
+  virtual ~Node() = default;
+  virtual bool run() = 0;
+};
+std::unique_ptr<Node> leaf(std::function<bool()> action);
+std::unique_ptr<Node> attack() {
+  int shots = 0;
+  return leaf([&shots] { return ++shots > 2; });
+}
+```
+
+The compiler reads the body of such a function if the file has it. If only a header declares it, callers take the callable to be in the result and nowhere else. A function that keeps it in another place too, such as a list of handlers, says so in the header: `std::function<void()> subscribe(std::function<void()> WEAVEC_ESCAPES handler);`. Without that, its definition is an error.
+
 #### A member that points into its own object
 
 It would still point into the old object after a move. Store an offset and a length.
@@ -4320,6 +4351,49 @@ void repeat_first(std::vector<int> &v, const std::vector<int> &times) {
 }
 ```
 
+#### A view that a callable returns
+
+A `std::function<std::string_view(std::string_view)>` is given a view and returns one. Its callers take the result to be of what they gave, and use it after the next call. So such a callable returns no view of something of its own that changes:
+
+```cpp rejected
+using Filter = std::function<std::string_view(std::string_view)>;
+Filter upper() {
+  return [text = std::string()](std::string_view in) mutable -> std::string_view {
+    text.assign(in);
+    return text;  // the next call changes 'text'
+  };
+}
+```
+
+```cpp accepted
+using Filter = std::function<std::string_view(std::string_view)>;
+Filter trimmed() {
+  return [](std::string_view in) { return in.substr(in.find_first_not_of(' ')); };
+}
+using Transform = std::function<std::string(std::string_view)>;
+Transform upper() {
+  return [](std::string_view in) { return std::string(in); };  // a value
+}
+```
+
+If the type of the callable shows no such parameter, what a call returned ends at the next one. Copy it to keep it:
+
+```cpp rejected
+std::size_t both(const std::function<std::string_view()> &next_line) {
+  std::string_view first = next_line();
+  std::string_view second = next_line();
+  return first.size() + second.size();
+}
+```
+
+```cpp accepted
+std::size_t both(const std::function<std::string_view()> &next_line) {
+  const std::string first(next_line());
+  std::string_view second = next_line();
+  return first.size() + second.size();
+}
+```
+
 #### References that a function returns
 
 A result that is a reference, pointer or view may point into any argument whose type can hold it.
@@ -5181,6 +5255,32 @@ void press() {
   Button button;
   button.on_click([&] { button.on_click([] {}); });
   button.click();  // walks 'handlers', to which the callback adds
+}
+```
+
+#### Two callables that share an object
+
+A function that is given two callables may give one what the other returned. It takes them to be apart. So one does not change what the other returns a view of:
+
+```cpp rejected
+void copy_all(const std::function<std::string_view()> &read,
+              const std::function<void(std::string_view)> &write);
+void twice() {
+  std::string text = "x";
+  copy_all([&]() -> std::string_view { return text; },
+           [&](std::string_view part) { text += part; });
+}
+```
+
+```cpp accepted
+void copy_all(const std::function<std::string_view()> &read,
+              const std::function<void(std::string_view)> &write);
+std::string twice() {
+  std::string text = "x";
+  std::string out;
+  copy_all([&]() -> std::string_view { return text; },
+           [&](std::string_view part) { out += part; });
+  return out;
 }
 ```
 

@@ -2413,12 +2413,12 @@ private:
         opaque(first))
       return false;
     // (Wherever it is, or where this function knows it to be.)
-    const auto stands = [&](unsigned outer, unsigned inner) {
-      if (standsBeneath(*definition, outer, inner))
+    const auto stands = [&](unsigned whole, unsigned part) {
+      if (standsBeneath(*definition, whole, part))
         return true;
       const OwnerSummaries::Paths where =
-          pathsWithin(flow, *call.getArg(outer), *call.getArg(inner));
-      return !where.empty() && standsBeneath(*definition, outer, inner, where);
+          pathsWithin(flow, *call.getArg(whole), *call.getArg(part));
+      return !where.empty() && standsBeneath(*definition, whole, part, where);
     };
     if (block)
       return !second->isVoidType() && !second->isPointerType() &&

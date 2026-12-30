@@ -103,4 +103,4 @@ Holder hold(Store &s) { return Holder(adds(s)); }
 void hold_bad() { std::optional<Holder> h; { Store s; h.emplace(adds(s)); } h->name.clear(); } // expected-error {{'h' points into 's', whose lifetime has ended [weavec-safe:stale-borrow]}}
 std::unique_ptr<Holder> hold_unique(Store &s) { return std::make_unique<Holder>(adds(s)); }
 std::unique_ptr<Holder> hold_unique_bad() { Store s; return std::make_unique<Holder>(adds(s)); } // expected-error {{what is returned points into 's', which does not outlive the function [weavec-safe:escape]}}
-std::function<task<void>()> fn(Store &s WEAVEC_LIFETIMEBOUND) { return [&s] { return adds(s); }; } // expected-error {{the callable that is returned captures 's' by reference, and its type does not show it [weavec-safe:escape]}}
+std::function<task<void>()> fn(Store &s WEAVEC_LIFETIMEBOUND) { return [&s] { return adds(s); }; }

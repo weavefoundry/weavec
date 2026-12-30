@@ -984,6 +984,10 @@ public:
     if (record == nullptr)
       return false;
     record = record->getDefinition();
+    // (A lock's destructor does something on some systems, and it owns nothing
+    // that a borrow could be into: RFC 0053, amendment 246.)
+    if (record != nullptr && synchronizer(*record))
+      return false;
     return record == nullptr || !record->hasTrivialDestructor() ||
            namedDerived(*record, [&](clang::QualType whole) {
              return holdsOwners(whole);
@@ -3494,16 +3498,20 @@ public:
   /// have: one by reference, `this`, or a copy of a pointer or of a view
   /// (a `std::shared_ptr` or `std::weak_ptr` owns: one of an object that is a
   /// view is one, RFC 0053, amendment 217). Empty when there is none.
-  /// With `own`, `this` is not one: the callable is kept in the object.
-  [[nodiscard]] std::string keptCapture(const clang::LambdaExpr &lambda,
-                                        bool own = false) {
-    for (const clang::LambdaCapture &capture : lambda.captures()) {
+  /// With `own`, `this` is not one: the callable is kept in the object. Nor is
+  /// one that `handed` says others answer for.
+  [[nodiscard]] std::string keptCapture(
+      const clang::LambdaExpr &lambda, bool own = false,
+      llvm::function_ref<bool(const clang::LambdaCapture &capture,
+                              const clang::Expr *init)> handed = nullptr) {
+    for (const auto &[capture, copied] :
+         llvm::zip(lambda.captures(), lambda.capture_inits())) {
       if (capture.capturesThis()) {
         if (capture.getCaptureKind() == clang::LCK_This && !own)
           return "'this'";
         continue;
       }
-      if (!capture.capturesVariable())
+      if (!capture.capturesVariable() || (handed && handed(capture, copied)))
         continue;
       const clang::ValueDecl *variable = capture.getCapturedVar();
       const std::string name = "'" + variable->getNameAsString() + "'";

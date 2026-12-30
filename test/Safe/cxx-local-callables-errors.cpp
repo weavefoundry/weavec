@@ -1475,7 +1475,7 @@ public:
   void no14() {
     int n = 0;
     std::vector<Job> j{{"c", [&] { ++n; }}};
-    std::swap_ranges(all_.begin(), all_.end(), j.begin()); // expected-error {{a borrow of 'n' is stored in 'this->all_.begin()', which outlives it [weavec-safe:escape]}} expected-error {{a borrow of 'n' is stored in 'this->all_.end()', which outlives it [weavec-safe:escape]}}
+    std::swap_ranges(all_.begin(), all_.end(), j.begin()); // expected-error {{a borrow of 'n' is stored in 'this->all_.begin()', which outlives it [weavec-safe:escape]}}
   }
   void no15() {
     int n = 0;

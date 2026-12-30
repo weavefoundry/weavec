@@ -3005,27 +3005,29 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      (2026-12-30) `std::visit(Match{[&](const Num &n) { … }, …}, node.kind)`, a
      tokenizer's `run([&](char c) { … })` and a middleware's `next(context)`
      were taken to return a borrow of all that the lambdas captured and of all
-     that the call was given. Now: - A struct that is returned borrows only from
-     what its class can borrow from: not from a counter that a lambda captured,
-     nor from the characters of a number, unless a lambda of the call casts
-     pointers or calls a function that says it returns a view
-     (WEAVEC_LIFETIMEBOUND). - What a library function returns that runs lambdas
-     of this function is what their bodies return, for every type, where
-     amendment 126 read them for polymorphic owners only. A lambda that another
-     one captured, and calls, counts with what it captured. - What
-     `std::invoke`, `std::invoke_r`, `std::visit` and `std::apply` return is
-     that alone (the clause `answers` of the library table): the other arguments
-     count only if a lambda returns a borrow of what it was given. - A `const`
-     reference in a struct, to a struct that holds views (`struct Context {
-     const Request &request; … }`), changes nothing of what those refer to; and
-     an object that only holds lambdas is not a call of them. - A lambda given
-     beside an object that holds views hands out nothing of what it captured if
-     it returns a value that owns its data (a response), as if it returned a
-     number.
+     that the call was given. Now:
 
-     The note of an error names the member that borrows from this owner (the
-     `name` of a scope that a value shares), where it named the first member
-     that borrows from anything. Tests `test/Safe/cxx-lambda-answers.cpp`,
+     - A struct that is returned borrows only from what its class can borrow
+       from: not from a counter that a lambda captured, nor from the characters
+       of a number, unless a lambda of the call casts pointers or calls a
+       function that says it returns a view (WEAVEC_LIFETIMEBOUND).
+     - What a library function returns that runs lambdas of this function is
+       what their bodies return, for every type, where amendment 126 read them
+       for polymorphic owners only. A lambda that another one captured, and
+       calls, counts with what it captured.
+     - What `std::invoke`, `std::invoke_r`, `std::visit` and `std::apply` return
+       is that alone (the clause `answers` of the library table): the other
+       arguments count only if a lambda returns a borrow of what it was given.
+     - A `const` reference in a struct, to a struct that holds views (`struct
+       Context { const Request &request; … }`), changes nothing of what those
+       refer to; and an object that only holds lambdas is not a call of them.
+     - A lambda given beside an object that holds views hands out nothing of
+       what it captured if it returns a value that owns its data (a response),
+       as if it returned a number. The note of an error names the member that
+       borrows from this owner (the `name` of a scope that a value shares),
+       where it named the first member that borrows from anything.
+
+     Tests `test/Safe/cxx-lambda-answers.cpp`,
      `cxx-lambda-given-to-callables.cpp`.
 211. **A lambda that keeps what it is given has to be followed** (amendment
      203). (2026-12-30) `[&](const Function &f) { scope_.push_back(f.name); }`,
@@ -3084,14 +3086,15 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      The facts of a function (amendment 51) now hold
 
      - whether it changes anything that a pointer, a reference or a view leads
-     to that is kept in what it is given, or that it is given by value. If it
-     does not, a call of it ends no borrow by that way. A place that the text
-     shows to be owned by a parameter's object (a member, an element of a
-     container, what a `std::unique_ptr` owns, the variable of a loop over such
-     elements) is the object's own, whatever the types in it hold; - which of
-     its parameters' objects it changes. An argument that it does not change is
-     one that it was given as `const`: `link(*child, &node)` ends no loop over
-     the children of `node`, and `take(a, b)` that only reads `b` is told so.
+       to that is kept in what it is given, or that it is given by value. If it
+       does not, a call of it ends no borrow by that way. A place that the text
+       shows to be owned by a parameter's object (a member, an element of a
+       container, what a `std::unique_ptr` owns, the variable of a loop over
+       such elements) is the object's own, whatever the types in it hold;
+     - which of its parameters' objects it changes. An argument that it does not
+       change is one that it was given as `const`: `link(*child, &node)` ends no
+       loop over the children of `node`, and `take(a, b)` that only reads `b` is
+       told so.
 
      A pointer to an owner that is reached through a pointer kept in memory is
      changed only under §5.2 of RFC 0047 as before, and a call whose body is
@@ -3295,11 +3298,13 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      library's.
 
      - The callable's loans that it only reads (amendment 190) are no change,
-     for an object that holds one too: `emit(bus, items[0])` with a handler that
-     calls `items.size()` is accepted. - A lambda that captures a copy of a
-     `std::function`, or of a struct with one, holds what that one holds, also
-     where it is assigned to a member of a local. - The message names the
-     holder: "a callable in 'bus' may change 'items', which is passed with it".
+       for an object that holds one too: `emit(bus, items[0])` with a handler
+       that calls `items.size()` is accepted.
+     - A lambda that captures a copy of a `std::function`, or of a struct with
+       one, holds what that one holds, also where it is assigned to a member of
+       a local.
+     - The message names the holder: "a callable in 'bus' may change 'items',
+       which is passed with it".
 
      Tests: `test/Safe/cxx-callables-in-their-object.cpp`,
      `cxx-callables-held-that-read.cpp`, `cxx-buses-of-callables.cpp`,
@@ -3312,18 +3317,20 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      owner of the book.
 
      - Where the body of the function is here, keeps no address of the parameter
-     itself (amendment 130), and is called on `*this`, a call that gives it a
-     part of `*this` keeps nothing of the caller's. What it stores is a borrow
-     of the object in the object, and is held to what is asked of one that is
-     stored in place (amendment 59): in the member that the body stores it in
-     (amendment 144), it is an iterator of a list or a tree, or the object is
-     one that nothing moves. - The lists may be in the object's containers:
-     `std::map<Price, std::list<Order>>`, `std::vector<std::list<int>>`. A list
-     keeps its elements where they are when it is moved. A copy of such an
-     object is an error, as amendment 86 says. - A local object that is given
-     what it owns itself (`reader.open(reader.text)`) holds the borrow: that was
-     not followed. - The error in the function, where the parameter is a
-     reference to something that is not `const`, has WEAVEC_ESCAPES as its fix.
+       itself (amendment 130), and is called on `*this`, a call that gives it a
+       part of `*this` keeps nothing of the caller's. What it stores is a borrow
+       of the object in the object, and is held to what is asked of one that is
+       stored in place (amendment 59): in the member that the body stores it in
+       (amendment 144), it is an iterator of a list or a tree, or the object is
+       one that nothing moves.
+     - The lists may be in the object's containers: `std::map<Price,
+       std::list<Order>>`, `std::vector<std::list<int>>`. A list keeps its
+       elements where they are when it is moved. A copy of such an object is an
+       error, as amendment 86 says.
+     - A local object that is given what it owns itself
+       (`reader.open(reader.text)`) holds the borrow: that was not followed.
+     - The error in the function, where the parameter is a reference to
+       something that is not `const`, has WEAVEC_ESCAPES as its fix.
 
      Tests: `test/Safe/cxx-kept-of-own-object.cpp`,
      `cxx-views-of-own-members-kept.cpp`, `cxx-orders-in-levels.cpp`,
@@ -3348,10 +3355,10 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      callers answer.
 
      - An object that is made from callables is a borrow of what they use where
-     its class can hold them, one with virtual functions too: `Button b(o);` is
-     accepted, and `return b;` and `all.push_back(std::move(b));` are not. - An
-     owner of a class with virtual functions (`std::unique_ptr<Any>`) that was
-     made here holds what the object was given.
+       its class can hold them, one with virtual functions too: `Button b(o);`
+       is accepted, and `return b;` and `all.push_back(std::move(b));` are not.
+     - An owner of a class with virtual functions (`std::unique_ptr<Any>`) that
+       was made here holds what the object was given.
 
      Tests: `test/Safe/cxx-callables-copied-out.cpp`,
      `cxx-polymorphic-holds-callables.cpp`.
@@ -3364,18 +3371,19 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      accepted.
 
      - So a class that does hide more is wrong: a borrow of what the reference
-     leads to, below the whole, that a member function or a constructor stores
-     in a `std::function`, a `std::any` or an object of a class with virtual
-     functions is `escape` ("which the type of the object does not show"). Its
-     fix, which is certain, writes WEAVEC_LIFETIMEBOUND on the parameter of the
-     constructor. - It is not inferred where only the file declares the class:
-     whether it is so would depend on which function is read first. - A binder
-     of a view that was taken through a member that is a reference
-     (`std::bind_front(show, std::string_view(rows_[0]))`) lost that borrow. - A
-     class of the standard library that others are derived from (`std::ostream`)
-     may be of a class of the program, but holds no type of the program by its
-     own: a `std::variant` of the program's classes is reached through it no
-     more than they are.
+       leads to, below the whole, that a member function or a constructor stores
+       in a `std::function`, a `std::any` or an object of a class with virtual
+       functions is `escape` ("which the type of the object does not show"). Its
+       fix, which is certain, writes WEAVEC_LIFETIMEBOUND on the parameter of
+       the constructor.
+     - It is not inferred where only the file declares the class: whether it is
+       so would depend on which function is read first.
+     - A binder of a view that was taken through a member that is a reference
+       (`std::bind_front(show, std::string_view(rows_[0]))`) lost that borrow.
+     - A class of the standard library that others are derived from
+       (`std::ostream`) may be of a class of the program, but holds no type of
+       the program by its own: a `std::variant` of the program's classes is
+       reached through it no more than they are.
 
      Tests: `test/Safe/cxx-hidden-beside-reference.cpp`,
      `test/Driver/safe-fix-hidden-borrows.cpp`.
@@ -3393,19 +3401,124 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      was taken to leave what it borrows from in the node.
 
      - Where the body is here, a call leaves in a parameter what the body stores
-     in something that the parameter can own, by the classes as they are
-     written. A view that the body takes through a pointer member counts, and
-     one of a part of what a member refers to (`rows_[0]`) is one of a part for
-     the caller too: `filler.fill(bag); rows.clear();` ends what `bag` holds. -
-     Where it is not, a parameter whose type shows no borrow keeps none, unless
-     the function says WEAVEC_ESCAPES after its parameters. The definition is
-     held to that, as amendment 221 has it for a borrow of the object itself.
-     The fix, which is certain, writes it. - What an object names as `const` it
-     changes nothing through, nor does what it fills: `Menu menu(rows);
-     filler.fill(batch); menu.show();`.
+       in something that the parameter can own, by the classes as they are
+       written. A view that the body takes through a pointer member counts, and
+       one of a part of what a member refers to (`rows_[0]`) is one of a part
+       for the caller too: `filler.fill(bag); rows.clear();` ends what `bag`
+       holds.
+     - Where it is not, a parameter whose type shows no borrow keeps none,
+       unless the function says WEAVEC_ESCAPES after its parameters. The
+       definition is held to that, as amendment 221 has it for a borrow of the
+       object itself. The fix, which is certain, writes it.
+     - What an object names as `const` it changes nothing through, nor does what
+       it fills: `Menu menu(rows); filler.fill(batch); menu.show();`.
 
      Tests: `test/Safe/cxx-visitors-over-nodes.cpp`,
      `cxx-fills-from-its-object.cpp`.
+240. **A callable given by value goes where the body says** (amends 107, 219,
+     228). A function that takes a callable by value was taken to keep it for
+     good, so that a factory (`leaf([&shots] { ++shots; })`), a combinator
+     (`many(ch('1'))`) and a class made from a lambda (`Repeat r([&n] { ++n;
+     })`) were refused, though what they return ends with the function that
+     calls them.
+
+     - Where the body is here, it says where the callable goes: into what the
+       function returns, into an argument or its object (which then hold what
+       the callable captured), or anywhere else, which is `escape` at the call.
+       A template that takes the lambda itself, by value or by `&&`, is read so
+       too, and so is a constructor.
+     - Where it is not, a callable given by value to a function whose result can
+       hold one (a `std::function`, an owner of a class with virtual functions,
+       a class of the program with such a member) is in that result only. The
+       definition is held to it: "'f' is kept here, and callers of 'leaf' take
+       it to be only in what that returns". The parameter says WEAVEC_ESCAPES if
+       it is kept elsewhere. A function whose result can hold none keeps the
+       callable, as before.
+     - A change never ends a borrow of a variable that is only a number.
+
+     Tests: `test/Safe/cxx-callables-by-value.cpp`,
+     `cxx-templates-that-keep.cpp`.
+241. **Objects that callables make** (amends 126, 156). What a call returns
+     holds what the callables it was given put into what they return: `make([&]
+     { return std::make_unique<View>(text); })` borrows `text`. A function that
+     calls one more than once, or keeps what it returned while it calls it
+     again, may end that: "what the lambda returns refers to 'g', which it
+     changes each time that 'many' calls it".
+
+     Test: `test/Safe/cxx-objects-from-callables.cpp`.
+242. **Kept, and called now** (amends 205). A callable that a function keeps may
+     run before the function returns too, and so may one that the object kept
+     before. What it changes ends borrows at that call: `bus.on([&v] {
+     v.clear(); });` does, if `on` calls its listeners. A body that is here and
+     calls none ends nothing.
+
+     Test: `test/Safe/cxx-kept-and-called.cpp`.
+243. **A callable given to one that is hidden** (amends 220). Middleware,
+     `std::function<Handler(Handler)>`, takes a callable by value and returns
+     another: the one is in the other only, and every callable that goes into
+     such a type is held to it.
+
+     - What is returned in a callable is of the whole of what a parameter that
+       is a reference to what may change (`Response &out WEAVEC_LIFETIMEBOUND`)
+       names, and of nothing below it, which callers may change meanwhile. The
+       definition is held to it: "callers take it to refer to the whole of what
+       they give".
+
+     Test: `test/Safe/cxx-callables-given-to-callables.cpp`.
+244. **Views that a callable returns** (amends 98, 222). `in = p(in)`, with `p`
+     a `std::function<Input(Input)>`, was an error in the second turn of a loop:
+     the call of `p` ended what `p` had returned.
+
+     - Where the type of a callable says that its result may be a view of what a
+       call is given (`std::string_view(std::string_view)`, the parser of a
+       combinator), the result is taken to be of that, or of what the callable
+       only reads, and stays good after the next call.
+     - So a lambda, a functor or a bound member function that returns a view of
+       something that its next call changes is an error where it is made such a
+       callable: "what the lambda returns refers to 'buf', which its next call
+       changes, and callers of a 'std::function' take it to refer to what they
+       give". It returns a value, or keeps the data in what it is given.
+     - Where the type does not say so (`std::function<std::string_view()>`),
+       what a call returned ends at the next call of the callable, as before,
+       and at one of another that is hidden and returns no view: `next()` ends
+       what `row()` returned.
+
+     Test: `test/Safe/cxx-views-from-callables.cpp`.
+245. **Callables that share** (amends 109). A function that is given two
+     callables, or an object that holds several (a table of hooks, a cursor made
+     of `next` and `text`), takes them to be apart where one is given what
+     another returned: `log(load(1))`. Whoever gives it one that returns a view
+     of what another changes answers for it, `call-alias`: "one lambda that
+     'run' calls returns a view of 'buf', which another changes". A template
+     that is given the lambdas themselves sees what they are, and has the error
+     in its body.
+
+     Test: `test/Safe/cxx-callables-that-share.cpp`.
+246. **A lock owns nothing** (amends 215). A class with a `std::mutex` was taken
+     to change something that it owns wherever it locks it, on systems where the
+     mutex has a destructor that does something (Darwin): a kept callback with a
+     `shared_from_this()` in it was an error there beside a bus whose `each`
+     copies its list under the lock. The classes that the table says are locks,
+     or are shareable, own nothing that a borrow could be into.
+
+     Test: `test/Safe/cxx-callbacks-through-a-lock.cpp`.
+247. **A copy of a captured lambda** (amends 185). What a lambda makes from a
+     copy of another one that it captured (`[&](Queue &q) {
+     q.push_back(Task(keep)); }`) holds what that one captured. With a library
+     whose `std::function` takes the callable by value (libc++) the copy was
+     taken to hold nothing, and the callable was kept with no error.
+
+     Test: `test/Safe/cxx-lambda-copied-inside.cpp`.
+248. **What is only called, erased or pointed to** (amends 239 and 240). Three
+     errors that were none. A function that calls its callable inside a lambda
+     of its own (`shard->with([&](Keys &keys) { use(keys); });`) was taken to
+     keep it. `list.erase(it)` was taken to store the iterator, where the
+     elements own a callable by a `std::shared_ptr`. And a member that holds
+     others by plain pointers alone was taken to have views when its containers
+     were nested deeper than six classes; how deep they are says nothing now.
+
+     Tests: `test/Safe/cxx-callables-called-inside.cpp`,
+     `cxx-erase-in-own-list.cpp`, `cxx-only-pointers-held.cpp`.
 
 ## Measured gates
 

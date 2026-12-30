@@ -44,8 +44,8 @@ struct S { int n = 0; std::string s; F one;
 };
 std::vector<F> all; // expected-error {{every thread can reach the global 'all', and 'std::vector<F>' is not safe to share [weavec-safe:thread-share]}}
 void d7() { int x = 0; all.push_back([&] { return F([&] { ++x; }); }()); } // expected-error {{'[&] { return F([&] { ++x; }); }()' is kept by 'all' and holds a borrow of 'x' [weavec-safe:escape]}}
-template <class G> F call(G g) { return g(); } // expected-error {{the callable that is returned captures 'g' by reference, and its type does not show it [weavec-safe:escape]}}
-F d8() { int x = 0; auto make = [&] { return F([&] { ++x; }); }; return call(make); } // expected-error {{the callable that is returned captures 'x' by reference, and its type does not show it [weavec-safe:escape]}}
+template <class G> F call(G g) { return g(); }
+F d8() { int x = 0; auto make = [&] { return F([&] { ++x; }); }; return call(make); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}} expected-error {{the callable that is returned captures 'x' by reference, and its type does not show it [weavec-safe:escape]}}
 void d9() { std::string t = "a"; F f; { std::string s = "x"; auto make = [&] { return F([&] { t += s; }); }; f = make(); } f(); } // expected-error {{'f' points into 's', whose lifetime has ended [weavec-safe:stale-borrow]}}
 void e1() { std::vector<int> v{1}; int &r = v[0]; auto make = [&] { return F([&] { v.push_back(1); }); }; F f = make(); f(); r = 2; } // expected-error {{'r' was taken from 'v' before the call of 'f', which may change what 'f' holds, 'v' [weavec-safe:stale-borrow]}}
 void e2() { std::vector<int> v{1}; int &r = v[0]; auto make = [&] { return F([&] { v.push_back(1); }); }; F f = make(); r = 2; f(); }

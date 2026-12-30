@@ -92,7 +92,7 @@ struct H { Task t; explicit H(Task f) : t(std::move(f)) {} };
 struct Outer { Entry e; int n = 0; };
 void lent_no1(std::vector<Entry> &e, const Task &t) { e.push_back({1, t}); } // expected-error {{'e' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
 void lent_no2(std::vector<Entry> &e, const Task &t) { Entry x{1, t}; e.push_back(x); } // expected-error {{'e' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
-void lent_no3(std::vector<H> &e, const Task &t) { e.push_back(H(t)); } // expected-error {{what 'H' keeps would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}} expected-error {{'e' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
+void lent_no3(std::vector<H> &e, const Task &t) { e.push_back(H(t)); } // expected-error {{'e' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
 void lent_no4(std::vector<H> &e, const Task &t) { e.emplace_back(t); } // expected-error {{'e' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
 void lent_no5(std::vector<Outer> &e, const Task &t) { e.push_back({{1, t}, 2}); } // expected-error {{'e' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
 void lent_no6(std::map<int, Entry> &e, const Task &t) { e[1] = Entry{1, t}; } // expected-error {{'e[1]' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
@@ -103,7 +103,7 @@ void lent_no10(std::vector<Entry> &e, const Task &t) { H h(t); e.push_back({1, h
 class C { std::vector<Entry> es; Entry one; std::map<std::string, H> hs; public:
  void lent_no11(const Task &t) { es.push_back({1, t}); } // expected-error {{'this->es' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
  void lent_no12(const Task &t) { one.run = t; } // expected-error {{'this->one.run' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
- void lent_no13(const Task &t) { hs.emplace("x", H(t)); } // expected-error {{what 'H' keeps would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}} expected-error {{'this->hs' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
+ void lent_no13(const Task &t) { hs.emplace("x", H(t)); } // expected-error {{'this->hs' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
  void lent_no14(const Task &t) { one = {1, t}; } // expected-error {{'this->one' would keep 't', which may hold borrows of its caller's locals [weavec-safe:escape]}}
  void lent_ok1(Task t) { es.push_back({1, t}); one = {1, t}; hs.emplace("x", H(t)); hs.insert_or_assign("x", H(std::move(t))); }
  void lent_ok2(const Entry &t) { es.push_back(t); es.push_back({2, t.run}); one = t; }

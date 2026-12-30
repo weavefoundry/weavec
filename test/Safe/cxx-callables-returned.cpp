@@ -24,10 +24,10 @@ static std::unique_ptr<P> own(const H &h) { return std::make_unique<P>(P{h}); }
 struct W { static H st(const H &h) { return h; } H mem(const H &h) const { return h; } };
 #define LAM [&](int i) { return i == x; }
 H a1() { int x = 0; return ext(LAM); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
-H a2() { int x = 0; return extv(LAM); } // expected-error {{the lambda is kept by what 'extv' keeps and captures 'x' by reference [weavec-safe:escape]}} // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
+H a2() { int x = 0; return extv(LAM); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 H a3() { int x = 0; return same(LAM); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 H a4() { int x = 0; return wrap(LAM); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
-H a5() { int x = 0; return wrapv(LAM); } // expected-error {{the lambda is kept by what 'wrapv' keeps and captures 'x' by reference [weavec-safe:escape]}} // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
+H a5() { int x = 0; return wrapv(LAM); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 H a7() { int x = 0; return choose(true, LAM); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 H a8() { int x = 0; return local(LAM); } // expected-error {{what is returned points into 'x', which does not outlive the function [weavec-safe:escape]}}
 P a9() { int x = 0; return pack(LAM); } // expected-error {{'pack([&](int i) { return i == x; })' holds a borrow of 'x' and is returned [weavec-safe:escape]}}

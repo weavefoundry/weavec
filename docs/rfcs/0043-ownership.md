@@ -2642,27 +2642,27 @@ conversion agents reported (S7). They override the body.
      What else such functions need:
 
      - `next = a->next; *tail = a; a->next = NULL;`: `next` borrows from the
-     link until it is assigned (amendment 34). If every path assigns the link,
-     whatever its name is by then, `next` has the block from where `a` is given
-     to another owner. And one local, `next`, may save the link in a loop that
-     moves nodes and in one that frees them.
+       link until it is assigned (amendment 34). If every path assigns the link,
+       whatever its name is by then, `next` has the block from where `a` is
+       given to another owner. And one local, `next`, may save the link in a
+       loop that moves nodes and in one that frees them.
 
      - A cursor that starts at a local, `tail = &head;`, points into no block.
-     Where the paths of a loop meet, a pointer that is not below a node on one
-     of them, because it is above it or points to a local, and is above it on
-     the other, is not below it: a partition with two cursors.
+       Where the paths of a loop meet, a pointer that is not below a node on one
+       of them, because it is above it or points to a local, and is above it on
+       the other, is not below it: a partition with two cursors.
 
      - `if (last) last->next = node; else first = node;`, in a loop and after
-     one, starts a list or goes on with it; so does the same of two lists that
-     are joined, `l->tail->next = from->head`.
+       one, starts a list or goes on with it; so does the same of two lists that
+       are joined, `l->tail->next = from->head`.
 
      - `tail = first; while (tail->next) tail = tail->next; … rest = at->next;
-     at->next = NULL;`: `tail` points where it did, into the block that `rest`
-     has now or into what is left. It ends when either does.
+       at->next = NULL;`: `tail` points where it did, into the block that `rest`
+       has now or into what is left. It ends when either does.
 
      - `cur = l->head; last = l->head;`: `l->head` still holds the pointer that
-     `cur` took, for as long as `cur` has that block and no other: reading it is
-     reading `cur`. It may be copied or compared.
+       `cur` took, for as long as `cur` has that block and no other: reading it
+       is reading `cur`. It may be copied or compared.
 
      - `cur->prev = next;` takes nothing out of a list: `prev` owns nothing.
 
@@ -2678,36 +2678,37 @@ conversion agents reported (S7). They override the body.
      before `free(k)`. The rules follow it now:
 
      - What a member of a lent element gave up is remembered as it is written,
-     up to the release of the element, whatever is called in between:
-     `endsWithBlock` has said that nothing reads it by then. The same for
-     `free(t->at[i]->name); free(t->at[i]);`, for a record that is copied out
-     whole (`*to = *k; free(k);`), for releases that are tested (`if (k->name)
-     free(k->name);`, `if (k) { … } free(k);`), and past the end of the `if`
-     they are in.
+       up to the release of the element, whatever is called in between:
+       `endsWithBlock` has said that nothing reads it by then. The same for
+       `free(t->at[i]->name); free(t->at[i]);`, for a record that is copied out
+       whole (`*to = *k; free(k);`), for releases that are tested (`if (k->name)
+       free(k->name);`, `if (k) { … } free(k);`), and past the end of the `if`
+       they are in.
 
      - While `k` is lent by such a place, a statement between the two may not
-     name a record of that type by another path: `free(k->a); log(t->at[j]);
-     free(k);` reads a pointer to a released block where `i == j`, and is
-     `owner-slot`. A parameter may be named: a caller that gives both is
-     `call-alias`.
+       name a record of that type by another path: `free(k->a); log(t->at[j]);
+       free(k);` reads a pointer to a released block where `i == j`, and is
+       `owner-slot`. A parameter may be named: a caller that gives both is
+       `call-alias`.
 
      - An array's elements may be released under a test before the array is:
-     `for (…) if (t->at[i]) { free(t->at[i]->name); free(t->at[i]); }
-     free(t->at);`, with `continue`, `break` and `else` too. Each statement of
-     the turn, in either arm, names this element alone, and the turn steps once.
+       `for (…) if (t->at[i]) { free(t->at[i]->name); free(t->at[i]); }
+       free(t->at);`, with `continue`, `break` and `else` too. Each statement of
+       the turn, in either arm, names this element alone, and the turn steps
+       once.
 
      - An element that is a record itself may be closed over by its address, or
-     by a local that was made that address and nothing changed since: `struct
-     item *it = &v->at[i]; free(it->name); memmove(&v->at[i], &v->at[i + 1],
-     …);`, and cleared by `memset(it, 0, sizeof *it)`. A function of the program
-     may release its members, as `free` may.
+       by a local that was made that address and nothing changed since: `struct
+       item *it = &v->at[i]; free(it->name); memmove(&v->at[i], &v->at[i + 1],
+       …);`, and cleared by `memset(it, 0, sizeof *it)`. A function of the
+       program may release its members, as `free` may.
 
      - An index that reads memory (`t->kids[*w - 'a']`) names the same element
-     further on, unless something in between may change a number of the type
-     that it reads: a store of one, a record that may hold one, a call that is
-     given a pointer that leads to one. Where it may, the error says to keep the
-     index in a local, and has no fix that writes `NULL` beside an assignment
-     that is there already.
+       further on, unless something in between may change a number of the type
+       that it reads: a store of one, a record that may hold one, a call that is
+       given a pointer that leads to one. Where it may, the error says to keep
+       the index in a local, and has no fix that writes `NULL` beside an
+       assignment that is there already.
 
      An error at the slot is the only one: that the record is released with the
      member in it follows from it. Tests:
@@ -2716,22 +2717,22 @@ conversion agents reported (S7). They override the body.
      change binary trees, which were run with AddressSanitizer too:
 
      - A release ends a borrow only if the types say that the block may hold
-     what is borrowed: `free(x->text)` ends no pointer to a node, and
-     `free(x->left)` ends one to a node below it. A pointer to a slot may point
-     to the slot that is stale now, and ends.
+       what is borrowed: `free(x->text)` ends no pointer to a node, and
+       `free(x->left)` ends one to a node below it. A pointer to a slot may
+       point to the slot that is stale now, and ends.
 
      - What a cursor may lead to counts the node that it started at: `b = a;
-     while (b->next) b = b->next;` may still be `a`, so a store through `b` may
-     change what is known of `a`. The rules remember which roots a cursor is
-     certainly below (`at = &(*at)->left;`), and those keep what is known of the
-     node itself.
+       while (b->next) b = b->next;` may still be `a`, so a store through `b`
+       may change what is known of `a`. The rules remember which roots a cursor
+       is certainly below (`at = &(*at)->left;`), and those keep what is known
+       of the node itself.
 
      - An assignment to a member of one type changes no slot of another:
-     `(*pp)->text = t;` leaves what is known below `*pp`.
+       `(*pp)->text = t;` leaves what is known below `*pp`.
 
      - `text = a->text; a->text = b->text; if (text) b->text = text;` leaves
-     `b->text` with the block that `a->text` has now where `text` was null. It
-     is `owner-moved`; a program that did so released the block twice.
+       `b->text` with the block that `a->text` has now where `text` was null. It
+       is `owner-moved`; a program that did so released the block twice.
 
      Tests: `test/Safe/ownership-trees.c`.
 228. **What a loop gave before it settled.** (2026-12-29) The dataflow joins
@@ -2745,68 +2746,69 @@ conversion agents reported (S7). They override the body.
      changes any more is reported from.
 
      - `prev = l; cur = prev->next;` (or `cur = l->next;`) starts a walk with
-     one node behind it as `prev = NULL; cur = l->head;` does (amendment 34):
-     the list that keeps a first node which is never taken out.
+       one node behind it as `prev = NULL; cur = l->head;` does (amendment 34):
+       the list that keeps a first node which is never taken out.
 
      - `free(cur->text);` may be followed by an `if` whose arms each release
-     `cur`: `if (prev) { prev->next = cur->next; free(cur); return; }`.
+       `cur`: `if (prev) { prev->next = cur->next; free(cur); return; }`.
 
      - A cursor `at = &n->next;` points into what `n` was borrowed from once `n`
-     is given another node or goes out of scope, and not into what `n` has next.
+       is given another node or goes out of scope, and not into what `n` has
+       next.
 
      - `next = n->next; free(n); l->next = next;` is still `owner-leak`: the
-     note says to store `next` before `n` is released.
+       note says to store `next` before `n` is released.
 
      - Where paths meet on which a local borrows two different places, a cursor
-     that was made from the local keeps what the local was a borrow of on its
-     own path: a walk along `s->sleeping` that moves a node to `s->ready` goes
-     on along the first list.
+       that was made from the local keeps what the local was a borrow of on its
+       own path: a walk along `s->sleeping` that moves a node to `s->ready` goes
+       on along the first list.
 
      Tests: `test/Safe/ownership-list-removal.c`, `test/Safe/ownership-trees.c`.
 229. **Removals from tables, continued.** (2026-12-29) Found by a second
      generator, which changes the ways C removes an element:
 
      - `r = a[i]; drop(r); a[i] = a[--n];` left `a[i]` with the released block
-     where `i` was the last: the element that moves was cleared before it was
-     stored, and not after, as it is where the call names the element itself
-     (amendment 136). It is cleared after the store now, in each arm of an `if`
-     too.
+       where `i` was the last: the element that moves was cleared before it was
+       stored, and not after, as it is where the call names the element itself
+       (amendment 136). It is cleared after the store now, in each arm of an
+       `if` too.
 
      - `memmove(&a[i], &a[k + 1], …)` closes the gap at `a[i]` for any `k`, and
-     where the released element is one of those that move, its stale pointer
-     moved too. The compiler clears that element before the call.
+       where the released element is one of those that move, its stale pointer
+       moved too. The compiler clears that element before the call.
 
      - `drop(r); last = n - 1; if (i != last) a[i] = a[last]; n = last;` leaves
-     the last element for the program to clear, `a[last] = NULL;`, where the
-     block was released through a local: there is no read of the element that
-     the compiler could clear it after. Without that it is `owner-slot`.
+       the last element for the program to clear, `a[last] = NULL;`, where the
+       block was released through a local: there is no read of the element that
+       the compiler could clear it after. Without that it is `owner-slot`.
 
      - Correct forms that were errors compile: a number computed between the two
-     (`int last = t->n - 1;`), an `if` whose arms both assign the element, and a
-     record that goes to another owner before the last one takes its place
-     (`u->at[u->n++] = r; t->at[i] = t->at[--t->n];`).
+       (`int last = t->n - 1;`), an `if` whose arms both assign the element, and
+       a record that goes to another owner before the last one takes its place
+       (`u->at[u->n++] = r; t->at[i] = t->at[--t->n];`).
 
      - What only sets a number may stand between a move and the statement that
-     clears the place it left, or before the move in the arm that makes it:
-     `t->at[i] = t->at[last]; t->at[i]->pos = i;`, `t->moves++;`. A number that
-     says which element is meant may not.
+       clears the place it left, or before the move in the arm that makes it:
+       `t->at[i] = t->at[last]; t->at[i]->pos = i;`, `t->moves++;`. A number
+       that says which element is meant may not.
 
      - `free(a[i]); memmove(&a[i + 1], &a[i + 2], …); n--;`, and a loop that
-     starts behind the gap, are `owner-slot`: the gap stays, and the element
-     behind it is lost. The compiler clears an element that leaves its array
-     only where the others move up from it.
+       starts behind the gap, are `owner-slot`: the gap stays, and the element
+       behind it is lost. The compiler clears an element that leaves its array
+       only where the others move up from it.
 
-     - A pointer to an element names it: `Rec *r = &a[i], *l = &a[n - 1]; …
-     if (r != l) *r = *l; l->name = NULL;`. A filter in place may walk the
-     records that way: `Rec *r = &a[k]; if (is(r)) { free(r->name); continue; }
-     a[w++] = *r;`. The compiler clears each record after it was copied, as it
-     does for `a[k]`, and a loop after the filter may clear the rest
-     (`while (w < n) a[w++] = NULL;`).
+     - A pointer to an element names it: `Rec *r = &a[i], *l = &a[n - 1]; … if
+       (r != l) *r = *l; l->name = NULL;`. A filter in place may walk the
+       records that way: `Rec *r = &a[k]; if (is(r)) { free(r->name); continue;
+       } a[w++] = *r;`. The compiler clears each record after it was copied, as
+       it does for `a[k]`, and a loop after the filter may clear the rest
+       (`while (w < n) a[w++] = NULL;`).
 
      - Where an `if` assigns the released element in one arm and not in the
-     other, what follows the `if` may assign it too, and the element that moves
-     there is cleared as well. Before, only the first was, and an `i` that was
-     the last kept a released block in the table.
+       other, what follows the `if` may assign it too, and the element that
+       moves there is cleared as well. Before, only the first was, and an `i`
+       that was the last kept a released block in the table.
 
      Tests: `test/Safe/ownership-table-removals.c`,
      `test/Safe/ownership-table-filters.c`, `test/Guards/table-remove.c`,
@@ -2829,12 +2831,12 @@ conversion agents reported (S7). They override the body.
      the result says so for both.
 
      - A function that finds the place with a cursor stores the block below what
-     the cursor started from, also where the cursor's type does not say that it
-     points to owners: `struct node **at = &l->head; while (*at) at =
-     &(*at)->next; *at = n;`.
+       the cursor started from, also where the cursor's type does not say that
+       it points to owners: `struct node **at = &l->head; while (*at) at =
+       &(*at)->next; *at = n;`.
 
      - A pointer that may be one of several nodes of the list (`k = c ? l->head
-     : l->head->next;`) stays after such a call.
+       : l->head->next;`) stays after such a call.
 
      Test: `test/Safe/ownership-node-linked.c`.
 232. **A pointer that may be into what is given away beside it.** (2026-12-29)
@@ -3199,16 +3201,17 @@ conversion agents reported (S7). They override the body.
      rests on that is not kept until the question it rests on has its own.
 
      - Where the types allow either to be within the other, both are asked;
-     where they are of one type, so is what amendment 233 asks (they are one
-     object). - If the body is wrong for some place, it is asked again for the
-     places that the caller knows: `item *i = x->a; rename(x, i);` is right
-     where `rename` keeps something of `x->b`. The places are paths from what
-     the outer argument points to, exact or below. - Numbers and texts in a
-     block that the other argument owns are asked about in the same way:
-     `set_name(t, t->name)` is right if `set_name` copies the text before it
-     releases the old one. - Where the compiler would clear a place for the body
-     (amendments 136 and 257) only when it is read so, it is not right: the
-     function is made once.
+       where they are of one type, so is what amendment 233 asks (they are one
+       object).
+     - If the body is wrong for some place, it is asked again for the places
+       that the caller knows: `item *i = x->a; rename(x, i);` is right where
+       `rename` keeps something of `x->b`. The places are paths from what the
+       outer argument points to, exact or below.
+     - Numbers and texts in a block that the other argument owns are asked about
+       in the same way: `set_name(t, t->name)` is right if `set_name` copies the
+       text before it releases the old one.
+     - Where the compiler would clear a place for the body (amendments 136 and
+       257) only when it is read so, it is not right: the function is made once.
 
      Amendment 217's rule is gone, and amendment 103's is asked only for numbers
      and texts. What a function of another file gives back is what its
@@ -3724,10 +3727,10 @@ R is the Safe C sources with `clang -O2`; both print the same line.
        `?:`, and need not release it. `f == stdin` and `f != stdout` tell the
        paths apart, for a local and for a member. Closing one is allowed, as it
        is in C.
-     - *`freopen`* returns its third argument, or null when it closed it.
-     Files are the resource an AI port from another language gets wrong most
-     often after memory, and the first finding of a trial that wrote `ed`. Tests
-     `test/Safe/ownership-files.c`, `test/Convert/log-files.c`.
+     - *`freopen`* returns its third argument, or null when it closed it. Files
+       are the resource an AI port from another language gets wrong most often
+       after memory, and the first finding of a trial that wrote `ed`. Tests
+       `test/Safe/ownership-files.c`, `test/Convert/log-files.c`.
 166. **With which results the library stores a block (§2, RFC 0063).**
      `if (asprintf(&p, "%d", n) < 0) return -1;` was `owner-leak`: the row said
      that a block is stored, and not that a call that fails stores none. A row

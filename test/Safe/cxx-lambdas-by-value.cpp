@@ -14,19 +14,19 @@
 struct Order { int id, price, quantity; };
 class E {
 public:
-  void a1(Order order) { m1(order, [&](int p) { return p <= order.price; }); } // expected-error {{a borrow of 'order' is stored in 'this', which outlives it [weavec-safe:escape]}}
-  void a2(Order order) { m2(order, [&](int p) { return p <= order.price; }); } // expected-error {{a borrow of 'order' is stored in 'this', which outlives it [weavec-safe:escape]}}
-  void a3(Order order) { m3(order, [&](int p) { return p <= order.price; }); } // expected-error {{a borrow of 'order' is stored in 'this', which outlives it [weavec-safe:escape]}}
-  void a4(Order order) { m4(order, [&](int p) { return p <= order.price; }); }
+  void a1(Order order) { m1(order, [&](int p) { return p <= order.price; }); } // expected-error {{the lambda is kept by what 'm1' keeps and captures 'order' by reference [weavec-safe:escape]}}
+  void a2(Order order) { m2(order, [&](int p) { return p <= order.price; }); } // expected-error {{the lambda is kept by what 'm2' keeps and captures 'order' by reference [weavec-safe:escape]}}
+  void a3(Order order) { m3(order, [&](int p) { return p <= order.price; }); } // expected-error {{the lambda is kept by what 'm3' keeps and captures 'order' by reference [weavec-safe:escape]}}
+  void a4(Order order) { m4(order, [&](int p) { return p <= order.price; }); } // expected-error {{the lambda is kept by what 'm4' keeps and captures 'order' by reference [weavec-safe:escape]}}
   void a5(Order order) { m5(order, [&](int p) { return p <= order.price; }); }
-  void a6(Order order) { m6(order, [&](int p) { return p <= order.price; }); } // expected-error {{a borrow of 'order' is stored in 'this', which outlives it [weavec-safe:escape]}}
-  void a7(Order order) { m7(order, [&](int p) { return p <= order.price; }); } // expected-error {{a borrow of 'order' is stored in 'this', which outlives it [weavec-safe:escape]}}
-  void a8(Order order) { m8(order, [&](int p) { return p <= order.price; }); } // expected-error {{a borrow of 'order' is stored in 'this', which outlives it [weavec-safe:escape]}}
+  void a6(Order order) { m6(order, [&](int p) { return p <= order.price; }); } // expected-error {{the lambda is kept by what 'm6' keeps and captures 'order' by reference [weavec-safe:escape]}}
+  void a7(Order order) { m7(order, [&](int p) { return p <= order.price; }); } // expected-error {{the lambda is kept by what 'm7' keeps and captures 'order' by reference [weavec-safe:escape]}}
+  void a8(Order order) { m8(order, [&](int p) { return p <= order.price; }); } // expected-error {{the lambda is kept by what 'm8' keeps and captures 'order' by reference [weavec-safe:escape]}}
 private:
   template <typename C> void m1(Order &, C c) { l_.push_back(c); }
   template <typename C> void m2(Order &, C c) { l_.push_back(std::move(c)); }
   template <typename C> void m3(Order &o, C c) { m2(o, std::move(c)); }
-  template <typename C> void m4(Order &, C c) { l_[0] = [c](int p) { return c(p); }; } // expected-error {{the lambda is kept by 'this->l_[0]' and captures 'c', which holds a borrow [weavec-safe:escape]}}
+  template <typename C> void m4(Order &, C c) { l_[0] = [c](int p) { return c(p); }; }
   template <typename C> void m5(Order &o, C c) { std::vector<C> w{c}; if (w[0](1)) o.price = 0; }
   template <typename C> void m6(Order &, C c) { std::function<bool(int)> f = c; l_.push_back(f); }
   template <typename C> void m7(Order &, C c) { std::pair<int, std::function<bool(int)>> f{1, c}; p_ = f; }

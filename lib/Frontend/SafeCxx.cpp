@@ -583,6 +583,12 @@ private:
     if (function == nullptr || keepsParameter(*function, index, ast))
       return {};
     const clang::ParmVarDecl &parameter = *function->getParamDecl(index);
+    // (Amendment 240: a callable that callers take to be in the result alone.)
+    if (!parameter.getType()->isReferenceType())
+      return "callers take a callable that is given by value to be only in "
+             "what "
+             "is returned: keep it nowhere else; or put this one in a type "
+             "that returns none, and let it say what it keeps by its class";
     const std::string name = parameter.getName().empty()
                                  ? std::string("it")
                                  : parameter.getNameAsString();
