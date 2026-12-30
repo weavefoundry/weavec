@@ -1,5 +1,5 @@
 // RFC 0053, amendment 160: a loop over owners that changes what they own says
-// 'auto &', which the note says where the loop's variable says 'const'.
+// 'auto &': the fix takes the 'const' of the loop's variable out.
 // RUN: not %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe %s 2>&1 | FileCheck %s
 #include <memory>
 #include <vector>
@@ -18,4 +18,4 @@ class Cluster {
   std::vector<std::unique_ptr<Client>> clients_;
 };
 // CHECK: error: 'client' is 'const' here, and what it points to is written [weavec-safe:owner-path]
-// CHECK: note: declare 'client' without 'const' ('auto &client'); to only read it, take it as 'const'
+// CHECK: note: fix (certain): remove 'const '

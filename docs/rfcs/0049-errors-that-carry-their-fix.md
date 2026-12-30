@@ -1338,6 +1338,14 @@ building it and from what the gates found. They override the body.
     is given: its next use is then an error. Where a member of the class owns
     objects of the type that the pointer names, the fix is `WEAVEC_ESCAPES` on
     what is kept. Test: `test/Safe/fix-current-state.cpp`.
+34. **A `const` too many.** (2026-12-30) `for (const auto &child : children)
+    child->tick();`, where `tick` changes the object, is `owner-path`: a path
+    through `const` changes nothing. Where the `const` is written on a local of
+    the function whose object is not `const` itself, taking it out is the fix,
+    and it is certain: nothing else reads it. It is not offered for a parameter,
+    which callers see, nor for a member. Tests:
+    `test/Safe/cxx-const-loop-owners.cpp`,
+    `test/Driver/safe-fix-hidden-borrows.cpp`.
 
 ## Measured gates
 

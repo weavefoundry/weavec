@@ -4815,6 +4815,15 @@ struct FixPlanner::Impl {
       return planned;
     case Want::Kind::Lifetime:
       subject(want.declaration);
+      // RFC 0053, amendment 237: of a constructor, whose object hides it.
+      if (want.level == "certain") {
+        if (auto each =
+                plan(want.declaration,
+                     {.kind = "lifetimebound", .name = "", .parameter = -1},
+                     "certain", "lifetimebound", want.description))
+          planned.push_back(std::move(*each));
+        return planned;
+      }
       if (const auto *parameter =
               llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration))
         return lifetime(parameter, /*known=*/want.into, want.description);

@@ -3336,6 +3336,76 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      value is asked the same: a copy that the body stores is noted as one, by
      whatever way it goes there (amendment 156). Test:
      `test/Safe/cxx-lambdas-by-value.cpp`.
+236. **Callables that a definition copies say so** (amends 219). A function that
+     another file defines was taken to copy the callables of every object it is
+     given by reference, so that `run(options)`, where `options.on` uses a
+     local, was refused though few such functions keep it. Now the definition
+     answers, as a virtual one does: a function that copies a callable out of
+     what it was given by reference (a member, an element, by a swap or
+     `std::exchange`, through a local of its own) to where it outlives the call
+     is `escape` where a header declares it, unless the parameter is
+     WEAVEC_ESCAPES. It takes the object by value to keep it, for which its
+     callers answer.
+
+     - An object that is made from callables is a borrow of what they use where
+     its class can hold them, one with virtual functions too: `Button b(o);` is
+     accepted, and `return b;` and `all.push_back(std::move(b));` are not. - An
+     owner of a class with virtual functions (`std::unique_ptr<Any>`) that was
+     made here holds what the object was given.
+
+     Tests: `test/Safe/cxx-callables-copied-out.cpp`,
+     `cxx-polymorphic-holds-callables.cpp`.
+237. **A class that shows a reference to the whole** (amends 107, 119, 225). A
+     class whose members, as they are written, refer only to the whole of what
+     its constructor was given (`class Shell { std::ostream &out_;
+     std::map<std::string, std::function<void()>> commands_; }`) borrows nothing
+     below it for its callers, though its callables and its members of classes
+     with virtual functions could hide more: `out << 1; shell.run();` is
+     accepted.
+
+     - So a class that does hide more is wrong: a borrow of what the reference
+     leads to, below the whole, that a member function or a constructor stores
+     in a `std::function`, a `std::any` or an object of a class with virtual
+     functions is `escape` ("which the type of the object does not show"). Its
+     fix, which is certain, writes WEAVEC_LIFETIMEBOUND on the parameter of the
+     constructor. - It is not inferred where only the file declares the class:
+     whether it is so would depend on which function is read first. - A binder
+     of a view that was taken through a member that is a reference
+     (`std::bind_front(show, std::string_view(rows_[0]))`) lost that borrow. - A
+     class of the standard library that others are derived from (`std::ostream`)
+     may be of a class of the program, but holds no type of the program by its
+     own: a `std::variant` of the program's classes is reached through it no
+     more than they are.
+
+     Tests: `test/Safe/cxx-hidden-beside-reference.cpp`,
+     `test/Driver/safe-fix-hidden-borrows.cpp`.
+238. **A view beside a reference, which is set later** (amends 107). An object
+     of `class Lexer { const std::string &text_; std::string_view token_; }` was
+     a borrow of the whole of what `text_` refers to if its constructor gave it
+     no more: `lexer.next(); text.clear(); lexer.token();` was missed. Where a
+     member function of the class may store a view of what the reference leads
+     to (its body says so, or another file has it), the object borrows from
+     below it from the start. Between two member functions the class keeps its
+     members good itself, as amendment 143 has it. Test:
+     `test/Safe/cxx-views-set-later.cpp`.
+239. **What an object borrows, stored in what a function is given** (amends 64,
+     221). A visitor that is given to a polymorphic node (`node.accept(*this)`)
+     was taken to leave what it borrows from in the node.
+
+     - Where the body is here, a call leaves in a parameter what the body stores
+     in something that the parameter can own, by the classes as they are
+     written. A view that the body takes through a pointer member counts, and
+     one of a part of what a member refers to (`rows_[0]`) is one of a part for
+     the caller too: `filler.fill(bag); rows.clear();` ends what `bag` holds. -
+     Where it is not, a parameter whose type shows no borrow keeps none, unless
+     the function says WEAVEC_ESCAPES after its parameters. The definition is
+     held to that, as amendment 221 has it for a borrow of the object itself.
+     The fix, which is certain, writes it. - What an object names as `const` it
+     changes nothing through, nor does what it fills: `Menu menu(rows);
+     filler.fill(batch); menu.show();`.
+
+     Tests: `test/Safe/cxx-visitors-over-nodes.cpp`,
+     `cxx-fills-from-its-object.cpp`.
 
 ## Measured gates
 

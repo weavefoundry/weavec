@@ -2842,6 +2842,14 @@ public:
     return answer;
   }
 
+  /// Amendment 239: `reaches`, by the classes as they are written: what an
+  /// object of a derived class adds is hidden, and is no answer.
+  [[nodiscard]] bool reachesWritten(clang::QualType given,
+                                    clang::QualType target) {
+    const llvm::SaveAndRestore<bool> hidesDerived(asWritten, true);
+    return reaches(given, target);
+  }
+
   /// Whether an object of type `given`, or one that it owns, holds a pointer of
   /// type `pointer`: a member, an element (`reaches` asks for what it points
   /// to).
@@ -2980,6 +2988,22 @@ public:
                         ? lendsParts(given) && ownsItsOwn(given)
                         : reachesObject(given, target);
            });
+  }
+
+  /// Amendment 237: each borrow that the members of `made`, a class of the
+  /// program with constructors, show is of the whole of what one is given as a
+  /// `given`. What a member hides (a callable, an object of a class with
+  /// virtual functions) its constructors say, or are an error.
+  [[nodiscard]] bool showsWhole(clang::QualType made, clang::QualType given) {
+    const clang::CXXRecordDecl *record =
+        made.isNull() ? nullptr : made->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition() || isLibrary(*record) ||
+        record->isLambda() || record->getDefinition()->isAggregate() ||
+        holdsRun(made))
+      return false;
+    const llvm::SaveAndRestore<bool> hidesDerived(asWritten, true);
+    const llvm::SaveAndRestore<bool> hidesErased(asShown, true);
+    return namesWhole(made, given);
   }
 
   /// RFC 0047 §5.2 (W): `given` reaches an object of type `target`, and only
@@ -3333,7 +3357,12 @@ public:
                       !reachesObject(given, type->getPointeeType());
              llvm::SmallVector<clang::QualType, 4> named;
              Seen seen;
-             return pointees(type, named, seen, 0, {.calls = true}) &&
+             // (And what a view names: `std::string_view current_;`, which a
+             // member function sets.)
+             Seen direct;
+             const llvm::SaveAndRestore<bool> hidesErased(asShown, true);
+             return pointees(type, named, direct, 0) &&
+                    pointees(type, named, seen, 0, {.calls = true}) &&
                     llvm::none_of(named, [&](clang::QualType pointee) {
                       return related(given, pointee) ||
                              reachesObject(given, pointee);
@@ -5346,7 +5375,7 @@ private:
   /// function that `type` names: a virtual one that is not `const`. An
   /// interface of `const` functions alone (`virtual double area() const = 0;`)
   /// has none, though a class with no member is safe to share.
-  [[nodiscard]] bool overridesChange(clang::QualType type) {
+  [[nodiscard]] static bool overridesChange(clang::QualType type) {
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || !record->hasDefinition())
       return true;
@@ -5850,6 +5879,9 @@ private:
                          {.all = how.all, .calls = how.calls});
       });
     record = record->getDefinition();
+    if (asShown && !how.calls && record != nullptr && erased(type) &&
+        !view(type))
+      return true;
     // (An owner of WeaveC's own headers says so: `weavec::task_detail::waiter`
     // keeps the handle of the coroutine that it is a part of.)
     if (record != nullptr && isLibrary(*record) && !isStandard(*record) &&
@@ -6016,6 +6048,23 @@ private:
            });
   }
 
+  /// A class of the program, or one of the library's that is made of one
+  /// (`std::vector<Node>`) or of what the program chose (a `std::variant`).
+  [[nodiscard]] bool madeForProgram(const clang::CXXRecordDecl &record,
+                                    unsigned depth = 0) {
+    if (!isLibrary(record))
+      return true;
+    const auto *made =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+    return made != nullptr && depth <= Deepest &&
+           (core::LibrarySpec::shipped().classIs(qualifiedName(record),
+                                                 "alternatives") ||
+            anyArgument(record, [&](clang::QualType argument) {
+              const clang::CXXRecordDecl *of = argument->getAsCXXRecordDecl();
+              return of != nullptr && madeForProgram(*of, depth + 1);
+            }));
+  }
+
   [[nodiscard]] bool search(clang::QualType given, clang::QualType target,
                             Seen &seen, unsigned depth, Taken how = {}) {
     given = given.getNonReferenceType().getCanonicalType();
@@ -6056,7 +6105,7 @@ private:
     // An object of the program's is in one of the standard library's only
     // where a type argument says so.
     if (const clang::CXXRecordDecl *of = target->getAsCXXRecordDecl();
-        of != nullptr && !isLibrary(*of) && says(*record) != Says::Members)
+        of != nullptr && madeForProgram(*of) && says(*record) != Says::Members)
       return anyArgument(*record, [&](clang::QualType argument) {
         return !argument->isPointerType() &&
                search(argument, target, seen, depth + 1,
@@ -6176,6 +6225,8 @@ private:
   /// RFC 0053, amendment 107: the types of objects are read as they are
   /// written: what a derived class adds is not asked for.
   bool asWritten = false;
+  /// Amendment 237: and what erases its contents names nothing.
+  bool asShown = false;
   [[nodiscard]] bool mayDerive(const clang::CXXRecordDecl &record) const {
     return !asWritten && derivable(record);
   }

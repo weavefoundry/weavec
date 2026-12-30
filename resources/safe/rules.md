@@ -1524,6 +1524,118 @@ struct Counter {
 
 An object that is made to keep what it refers to for longer than one function is a [kept reference](#escape): mark the parameter `WEAVEC_ESCAPES`. Nothing has to be said of a reference to an object of a `WEAVEC_ALIASED` class that a container or a `std::unique_ptr` holds.
 
+#### A class that hides what its members hold
+
+Callers take an object of a class with a reference member to borrow the object that it was made with as a whole: they may still change what is in it. So a member that shows no borrow (a `std::function`, a `std::any`, an object of a class with virtual functions) may not hold more, unless the constructor says so with `WEAVEC_LIFETIMEBOUND`. `weavec fix` writes it.
+
+```cpp rejected
+struct Task {
+  virtual void run() = 0;
+  virtual ~Task() = default;
+};
+struct Print : Task {
+  std::string_view text;
+  explicit Print(std::string_view text) : text(text) {}
+  void run() override {}
+};
+class Plan {
+public:
+  explicit Plan(const std::vector<std::string> &rows) : rows_(rows) {}
+  void first() { task_ = std::make_unique<Print>(rows_[0]); }
+
+private:
+  const std::vector<std::string> &rows_;
+  std::unique_ptr<Task> task_;
+};
+```
+
+```cpp accepted
+struct Task {
+  virtual void run() = 0;
+  virtual ~Task() = default;
+};
+struct Print : Task {
+  std::string_view text;
+  explicit Print(std::string_view text) : text(text) {}
+  void run() override {}
+};
+class Plan {
+public:
+  // callers do not change 'rows' while the plan is used
+  explicit Plan(const std::vector<std::string> &rows WEAVEC_LIFETIMEBOUND)
+      : rows_(rows) {}
+  void first() { task_ = std::make_unique<Print>(rows_[0]); }
+
+private:
+  const std::vector<std::string> &rows_;
+  std::unique_ptr<Task> task_;
+};
+```
+
+#### A member function that leaves a borrow in an argument
+
+The same holds for what a member function is given: if its body is in another file, or it is virtual, callers read the types. A function that leaves a borrow of what its object refers to where no type shows it says `WEAVEC_ESCAPES` after its parameters. `weavec fix` writes this too.
+
+```cpp accepted
+struct Task {
+  virtual void run() = 0;
+  virtual ~Task() = default;
+};
+struct Print : Task {
+  std::string_view text;
+  explicit Print(std::string_view text) : text(text) {}
+  void run() override {}
+};
+struct Batch { std::vector<std::unique_ptr<Task>> tasks; };
+class Planner {
+public:
+  explicit Planner(const std::vector<std::string> &rows) : rows_(rows) {}
+  virtual ~Planner() = default;
+  // without WEAVEC_ESCAPES an error
+  virtual void plan(Batch &batch) const WEAVEC_ESCAPES {
+    for (const std::string &row : rows_)
+      batch.tasks.push_back(std::make_unique<Print>(row));
+  }
+
+private:
+  const std::vector<std::string> &rows_;
+};
+```
+
+#### Keeping a callback out of a struct of options
+
+A caller may give a function a struct with a callback that uses its locals, as long as the function only calls it. One that keeps the callback takes the struct by value: then its callers answer for what the callback uses.
+
+```cpp rejected
+struct Options {
+  std::string title;
+  std::function<void(int)> on_change;
+};
+class Widget {
+public:
+  virtual ~Widget() = default;
+  virtual void configure(const Options &options) { options_ = options; }
+
+private:
+  Options options_;
+};
+```
+
+```cpp accepted
+struct Options {
+  std::string title;
+  std::function<void(int)> on_change;
+};
+class Widget {
+public:
+  virtual ~Widget() = default;
+  virtual void configure(Options options) { options_ = std::move(options); }
+
+private:
+  Options options_;
+};
+```
+
 #### Returning a view of a reference parameter
 
 A result that is a view is of the views that the function was given, and of the object of a member function. A caller in another file takes it to be of nothing else, so that `config.get("name")` does not end with the string made from the literal. A function that returns a view of what a reference parameter names, and that has a view among its parameters too or is a member, says so:
