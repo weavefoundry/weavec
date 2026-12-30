@@ -1868,6 +1868,11 @@ building it and from what the gates found. They override the body.
     holder, and is accepted, as `std::move(scope)` was. Given to a call by name,
     it is an error with a fix: `std::move(scope)`, where that is the last use.
     Test `test/Safe/cxx-const-shares.cpp`.
+67. **What `std::visit` reads.** (2026-12-30) `std::visit([&](const auto &node)
+    { … }, block->node)`, where `block` is reached through a `const` path, only
+    reads the variant if each way to call the visitor takes what it is given as
+    `const`, or a copy of it. An `overload` of several lambdas is asked for each
+    of them. Test: `test/Safe/cxx-visited-const.cpp`.
 
 ## Measured gates
 

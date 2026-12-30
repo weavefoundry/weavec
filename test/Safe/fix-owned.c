@@ -5,7 +5,7 @@
 // RUN: %weavec fix %t/list.c -- | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --check-prefix=FIXED < %t/list.c
 // RUN: %weavec check %t/list.c -- | FileCheck %s --check-prefix=LEFT
-// FIX: weavec: fix: 9 edits in 1 file; 4 errors before, 0 after
+// FIX: weavec: fix: 7 edits in 1 file; 4 errors before, 0 after
 // LEFT: weavec: no errors
 #include <stdlib.h>
 #include <string.h>
@@ -48,7 +48,8 @@ void list_push(struct list *l, const char *name) {
 }
 
 // A local that takes the block out of its owner needs no annotation (RFC 0043
-// amendment 34); what the block still holds is cleared.
+// amendment 34); the compiler clears what the block still holds before the call,
+// which compares it with null (amendment 257).
 int list_pop(struct list *l) {
   // FIXED: {{^}}  struct node *n = l->head;
   struct node *n = l->head;
@@ -56,7 +57,7 @@ int list_pop(struct list *l) {
     return 0;
   const int value = n->value;
   // FIXED: {{^}}  l->head = n->next;
-  // FIXED-NEXT: {{^}}  n->next = NULL;
+  // FIXED-NEXT: {{^}}  node_free(n);
   l->head = n->next;
   node_free(n);
   return value;
@@ -79,7 +80,7 @@ void list_clear(struct list *l) {
   struct node *n = l->head;
   while (n != NULL) {
     // FIXED: {{^}}    struct node *next = n->next;
-    // FIXED-NEXT: n->next = NULL;
+    // FIXED-NEXT: node_free(n);
     struct node *next = n->next;
     node_free(n);
     n = next;

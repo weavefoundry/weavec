@@ -204,7 +204,7 @@ void bad2() { Button b; b.onClick([&] { b.on.clear(); }); b.click(); } // expect
 }
 namespace owned {
 struct S2 { std::function<void()> f; std::string s; int n = 0; };
-std::unique_ptr<S2> b1(int &k) { auto s = std::make_unique<S2>(); s->f = [&] { ++k; }; return s; }
+std::unique_ptr<S2> b1(int &k) { auto s = std::make_unique<S2>(); s->f = [&] { ++k; }; return s; } // expected-error {{what is returned may hold a borrow of 'k', and its type 'std::unique_ptr<owned::S2>' does not show it [weavec-safe:escape]}}
 std::unique_ptr<S2> b2() { auto s = std::make_unique<S2>(); int k = 0; s->f = [&] { ++k; }; return s; } // expected-error {{'s' holds a borrow of 'k' and is returned [weavec-safe:escape]}}
 std::unique_ptr<S2> b3() { auto s = std::make_unique<S2>(); s->f = [&] { ++s->n; }; return s; } // expected-error {{'s' holds a borrow of 's' and is returned [weavec-safe:escape]}}
 std::unique_ptr<S2> b4() { auto s = std::make_unique<S2>(); s->f = [&s] { ++s->n; }; s->f(); return s; } // expected-error {{'s' holds a borrow of 's' and is returned [weavec-safe:escape]}}

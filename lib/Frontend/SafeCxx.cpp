@@ -651,20 +651,22 @@ private:
     const llvm::SmallVector<unsigned, 2> kept = keptOf(e);
     if (kept.empty() || !said.insert(&e).second)
       return;
-    const std::string instead = byValue(functionOf(e), kept.front());
+    std::string instead = byValue(functionOf(e), kept.front());
+    if (instead.empty())
+      instead = deduced
+                    ? "give the template a lambda that calls it and whose "
+                      "parameter says WEAVEC_ESCAPES too"
+                    : "write WEAVEC_ESCAPES on that parameter in the type of "
+                      "the function pointer ('void (*add)(Node "
+                      "&WEAVEC_ESCAPES n)'), or let the function keep a copy "
+                      "or an index";
     error(e.getExprLoc(), rule::Escape,
           spelled(e) + " keeps its parameter " +
               std::to_string(kept.front() + 1) +
               (deduced ? ", and the template it is given to sees only its type"
                        : ", and the type of the pointer it is given to does "
                          "not say so"),
-          !instead.empty() ? instead
-          : deduced
-              ? std::string("give the template a lambda that calls it and "
-                            "whose parameter says WEAVEC_ESCAPES too")
-              : "write WEAVEC_ESCAPES on that parameter in the type of the "
-                "function pointer ('void (*add)(Node &WEAVEC_ESCAPES n)'), "
-                "or let the function keep a copy or an index");
+          instead);
   }
 
   std::string spelled(const clang::Expr &e) const {
@@ -2756,7 +2758,7 @@ public:
   /// for where they arrive.
   void lambdasOf(const clang::FunctionDecl &function) {
     std::vector<const clang::LambdaExpr *> lambdas;
-    collectLambdas(function.getBody(), lambdas);
+    collectLambdas(function, lambdas);
     const auto safeBody = [&](const clang::FunctionDecl &call) {
       if (!call.hasBody() || !isSafe(call))
         return;
@@ -2874,6 +2876,52 @@ private:
       keptDefault(record, *field);
       checkDefaultView(ast, kinds, record, *field, report);
     }
+    defaults(record);
+  }
+
+  /// RFC 0053, amendment 226: the default initializers of the members of
+  /// `record` run one after the other wherever an object of it is made. Each
+  /// constructor that the program wrote is checked with them; for a class with
+  /// none, one that runs them all is.
+  void defaults(const clang::CXXRecordDecl &record) {
+    llvm::SmallVector<clang::CXXCtorInitializer *, 4> inits;
+    std::vector<const clang::LambdaExpr *> lambdas;
+    for (clang::FieldDecl *field : record.fields()) {
+      clang::Expr *init = field->getInClassInitializer();
+      if (init == nullptr || init->isValueDependent() || field->isInvalidDecl())
+        continue;
+      const clang::SourceLocation at = field->getLocation();
+      inits.push_back(
+          new (ast) clang::CXXCtorInitializer(ast, field, at, at, init, at));
+      collectLambdas(init, lambdas);
+    }
+    (void)flows(lambdas);
+    if (inits.empty() ||
+        llvm::any_of(record.ctors(), [](const clang::CXXConstructorDecl *each) {
+          return each->isUserProvided() && !each->isCopyOrMoveConstructor();
+        }))
+      return;
+    const clang::SourceLocation at = record.getLocation();
+    // (The context that a declaration is made in is one that may be changed.)
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    auto *context = const_cast<clang::CXXRecordDecl *>(&record);
+    const clang::DeclarationNameInfo name(
+        ast.DeclarationNames.getCXXConstructorName(
+            ast.getCanonicalTagType(context)),
+        at);
+    auto *made = clang::CXXConstructorDecl::Create(
+        ast, context, at, name, ast.getFunctionType(ast.VoidTy, {}, {}),
+        nullptr, clang::ExplicitSpecifier(), /*UsesFPIntrin=*/false,
+        /*isInline=*/true, /*isImplicitlyDeclared=*/false,
+        clang::ConstexprSpecKind::Unspecified);
+    auto **stored = new (ast) clang::CXXCtorInitializer *[inits.size()];
+    llvm::copy(inits, stored);
+    made->setNumCtorInitializers(static_cast<unsigned>(inits.size()));
+    made->setCtorInitializers(stored);
+    made->setBody(clang::CompoundStmt::Create(
+        ast, {}, clang::FPOptionsOverride(), at, at));
+    kinds.defaults[record.getCanonicalDecl()] = made;
+    (void)flow(*made, *made->getBody(), nullptr);
   }
 
   /// RFC 0047 §7: the same over a class of code that is not safe yet, whose
@@ -3340,9 +3388,13 @@ private:
   /// The dataflow of a function and of the lambdas written in it.
   bool flows(const clang::FunctionDecl &function) {
     const clang::Stmt *body = function.getBody();
-    bool settled = flow(function, *body, nullptr);
+    const bool settled = flow(function, *body, nullptr);
     std::vector<const clang::LambdaExpr *> lambdas;
-    collectLambdas(body, lambdas);
+    collectLambdas(function, lambdas);
+    return flows(lambdas) && settled;
+  }
+  bool flows(const std::vector<const clang::LambdaExpr *> &lambdas) {
+    bool settled = true;
     for (const clang::LambdaExpr *lambda : lambdas) {
       if (const clang::FunctionTemplateDecl *generic =
               lambda->getDependentCallOperator()) {
@@ -3398,7 +3450,7 @@ private:
     (void)bounds.check(function);
     (void)checkCxxFlow(ast, kinds, function, *body, nullptr, report);
     std::vector<const clang::LambdaExpr *> lambdas;
-    collectLambdas(body, lambdas);
+    collectLambdas(function, lambdas);
     for (const clang::LambdaExpr *lambda : lambdas)
       if (const clang::CXXMethodDecl *call = lambda->getCallOperator();
           call != nullptr && call->hasBody() &&
@@ -3406,6 +3458,16 @@ private:
         (void)checkCxxFlow(ast, kinds, *call, *call->getBody(), lambda, report);
   }
 
+  /// The lambdas written in `function`, and in what its members are made from.
+  static void collectLambdas(const clang::FunctionDecl &function,
+                             std::vector<const clang::LambdaExpr *> &lambdas) {
+    if (const auto *constructor =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(&function))
+      for (const clang::CXXCtorInitializer *each : constructor->inits())
+        if (each->isWritten())
+          collectLambdas(each->getInit(), lambdas);
+    collectLambdas(function.getBody(), lambdas);
+  }
   static void collectLambdas(const clang::Stmt *statement,
                              std::vector<const clang::LambdaExpr *> &lambdas) {
     if (statement == nullptr)

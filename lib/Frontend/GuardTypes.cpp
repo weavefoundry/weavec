@@ -567,6 +567,11 @@ private:
       llvm::Constant *null = llvm::Constant::getNullValue(call.getType());
       if (taken.owners.empty())
         builder.CreateStore(null, element);
+      // (A pointer to a node may be null on the way where nothing moved.)
+      else if (!llvm::isa<llvm::AllocaInst>(element->stripPointerCasts()))
+        builder.SetInsertPoint(llvm::SplitBlockAndInsertIfThen(
+            builder.CreateIsNotNull(element), call.getIterator(),
+            /*Unreachable=*/false));
       for (const std::uint64_t offset : taken.owners)
         builder.CreateStore(
             null, builder.CreatePtrAdd(

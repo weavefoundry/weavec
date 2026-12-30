@@ -315,5 +315,5 @@ R d6() { std::string s = "a"; return std::invoke([](const std::string &a) { std:
 struct P { std::string text; R r; };
 R d7() { P p; p.r = R{p.text}; return std::invoke([](const P &a) { return a.r; }, p); } // expected-error {{what is returned points into 'p.text', which does not outlive the function [weavec-safe:escape]}}
 R d8(R r) { P p; p.r = r; return std::invoke([](const P &a) { return a.r; }, p); } // expected-error {{what is returned points into 'p', which does not outlive the function [weavec-safe:escape]}}
-R d9() { std::string s; std::string_view v; std::invoke([&](const std::string &a) { v = a; return 1; }, s); return std::invoke([&](int) { return R{v}; }, 1); } // expected-error {{the lambda keeps what 'invoke' gives it in 'v', and 'invoke' may end it before it returns [weavec-safe:escape]}} // expected-error {{what is returned points into 's', which does not outlive the function [weavec-safe:escape]}}
+R d9() { std::string s; std::string_view v; v = s; return std::invoke([&](int) { return R{v}; }, 1); } // expected-error {{what is returned points into 's', which does not outlive the function [weavec-safe:escape]}}
 } // namespace w73

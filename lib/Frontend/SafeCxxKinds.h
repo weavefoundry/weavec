@@ -2385,6 +2385,14 @@ public:
             }));
   }
 
+  /// RFC 0053, amendment 226: the errors in default initializers of members,
+  /// which each constructor runs: where, and the rule.
+  std::set<std::pair<clang::SourceLocation, std::string>> inDefaults;
+  /// And, for each class that has some and no constructor of its own, one that
+  /// runs them all.
+  llvm::DenseMap<const clang::Decl *, const clang::CXXConstructorDecl *>
+      defaults;
+
   /// Where RFC 0048 §4 found an address kept: each line, by its start.
   llvm::DenseSet<clang::SourceLocation> keptAt;
   [[nodiscard]] clang::SourceLocation lineOf(clang::SourceLocation at) const {
@@ -3258,8 +3266,10 @@ public:
   /// a `std::string_view`, which can point into the lexer's text), and the
   /// object owns none of its own type (a reference to a tree's node can
   /// name a child). A view that erases what it holds points anywhere.
+  /// With `callables`, of an object whose callables hold no borrow of `given`
+  /// (RFC 0053, amendment 225).
   [[nodiscard]] bool pointsAt(const clang::CXXRecordDecl *record,
-                              clang::QualType given) {
+                              clang::QualType given, bool callables = false) {
     given = given.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(given))
       given = array->getElementType();
@@ -3269,7 +3279,8 @@ public:
       return false;
     llvm::SmallVector<clang::QualType, 4> named;
     Seen seen;
-    if (!pointees(ast.getCanonicalTagType(record), named, seen, 0))
+    if (!pointees(ast.getCanonicalTagType(record), named, seen, 0,
+                  {.calls = callables}))
       return false;
     bool names = false;
     for (const clang::QualType pointee : named) {
@@ -3279,6 +3290,53 @@ public:
         return false;
     }
     return names && !ownsItsOwn(given);
+  }
+
+  /// RFC 0053, amendment 225: what an object of class `record` names of `given`
+  /// is what its reference members, which nothing sets again, were made with:
+  /// no other member could name an object of that type, or what one owns, but a
+  /// callable.
+  [[nodiscard]] bool refersAsMade(const clang::CXXRecordDecl *record,
+                                  clang::QualType given, unsigned depth = 0) {
+    given = given.getNonReferenceType();
+    if (record != nullptr)
+      record = record->getDefinition();
+    return record != nullptr && depth <= Deepest && !isLibrary(*record) &&
+           !declaresBorrows(*record) &&
+           llvm::all_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return refersAsMade(
+                              base.getType()->getAsCXXRecordDecl(), given,
+                              depth + 1);
+                        }) &&
+           llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
+             const clang::QualType type = field->getType();
+             if (type->isReferenceType())
+               return related(given, type->getPointeeType()) ||
+                      !reachesObject(given, type->getPointeeType());
+             llvm::SmallVector<clang::QualType, 4> named;
+             Seen seen;
+             return pointees(type, named, seen, 0, {.calls = true}) &&
+                    llvm::none_of(named, [&](clang::QualType pointee) {
+                      return related(given, pointee) ||
+                             reachesObject(given, pointee);
+                    });
+           });
+  }
+
+  /// Amendment 225: an object of `given`'s type may be what a view of
+  /// class `record` points at, beside a borrow into it: a member names an
+  /// object of its type, or what the members name is not known (`Cat &cat;
+  /// std::function<…> on;`).
+  [[nodiscard]] bool mayPointAt(const clang::CXXRecordDecl &record,
+                                clang::QualType given) {
+    given = given.getNonReferenceType();
+    llvm::SmallVector<clang::QualType, 4> named;
+    Seen seen;
+    return !pointees(ast.getCanonicalTagType(&record), named, seen, 0) ||
+           llvm::any_of(named, [&](clang::QualType pointee) {
+             return related(given, pointee);
+           });
   }
 
   /// Whether functions that are given a `base` can tell that it may be a

@@ -73,7 +73,8 @@ void pop_counted(struct list *l) {
 }
 
 // Called through a pointer too: what it releases there is not known, so the
-// program asks whether the link is null.
+// program asks whether the link is null, and the compiler clears it before a
+// call that gives a node whose link was moved (amendment 257).
 static void node_end(struct node *WEAVEC_OWNED node) {
   free(node->name);
   free(node);
@@ -84,7 +85,7 @@ void pop_ended(struct list *l) {
   if (first == NULL)
     return;
   l->head = first->next;
-  node_end(first); // expected-error {{'first' is moved to 'node_end' while 'first->next' was moved out of it and not assigned}}
+  node_end(first);
 }
 
 // A node that has the rest of the list still.

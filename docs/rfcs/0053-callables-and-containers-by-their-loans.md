@@ -3178,6 +3178,84 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      what has a place for it by its type; a container of callables has none,
      since a kept callable captures no view of a parameter. Tests:
      `test/Safe/cxx-polymorphic-of-this.cpp`, `cxx-views-given-to-hidden.cpp`.
+222. **What a callable's result leads to** (§1; amends 210). A call of a
+     `std::function` whose lambda this function wrote, or of a function that is
+     given that lambda, reaches everything that the lambda captured. A local
+     among it that owns nothing the result could name, such as a
+     `std::vector<const Message *>`, is only where the lambda found it: the
+     result points where the local's own borrows do, and `return some(3);`
+     compiles where they outlive the function. A callable that calls itself is
+     followed once. A local that is of the type which the result names, or owns
+     some, stays: `return f();` of a pointer to an element of a local
+     `std::vector<Message>` is `escape`. Test:
+     `test/Safe/cxx-results-of-callables.cpp`.
+223. **What a call changes through what an object holds** (amends 206). A member
+     function that is given a part of what its object refers to is asked by its
+     body which of its members it changes through, and whether that member's
+     type may lead to the part. `Writer{out}.write(document)` changes `out`
+     alone. Test: `test/Safe/cxx-changed-by-held.cpp`.
+224. **A callable out of a member** (amends 195). `Entry next =
+     std::move(queue_.back()); queue_.pop_back(); return
+     std::move(next.event);`: what the member of a local holds, of which this
+     function knows nothing, is its caller's, as what a parameter holds is.
+     Test: `test/Safe/cxx-callables-out-of-structs.cpp`.
+225. **An object that keeps a reference to the whole** (amends 109, 165). `Order
+     a(catalog); Order b(catalog);`: a class whose constructor only keeps the
+     reference it is given, read in its body and its members' initializers,
+     refers to `catalog` and to nothing in it. So `a.pay()`, which changes the
+     catalog, leaves `b` good. A constructor whose body changes nothing that it
+     is given ends no borrow into it. If the constructor stores a borrow of a
+     part (an iterator, an element), or its body is not seen and a member could
+     hold one, the object has both borrows.
+
+     Before, an object that has a member which hides what it holds (a
+     `std::function`) was not taken to refer to the whole: `Order b(c); int &x =
+     c.all.front(); b.add(1); return x;` was accepted, and so were the same with
+     `std::make_unique<Order>(c)` and `orders.emplace_back(c)`. Test:
+     `test/Safe/cxx-objects-over-one-reference.cpp`.
+226. **Default member initializers, and lambdas in initializers, are code**
+     (§6). `int size = log.add(1);` in a class runs in each constructor that
+     does not write the member, and in the braces of an aggregate. The rules
+     were asked only what such an initializer keeps, and the body of a lambda in
+     it, or in the initializer of a member that a constructor writes, was not
+     checked at all: `int n = [this] { int &r = v[0]; v.clear(); return r; }();`
+     was accepted. The flow has them now: of a constructor of the program as its
+     first statements, of a class with none as those of a constructor that only
+     runs them. Braces that run one end the borrows into what it changes. Test:
+     `test/Safe/cxx-default-initializers.cpp`.
+227. **`const` member functions behind a pointer** (amends 50, 54). In `struct
+     Store { std::unique_ptr<Impl> impl_; … }`, a `const` member function reads
+     what `impl_` leads to when it walks a view of it (`impl_->items |
+     std::views::values`, `keys`, one that is a local, and the `begin()` and
+     `end()` of that), when it takes a pair apart by copy, and when it copies
+     what it found into a `std::optional`, a `std::expected`, a pair or a
+     `std::function`. A copy of an object of the program is one if no
+     constructor takes the object by a reference that is not `const`. Tests:
+     `test/Safe/cxx-reads-in-const-members.cpp`,
+     `cxx-reads-in-const-members-23.cpp`.
+228. **An object's own cursor** (amends 205). A call on an object leaves the
+     borrows good that the object itself holds: its body is checked for them, by
+     amendment 205. What another object holds of the same thing ends. Test:
+     `test/Safe/cxx-objects-over-one-reference.cpp`.
+229. **A caller's variable in a callable in a struct** (§5, §7; amends 85, 156).
+     `void add(std::vector<Entry> &all, int &n) { Entry e{1, [&n] { ++n; }};
+     all.push_back(e); }`: a lambda that captures by reference what a reference
+     parameter names does not outlive the call. That was an error for a
+     `std::function` by itself, and for a local variable of the function in
+     either. In a struct, or in a container of structs, the capture of a
+     parameter was dropped, and the store and the `return` were accepted. The
+     struct holds it now, wherever it goes: through a copy, a member, a member
+     function that gives up an element (`other.add(queue.take())`), and a
+     `return` of a type that does not show it, of which the caller learns
+     nothing. Used where it was made (a table of options, a queue that is run
+     and dropped), it is good, as before. Test:
+     `test/Safe/cxx-callables-out-of-structs.cpp`.
+230. **A view that a lambda captured by reference, and a function returns**
+     (amends 210). `std::string_view v = text; return with([&] { return v; });`:
+     what `with` returns may be `v`, which points into `text`. A view cannot
+     point into another view, so that the capture gave the result nothing, and
+     the borrow was lost. The result points where `v` does. Test:
+     `test/Safe/cxx-results-of-callables.cpp`.
 
 ## Measured gates
 

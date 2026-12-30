@@ -3113,6 +3113,73 @@ conversion agents reported (S7). They override the body.
 
      Test: `test/Safe/ownership-left-alone.c`,
      `test/Safe/ownership-literal-givers.c`, `test/Convert/undo-redo.c`.
+257. **A link that was moved, and a node whose function returns it.** What a
+     program that frees a tree or splits a list needs.
+
+     `next = c->next; node_free(c);`: where `node_free` compares `c->next` with
+     null (amendments 117 and 152), because another of its callers gives it a
+     node of which nothing is known, the comparison found the link that this
+     caller had moved out, and the program stopped, though it was right. The
+     compiler now stores null in the link before the call (`clearLinks`, with
+     the marker `__weavec.taken`). So it does before `push(&done, c)`, which
+     assigns `c->next` before it reads it, where the rules asked for `c->next =
+     NULL;`. A function that reads the link first, or that another file has,
+     keeps the error. That a function starts a link of its parameter by giving
+     the parameter to another one is known to its callers.
+
+     `node_free(f->root)`, of a tree whose nodes are in lists: `root->sibling`
+     is a link of which the caller knows nothing. If the function dealt with
+     another link of the node (`n->child`), the call is no error, and the
+     release compares the link with null, as of the last node of a list
+     (`releasesOthers`, `OwnerSummaries::Taken::among`).
+
+     `detach(n);`, where `detach` takes `n` out of its list and returns it,
+     leaves the block to `n` if the caller does not use the result
+     (`leavesArgument`): before, the result was a block with no owner.
+
+     Tests: `test/Safe/ownership-moved-link.c`,
+     `test/Safe/ownership-taken-out-again.c`,
+     `test/Guards/moved-link-cleared.c`, `test/Convert/memory-files.c`.
+258. **Between the move out of `*at` and its assignment.** `n->sibling = *at;
+     n->parent = dir; *at = n;`, where `at` walked along the links, was an error
+     if a statement stood between the two (amendment 29 allowed it for members
+     and elements). The slot is a place that may have other names, so what
+     stands between may name no owner of the slot's type, in any struct, nor a
+     struct that owns, nor `at`. Test: `test/Safe/ownership-slot-refilled.c`.
+259. **A place refilled with what its block owned (amendment 34).** `top =
+     h->root; h->root = join(top->left, top->right); free(top);` is how a heap,
+     a treap or a binary tree loses its root, and `remove_node` a node. `top`
+     took the block of `h->root` only where the call was given nothing to keep,
+     as what it returns might own that block. It cannot where each argument that
+     the call takes is null, a call's result, or an owner that the function
+     names and that is not the block itself nor what holds it: such an argument
+     has given up what it had, and nothing in it owns what owned it. `h->root =
+     wrap(h->root);` still takes the block, so that `free(top);` after it is an
+     error. Tests `test/Safe/ownership-joined-children.c`,
+     `test/Convert/pairing-heap.c`.
+260. **A node that comes back, and two at a time.** What a pairing heap does.
+
+     `m = meld(a, b); m->next = pairs;`: what a function of the file returns,
+     its body says, not that a link of it is null (amendment 49), and the second
+     statement was an `owner-leak`. `meld` returns one of the nodes that it was
+     given, and does not name its `next`: whether that is null is for its
+     callers to know. Where the node that a function returns only ever holds
+     what its owned parameters held (`holdsGiven`: each value that it, and each
+     local it is given, is assigned is another such one or null), and it knows
+     nothing of a link there, the link is unknown to the caller too
+     (`OwnerSummary::passes`), who compares it with null when the program runs,
+     as after a call of a function of another file. A function that returns a
+     list that it built or took out of a struct is as before.
+
+     `b = a->next; rest = b->next; a->next = NULL; b->next = NULL;` takes two
+     nodes off a list. When `b` took the block of `a->next`, `rest` forgot that
+     it was read from `b->next`, and the other order of the two stores was the
+     only one accepted. A local keeps the slot it was read from if that is in
+     the block that another takes, whether it is written from the place
+     (`a->next->next`), from the local that takes the block, or from another
+     that points below it (`takeInto`). Tests
+     `test/Safe/ownership-given-back.c`, `test/Guards/link-given-back.c`,
+     `test/Convert/pairing-heap.c`.
 
 ## Measured gates
 

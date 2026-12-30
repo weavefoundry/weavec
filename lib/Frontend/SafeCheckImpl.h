@@ -729,6 +729,9 @@ struct OwnerSummary {
   /// Amendment 152: the links of the node it returns, which it took out as the
   /// last of its list, of which it knows nothing.
   DeclSet<const clang::FieldDecl *> lasts;
+  /// Amendment 260: the links of the node it returns, which is one that it was
+  /// given, of which it knows nothing.
+  DeclSet<const clang::FieldDecl *> passes;
   /// The parameters below which an owner may still have its block when it
   /// returns (RFC 0061 §3).
   std::set<unsigned> keeps;
@@ -1072,6 +1075,8 @@ struct OwnerSummaries {
     const clang::FunctionDecl *callee = nullptr;
     unsigned parameter = 0;
     std::vector<std::uintptr_t> path;
+    /// It released what the node's other links own (amendment 257).
+    bool among = false;
     auto operator<=>(const Taken &) const = default;
   };
   /// The call that gives a function a block in which that owner may hold one;

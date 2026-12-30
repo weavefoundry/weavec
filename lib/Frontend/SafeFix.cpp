@@ -4403,6 +4403,8 @@ struct FixPlanner::Impl {
     if (reached.fresh)
       return {};
     llvm::SmallVectorImpl<Owner> &found = reached.declared;
+    // (Amendment 58: it is an owner for as long as they are.)
+    std::vector<std::string> givers;
     // A local that is given only what owners have takes it from them.
     // (One that walks a list, `p = p->next`, only looks.)
     if (llvm::all_of(
@@ -4410,9 +4412,12 @@ struct FixPlanner::Impl {
             [&](const Owner &owner) { return says(owner, OwnedAnnotation); }) &&
         !llvm::any_of(reached.locals, [&](const clang::VarDecl *local) {
           return want.into && walks(*local, function);
-        }))
+        })) {
+      for (const Owner &owner : found)
+        givers.push_back(key(owner.declaration));
       for (const clang::VarDecl *local : reached.locals)
         found.push_back({.declaration = local});
+    }
     std::vector<Planned> planned;
     for (std::size_t i = 0; i < found.size(); ++i) {
       const Owner owner = found[i];
@@ -4549,15 +4554,22 @@ struct FixPlanner::Impl {
                   shownType(type->getPointeeType(), ast) + " *WEAVEC_OWNED'"));
           continue;
         }
-      if (auto each =
-              plan(owner.declaration,
-                   {.kind = "owned",
-                    .name = "",
-                    .parameter = -1,
-                    .depth = owner.depth},
-                   certain ? "certain" : "likely",
-                   "owned" + std::string(owner.depth, '*'), certain ? "" : why))
+      if (auto each = plan(owner.declaration,
+                           {.kind = "owned",
+                            .name = "",
+                            .parameter = -1,
+                            .depth = owner.depth},
+                           certain ? "certain" : "likely",
+                           "owned" + std::string(owner.depth, '*'),
+                           certain ? "" : why)) {
+        if (variable != nullptr && parameter == nullptr &&
+            variable->hasLocalStorage()) {
+          each->fix.because = givers;
+          for (const clang::Decl *giver : want.because)
+            each->fix.because.push_back(key(giver));
+        }
         planned.push_back(std::move(*each));
+      }
     }
     return planned;
   }

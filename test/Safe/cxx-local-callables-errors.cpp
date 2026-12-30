@@ -1562,7 +1562,7 @@ public:
   void no28() {
     int n = 0;
     auto make = [&] { return Job{"c", [&] { ++n; }}; }; // expected-error {{the lambda is kept by 'run' and captures 'n' by reference [weavec-safe:escape]}}
-    all_.push_back(make());
+    all_.push_back(make()); // expected-error {{a borrow of 'n' is stored in 'this->all_', which outlives it [weavec-safe:escape]}}
   }
   void no29() {
     int n = 0;

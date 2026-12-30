@@ -546,8 +546,14 @@ static const clang::MemberExpr *lentMember(const clang::CallExpr &call,
           : nullptr;
   const clang::QualType given =
       parameter != nullptr ? parameter->getType() : type->getParamType(index);
-  // (Nothing says what is behind a `void *` in a union.)
-  if (!given->isPointerType() || given->getPointeeType()->isVoidType() ||
+  // (Nothing says what is behind a `void *` in a union. Amendment 56: of
+  // numbers, nothing has to: `put(b, address->as.v4, 4)`. A mark's own is
+  // lent nothing.)
+  if (!given->isPointerType() ||
+      (given->getPointeeType()->isVoidType() &&
+       (callee == nullptr || callee->isImplicit() ||
+        notPlain(member->getType()) ||
+        ast.getBaseElementType(member->getType())->isRecordType())) ||
       hasAnnotation(annotationsOf(given, ast), EscapesAnnotation))
     return nullptr;
   const clang::QualType result = call.getType();
@@ -2560,6 +2566,17 @@ void TypeMarks::takes(clang::Expr *value) {
   }
 }
 
+/// A node of a list or a tree, in which a link owns another one: amendment 257.
+static bool linksOwned(clang::QualType pointer, const clang::ASTContext &ast) {
+  const auto *record = pointer->getPointeeType()->getAsRecordDecl();
+  return !ast.getLangOpts().CPlusPlus && record != nullptr &&
+         record->getDefinition() != nullptr &&
+         llvm::any_of(record->getDefinition()->fields(),
+                      [&](const clang::FieldDecl *field) {
+                        return ownerLink(*field, ast);
+                      });
+}
+
 void TypeMarks::fills(clang::CallExpr &call) {
   for (clang::Stmt *&child : llvm::drop_begin(call.children())) {
     auto *argument = llvm::cast<clang::Expr>(child);
@@ -2570,9 +2587,10 @@ void TypeMarks::fills(clang::CallExpr &call) {
     if (type.isNull() || type.isVolatileQualified() ||
         type.isConstQualified() ||
         !(type->isPointerType() ||
-          (type->isRecordType() && address != nullptr &&
-           address->getOpcode() == clang::UO_AddrOf &&
-           ownsWithin(type, ast))) ||
+          (type->isRecordType() &&
+           ((address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
+             ownsWithin(type, ast)) ||
+            linksOwned(argument->getType(), ast)))) ||
         type->isFunctionPointerType() ||
         argument->isNullPointerConstant(
             ast, clang::Expr::NPC_ValueDependentIsNotNull) ||
@@ -6321,7 +6339,8 @@ private:
                       (truth != nullptr && !truth->getValue()) ||
                       (chosen->getType()->isPointerType() &&
                        stored->isNullPointerConstant(
-                           ast, clang::Expr::NPC_ValueDependentIsNull));
+                           ast, clang::Expr::NPC_ValueDependentIsNull) !=
+                           clang::Expr::NPCK_NotNull);
     return zero && (!ast.getLangOpts().CPlusPlus ||
                     ast.getTypeSizeInChars(chosen->getType()) ==
                         ast.getTypeSizeInChars(list.getType()));

@@ -100,6 +100,16 @@ int result(struct value *v) {
 void kept(struct value *WEAVEC_ESCAPES v) {
   keep(&v->as.pair); // expected-error {{the address of 'pair' would outlive the check of 'kind' [weavec-safe:union-pointer]}}
 }
+// (Amendment 56: numbers are bytes to whoever reads them.)
+void put(const void *WEAVEC_SIZED_BY(n) p, size_t n);
+void numbers(struct value *v) {
+  if (v->kind == SMALL)
+    put(v->as.small, sizeof v->as.small);
+  if (v->kind == NUM) {
+    put(&v->as.num, sizeof v->as.num);
+    any(&v->as.num);
+  }
+}
 void untyped(struct value *v) {
   any(&v->as.pair); // expected-error {{the address of 'pair' would outlive the check of 'kind' [weavec-safe:union-pointer]}}
 }

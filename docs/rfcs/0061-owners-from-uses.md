@@ -696,6 +696,14 @@ written by hand.
     unless the function releases, stores or returns `vars` elsewhere: give the
     function the address of the callers' pointer, or read the list with a
     function that takes none. Test: `test/Safe/fix-lent-address.c`.
+58. **A local that owned what another no longer gives.** `where[u] = push(&heap,
+    d, u);`: in a round in which `push` was taken to return a new block, `where`
+    became an array of owners. Once `meld`, which `push` calls, was known to
+    take the node, the annotation of `push` was taken out, and that of `where`,
+    which was written for it alone, stayed, with two errors that asked for the
+    first again. The fix of a local names what its owners come from now
+    (`RuleFix::because`), and is taken out with the first of them. Test
+    `test/Convert/pairing-heap.c`.
 
 ## Measured gates
 

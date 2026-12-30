@@ -407,6 +407,16 @@ None.
     `test/Convert/collected-values.c`, `test/Convert/collected-vm.c`. A member
     with a pointer to such an object is a reference, and is never made a borrow
     (`test/Safe/fix-literal.c`).
+11. **Captured references.** `ui.on([&sprite] { sprite.show(); });`, where
+    `sprite` is a reference to an object of an aliased class: the callable
+    refers to the object as the local does. Which class the reference is to was
+    found in the type of what holds the borrow, and a `std::function` has no
+    such type, so a container with two callables, one of a node and one of its
+    child of a derived class, was taken to be a borrow into what the node owns.
+    A loan now says that a callable captured the whole object by a reference or
+    a pointer to it (`Loan::whole`), and no call ends it. What the callable
+    captured of what the object owns (`std::string &name = node.name;`) is a
+    borrow, as before. Test: `test/Safe/cxx-aliased-captured.cpp`.
 
 ## Measured gates
 

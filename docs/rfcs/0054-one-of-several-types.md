@@ -1305,6 +1305,15 @@ building it and from what S0 and the gates found. They override the body.
     zero then (Clang clears what follows the member), which is what a store of
     the tag leaves (§3.3), and good for every member. In C++ the member has to
     be as large as the union. Test `test/Safe/tagged-union-zero.c`.
+56. **Numbers lent to a `void *` (amendment 35).** `put(b, address->as.v4, 4)`,
+    where `put` takes a `const void *` and a size, writes what a tagged union
+    holds into a message, as every encoder does, and was `union-pointer`:
+    nothing says what is behind a `void *` in a union. If the member is a number
+    or an array of them, nothing has to, since the callee can read and write
+    only bytes there that no type speaks for. A struct stays an error, as the
+    callee may convert the pointer to the struct's type, which the runtime would
+    be asked for. Tests `test/Safe/tagged-union-lent.c`,
+    `test/Guards/union-lent.c`, `test/Convert/dns-messages.c`.
 
 ## Measured gates
 
