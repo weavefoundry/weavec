@@ -1096,6 +1096,23 @@ struct OwnerSummaries {
   };
   std::map<std::tuple<const clang::FunctionDecl *, unsigned, unsigned>, Alike>
       alike;
+  /// Amendment 261: whether the rules say nothing of a function whose second
+  /// parameter of the two is given a pointer into what the first leads to.
+  /// The third part of the question is where: the path from there to each
+  /// place that it may point to, or below (the last step's bits: 1, below; 2,
+  /// within), or none, for anywhere.
+  /// `open`: it is being asked, as the question of that depth.
+  struct Beneath {
+    bool fine = false;
+    unsigned open = 0;
+  };
+  using Paths = std::vector<std::vector<std::uintptr_t>>;
+  std::map<std::tuple<const clang::FunctionDecl *, unsigned, unsigned, Paths>,
+           Beneath>
+      beneath;
+  unsigned asked = 0;
+  /// The first open question that an answer since then took to be a yes.
+  unsigned assumed = ~0U;
 };
 
 /// RFC 0043 amendment 23: the functions a global's initializer gives to

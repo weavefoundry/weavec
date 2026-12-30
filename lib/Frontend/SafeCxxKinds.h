@@ -267,6 +267,15 @@ public:
                                     qualifiedName(*record), "joins", "get");
   }
 
+  /// RFC 0046, amendment 68: an object of `type` (a class derived from it
+  /// too), and all that it owns, could be sent to another thread: what its
+  /// pointers name is safe to share, and it changes with nothing else.
+  [[nodiscard]] bool couldBeSent(clang::QualType type) {
+    type = type.getNonReferenceType();
+    return type->getAsCXXRecordDecl() != nullptr &&
+           behind(Fact::Sendable, type);
+  }
+
   /// RFC 0046, amendment 56: an object of `type`, or one that it owns, has a
   /// way to what others may have a way to: a pointer, a reference, a shared
   /// pointer, or something that does not say what it holds.
@@ -3236,6 +3245,14 @@ public:
     });
   }
 
+  /// RFC 0046, amendment 68: a plain pointer that an object of `type` keeps,
+  /// which `call-alias` says nothing of (a struct with a `const int *`), may
+  /// point into an object of `place`.
+  [[nodiscard]] bool pointsInto(clang::QualType type, clang::QualType place) {
+    llvm::SmallPtrSet<const clang::Type *, 8> visited;
+    return pointsInto(type, place, visited);
+  }
+
   /// The types of what an object of `type` refers to, and of what that does.
   void allNamed(clang::QualType type,
                 llvm::SmallVectorImpl<clang::QualType> &objects) {
@@ -4460,6 +4477,13 @@ public:
     if (isLibrary(*record)) {
       const std::string name = qualifiedName(*record);
       const core::LibrarySpec &table = core::LibrarySpec::shipped();
+      // (Amendment 234: `std::map<Price, std::list<Order>>`. The lists may
+      // move, with their elements where they were.)
+      if (const auto *made =
+              llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+          made != nullptr && libraryOwner(record) && !shared(record))
+        for (const clang::QualType argument : typeArguments(*made))
+          nodeIterators(argument, found, depth + 1, containers);
       if (!table.classMember(name, "adds", "insert") &&
           !table.classMember(name, "adds", "push_front"))
         return;
@@ -4829,8 +4853,56 @@ public:
     return viewClass(type->getAsCXXRecordDecl()) && !holdsOwners(type);
   }
 
+  /// RFC 0053, amendment 231: whether `method`, whose body is in its class,
+  /// changes a member that a borrow can point into: `return counters_[name];`,
+  /// of a map. Every file that sees the class sees that.
+  [[nodiscard]] bool changesInClass(const clang::CXXMethodDecl &method) {
+    const clang::FunctionDecl *definition = nullptr;
+    const clang::FunctionDecl *const pattern =
+        method.getTemplateInstantiationPattern();
+    if (isLibrary(method) || !method.hasBody(definition) ||
+        !(pattern != nullptr ? pattern : definition)
+             ->getLexicalDeclContext()
+             ->isRecord())
+      return false;
+    // (`this->counters_`, or a member of it.)
+    const auto ofThis = [](const clang::Expr *place) {
+      bool member = false;
+      place = place->IgnoreParenImpCasts();
+      while (const auto *named = llvm::dyn_cast<clang::MemberExpr>(place)) {
+        member = true;
+        place = named->getBase()->IgnoreParenImpCasts();
+      }
+      return member && llvm::isa<clang::CXXThisExpr>(place);
+    };
+    const auto changes = [&](const clang::Expr *object,
+                             const clang::Decl *callee) {
+      const auto *called = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
+      return called != nullptr && called->isInstance() && !called->isConst() &&
+             object != nullptr && ofThis(object) && lends(object->getType()) &&
+             !accessor(*called);
+    };
+    llvm::SmallVector<const clang::Stmt *, 16> left{definition->getBody()};
+    while (!left.empty()) {
+      const clang::Stmt *each = left.pop_back_val();
+      if (each == nullptr || llvm::isa<clang::LambdaExpr>(each))
+        continue;
+      if (const auto *call = llvm::dyn_cast<clang::CXXMemberCallExpr>(each);
+          call != nullptr &&
+          changes(call->getImplicitObjectArgument(), call->getMethodDecl()))
+        return true;
+      if (const auto *call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(each);
+          call != nullptr && call->getNumArgs() != 0 &&
+          changes(call->getArg(0), call->getCalleeDecl()))
+        return true;
+      left.append(each->child_begin(), each->child_end());
+    }
+    return false;
+  }
+
   /// §6: a non-const member function with a const overload of the same
-  /// parameters only gives access.
+  /// parameters only gives access, unless its body shows that it does more
+  /// (RFC 0053, amendment 231).
   [[nodiscard]] bool accessor(const clang::CXXMethodDecl &method) {
     // An assignment or a swap changes its object, whatever twins it has
     // (C++23's `const` assignment of a `std::pair` or `std::tuple` of
@@ -4866,6 +4938,7 @@ public:
         break;
       }
     }
+    twin = twin && !changesInClass(method);
     accessors[method.getCanonicalDecl()] = twin;
     return twin;
   }
@@ -5263,9 +5336,31 @@ private:
   /// Amendment 49: what is asked of a class derived from the one that a
   /// pointer to `type` names, for `which` of the pointer.
   [[nodiscard]] Fact behindAsks(Fact which, clang::QualType type) {
-    return which == Fact::Frozen && !type.isConstQualified() && shareable(type)
+    return which == Fact::Frozen && !type.isConstQualified() &&
+                   shareable(type) && overridesChange(type)
                ? Fact::Shareable
                : which;
+  }
+
+  /// Amendment 69: a class derived from `type` may change its object in a
+  /// function that `type` names: a virtual one that is not `const`. An
+  /// interface of `const` functions alone (`virtual double area() const = 0;`)
+  /// has none, though a class with no member is safe to share.
+  [[nodiscard]] bool overridesChange(clang::QualType type) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition())
+      return true;
+    const auto changes = [](const clang::CXXRecordDecl *of) {
+      return llvm::any_of(of->methods(), [](const clang::CXXMethodDecl *each) {
+        return each->isVirtual() && !each->isConst() &&
+               !llvm::isa<clang::CXXDestructorDecl>(each);
+      });
+    };
+    record = record->getDefinition();
+    return changes(record) ||
+           !record->forallBases([&](const clang::CXXRecordDecl *base) {
+             return !changes(base);
+           });
   }
 
   /// Amendment 27: `which` of what a pointer to `type` names: of the class,
@@ -5694,6 +5789,37 @@ private:
         if (const auto *signature = argument->getAs<clang::FunctionType>())
           return signature;
     return nullptr;
+  }
+
+  // NOLINTNEXTLINE(misc-no-recursion)
+  bool pointsInto(clang::QualType type, clang::QualType place,
+                  llvm::SmallPtrSetImpl<const clang::Type *> &visited) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    if (type->isReferenceType() || type->isFunctionType() ||
+        !visited.insert(type.getCanonicalType().getTypePtr()).second)
+      return false;
+    if (type->isPointerType()) {
+      const clang::QualType object = type->getPointeeType();
+      return (!object->isVoidType() && !object->isFunctionType() &&
+              reaches(place, object)) ||
+             pointsInto(object, place, visited);
+    }
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || pureView(type) || !record->hasDefinition())
+      return false;
+    if (isLibrary(*record))
+      return anyArgument(*record, [&](clang::QualType argument) {
+        return pointsInto(argument, place, visited);
+      });
+    record = record->getDefinition();
+    return llvm::any_of(record->bases(),
+                        [&](const clang::CXXBaseSpecifier &base) {
+                          return pointsInto(base.getType(), place, visited);
+                        }) ||
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return pointsInto(field->getType(), place, visited);
+           });
   }
 
   /// The types the borrowing members of an object of `type` name (as

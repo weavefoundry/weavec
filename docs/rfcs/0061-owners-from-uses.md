@@ -704,6 +704,13 @@ written by hand.
     first again. The fix of a local names what its owners come from now
     (`RuleFix::because`), and is taken out with the first of them. Test
     `test/Convert/pairing-heap.c`.
+59. **A function that returns its parameter hands it on.** `static char
+    *upper(char *line)` changes the line and returns it, and is given to the
+    same pointer as one that frees its line and makes a new one. The rule of
+    amendment 57, by which a sibling that only reads what it is given keeps the
+    fixer from writing `WEAVEC_OWNED`, took `upper` for such a sibling.
+    Returning the parameter counts as giving it on, as a store or a call does.
+    Test: `test/Driver/safe-fix-functions-given.c`.
 
 ## Measured gates
 

@@ -1236,6 +1236,14 @@ bytes at <address>` (the destination is not named); its object line is
     argument that the library reads or writes, or one whose parameter is
     counted. A test, a release, and a call of the program that is given the
     struct are none. Test `test/Safe/counted-pair-between.c`.
+46. **A pointer that walks along links may be lent by its address.** `Node **at
+    = &root; while (*at) at = &(*at)->next; append(at, n);` gives a function the
+    address of a pointer field, which §5 allows where the parameter says of the
+    pointer what the field's declaration says. `at` may name one of several
+    fields by then (`root`, and each `next`), and it was refused for that. It is
+    accepted where each of the fields that `at` may name says what the parameter
+    says; one that says something else is `field-address`, as before. Test:
+    `test/Safe/ownership-pushed-before.c`.
 
 ## Measured gates
 

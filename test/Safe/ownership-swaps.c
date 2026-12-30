@@ -45,14 +45,13 @@ void replaces(struct heap *h, int i, int j) {
   // expected-error@+1 {{'&h->jobs[j]' and '&h->jobs[i]' overlap, and 'replace' may change owners through argument 1 [weavec-safe:call-alias]}}
   replace(&h->jobs[i], &h->jobs[j]);
 }
-/* Between two members: not told apart from what would lose one. */
+/* Between two members: right for one job, too (amendment 261). */
 static void crosses(struct job *a, struct job *b) {
   char *name = a->name;
   a->name = b->note;
   b->note = name;
 }
 void cross(struct heap *h, int i, int j) {
-  // expected-error@+1 {{'&h->jobs[j]' and '&h->jobs[i]' overlap, and 'crosses' may change owners through argument 1 [weavec-safe:call-alias]}}
   crosses(&h->jobs[i], &h->jobs[j]);
 }
 /* It moves a job on, and calls something. */

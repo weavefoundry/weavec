@@ -116,6 +116,7 @@ void t5(big *x, big *y) { deep(x, x); }
 // expected-error@+1 {{'x' and 'x' overlap, and 'deep2' may change owners through argument 1 [weavec-safe:call-alias]}}
 void t6(big *x, big *y) { deep2(x, x); }
 void t7(big *x, big *y) { rec(x, x, 3); }
+// expected-error@+1 {{'x' and 'x' overlap, and 'step' may change owners through argument 1 [weavec-safe:call-alias]}}
 void t8(big *x, big *y) { step(x, x); }
 // expected-error@+1 {{'x' and 'x' overlap, and 'other' may change owners through argument 1 [weavec-safe:call-alias]}}
 void t9(big *x, big *y) { other(x, x); }

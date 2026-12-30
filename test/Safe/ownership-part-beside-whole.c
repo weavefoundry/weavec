@@ -29,8 +29,8 @@ struct linker {
 };
 void touch(struct linker *ld);
 int look(const struct linker *ld);
-struct piece *find_piece(const struct linker *ld);
-struct piece *peek(struct linker *WEAVEC_PRESERVES ld);
+struct piece *find_piece(const struct linker *ld WEAVEC_LIFETIMEBOUND);
+struct piece *peek(struct linker *WEAVEC_PRESERVES ld WEAVEC_LIFETIMEBOUND);
 struct section *find_section(struct linker *ld);
 
 /* Right: each changes the part only through its parameter. */
@@ -167,7 +167,8 @@ size_t calls15(struct linker *ld) {
   }
   return 0;
 }
-static size_t wrong16(struct linker *ld, struct section *s) {
+// Right: nothing is kept across what it releases (amendment 261).
+static size_t also16(struct linker *ld, struct section *s) {
   struct piece *p = s->pieces;
   if (ld->files && ld->files->n) {
     free(ld->files->sections[0].label);
@@ -182,8 +183,7 @@ size_t calls16(struct linker *ld) {
   struct file *f = ld->files;
   if (f && f->n) {
     struct section *s = &f->sections[0];
-// expected-error@+1 {{'s' and 'ld' overlap, and 'wrong16' may change owners through argument 1 [weavec-safe:call-alias]}}
-    return wrong16(ld, s);
+    return also16(ld, s);
   }
   return 0;
 }
@@ -275,10 +275,11 @@ struct view {
   const char *WEAVEC_BORROWED text;
   size_t n;
 };
-void get_label(const struct linker *ld, const char *WEAVEC_BORROWED *out);
-struct view label_view(const struct linker *ld);
-const char *label_of(const struct linker *ld);
-struct section *some(struct linker *WEAVEC_PRESERVES ld);
+void get_label(const struct linker *WEAVEC_KEPT_BY(out) ld,
+               const char *WEAVEC_BORROWED *out);
+struct view label_view(const struct linker *ld WEAVEC_LIFETIMEBOUND);
+const char *label_of(const struct linker *ld WEAVEC_LIFETIMEBOUND);
+struct section *some(struct linker *WEAVEC_PRESERVES ld WEAVEC_LIFETIMEBOUND);
 void show(const struct section *s);
 typedef void visit(struct linker *ld);
 #define CALL(f)                                                                \
@@ -357,7 +358,8 @@ void calls27(struct linker *ld) {
 // expected-error@+1 {{'ld' and 's' overlap, and 'wrong27' may change owners through argument 2 [weavec-safe:call-alias]}}
   CALL(wrong27)
 }
-static void wrong28(struct linker *ld, struct section *s, visit *v) {
+// Right: nothing is kept across what it releases (amendment 261).
+static void also28(struct linker *ld, struct section *s, visit *v) {
   free(s->label);
   s->label = NULL;
   v(ld);
@@ -366,8 +368,7 @@ void calls28(struct linker *ld, visit *v) {
   struct file *f = ld->files;
   if (f && f->n) {
     struct section *s = &f->sections[0];
-// expected-error@+1 {{'s' and 'ld' overlap, and 'wrong28' may change owners through argument 1 [weavec-safe:call-alias]}}
-    wrong28(ld, s, v);
+    also28(ld, s, v);
   }
 }
 static void wrong29(struct linker *ld, struct section *s) {

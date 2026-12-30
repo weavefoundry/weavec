@@ -46,7 +46,8 @@ static struct node *WEAVEC_OWNED make(int v) {
 }
 
 #ifndef RUN
-// Reads the node's link through the list, too.
+// Reads the node's link through the list, too, once it was stored (amendment
+// 261).
 static void insert_after(struct list *l, struct node *at,
                          struct node *WEAVEC_OWNED n) {
   if (at->next || l->head == NULL)
@@ -57,7 +58,7 @@ static void insert_after(struct list *l, struct node *at,
 }
 void append(struct list *l, struct node *WEAVEC_OWNED n) {
   if (l->head)
-    insert_after(l, l->head, n); // expected-error {{'l' and 'l->head' overlap, and 'insert_after' may change owners through argument 2 [weavec-safe:call-alias]}} expected-note {{let 'insert_after' only compare 'l->head' with the links from the head on}} expected-note {{explains this rule}}
+    insert_after(l, l->head, n);
   else
     free(n);
 }
@@ -73,7 +74,7 @@ static int shift(struct list *l, struct node *at) {
   return at->v;
 }
 int first_after(struct list *l) {
-  return l->head ? shift(l, l->head) : 0; // expected-error {{'l->head' and 'l' overlap, and 'shift' may change owners through argument 1 [weavec-safe:call-alias]}} expected-note {{let 'shift' only compare}}
+  return l->head ? shift(l, l->head) : 0; // expected-error {{'l->head' and 'l' overlap, and 'shift' may change owners through argument 1 [weavec-safe:call-alias]}} expected-note {{let 'shift' only compare}} expected-note {{explains this rule}}
 }
 
 struct entry {

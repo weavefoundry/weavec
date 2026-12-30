@@ -3180,6 +3180,52 @@ conversion agents reported (S7). They override the body.
      that points below it (`takeInto`). Tests
      `test/Safe/ownership-given-back.c`, `test/Guards/link-given-back.c`,
      `test/Convert/pairing-heap.c`.
+261. **Arguments that overlap: the function's body is asked.** `deliver(bus,
+     session)`, where the session is one of the bus's, was `call-alias` unless
+     one of several rules about the callee said that it is fine: that it touches
+     other members (amendment 103), or changes the part only through its own
+     parameter (amendment 217). They looked at which members the body names, not
+     at when, so they refused functions that are right and allowed one that is
+     not (`int *items = l->items; free(m->lists[0].items); …; items[0]`, for
+     `f(m, &m->lists[k])`).
+
+     A function whose body is in the file is now read once more with the one
+     parameter a borrow of what the other leads to, from its first statement. If
+     the rules say nothing of it then, the call is right however the two
+     overlap: nothing that the body keeps across a release is what the release
+     may end. The answer is kept for each function and pair of parameters. A
+     function that calls itself, or another that calls it, with the two is taken
+     to be right while it is asked, as amendment 137 does, and an answer that
+     rests on that is not kept until the question it rests on has its own.
+
+     - Where the types allow either to be within the other, both are asked;
+     where they are of one type, so is what amendment 233 asks (they are one
+     object). - If the body is wrong for some place, it is asked again for the
+     places that the caller knows: `item *i = x->a; rename(x, i);` is right
+     where `rename` keeps something of `x->b`. The places are paths from what
+     the outer argument points to, exact or below. - Numbers and texts in a
+     block that the other argument owns are asked about in the same way:
+     `set_name(t, t->name)` is right if `set_name` copies the text before it
+     releases the old one. - Where the compiler would clear a place for the body
+     (amendments 136 and 257) only when it is read so, it is not right: the
+     function is made once.
+
+     Amendment 217's rule is gone, and amendment 103's is asked only for numbers
+     and texts. What a function of another file gives back is what its
+     declaration says: a pointer into what it was given is
+     `WEAVEC_LIFETIMEBOUND`.
+
+     In the same place, `f(x, y->a)` where `y` walks through what `x` owns was
+     taken to be apart from `x`; it is where `y` may be. Tests:
+     `test/Safe/ownership-overlapping-arguments.c`,
+     `ownership-overlapping-places.c`, `ownership-overlapping-text.c`.
+262. **What a function that is given to a pointer lacks.** Where the type of the
+     pointer says `WEAVEC_OWNED` of a parameter or of the result and the
+     function does not, the error had only the advice to declare the same in
+     both. It proposes the annotation on the function now. If the function's
+     body does not agree (it returns a static buffer), the error that follows
+     withdraws it. The other way round, the fix was on the pointer's type
+     already (amendment 23). Test: `test/Driver/safe-fix-functions-given.c`.
 
 ## Measured gates
 

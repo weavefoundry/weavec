@@ -193,7 +193,7 @@ void ok3(P &n) {
 }
 void w20(std::vector<Node> &v) {
   auto it = v.begin();
-  d(v, [&](const std::string &) { it->names.clear(); }); // expected-error {{'[&](const std::string &) { it->names....' points into 'v', which 'd' may change [weavec-safe:call-alias]}}
+  d(v, [&](const std::string &) { it->names.clear(); }); // expected-error {{the lambda may change 'v', which is passed with it [weavec-safe:call-alias]}}
 }
 struct Ctx {
   Node &n;

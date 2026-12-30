@@ -376,7 +376,7 @@ struct Cache {
     return data[i];
   }
   int &slot(std::size_t i) {
-    data.resize(i + 1); // expected-error {{'this->data' is changed in a member function that is 'const' or has a 'const' overload, which only gives access [weavec-safe:owner-path]}}
+    data.resize(i + 1);
     return data[i];
   }
   const int &slot(std::size_t i) const { return data[i]; }

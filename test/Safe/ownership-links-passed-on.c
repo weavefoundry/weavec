@@ -322,7 +322,6 @@ int f1(R *r, int v) {
   if (!n)
     return 0;
   T *x = n->next;
-// expected-error@+1 {{'r' and 'n' overlap, and 'cutnext' may change owners through argument 2 [weavec-safe:call-alias]}}
   cutnext(r, n);
 // expected-error@+1 {{'x' was taken from 'n' before the call to 'cutnext', which may release or replace what 'n' owns [weavec-safe:stale-borrow]}}
   return x ? x->v : -1;

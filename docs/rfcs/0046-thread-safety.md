@@ -1873,6 +1873,27 @@ building it and from what the gates found. They override the body.
     reads the variant if each way to call the visitor takes what it is given as
     `const`, or a copy of it. An `overload` of several lambdas is asked for each
     of them. Test: `test/Safe/cxx-visited-const.cpp`.
+68. **Two parameters that may meet, by their types.** (2026-12-30) A function
+    that gives a thread one parameter by reference and goes on with another asks
+    its callers to keep the two apart where one may lead to the other. A scene
+    of `std::unique_ptr<Shape>`, which may hold any derived class, was taken to
+    lead to everything, so that `render(scene, image)` was `thread-lent`. Where
+    the class is polymorphic, it may lead to what the program could have put
+    there and sent: an object that is not shareable is in no such class that a
+    thread may use (`thread-share` says so). A plain pointer that an object
+    keeps, on the other hand, may point into what the other parameter owns
+    (`struct Row { const int *at; };` beside the vector), which was not asked
+    before. Tests: `test/Safe/cxx-thread-scenes.cpp`,
+    `cxx-thread-kept-pointers.cpp`.
+69. **An interface whose functions are all `const`.** (2026-12-30) `const
+    std::vector<std::unique_ptr<Shape>> &` was refused to threads where `Shape`
+    has derived classes that are not known to be safe to share, though `Shape`
+    has only `const` functions and each override is one. The base's declaration
+    is enough, for all that a `const` function changes is found by the rules of
+    each class where it is defined (amendment 49), and nothing reached through
+    the base can call another. A downcast, `dynamic_cast` or `static_cast`, does
+    call others: it is asked about as if it were a change. Test:
+    `test/Safe/cxx-thread-const-interfaces.cpp`.
 
 ## Measured gates
 

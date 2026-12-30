@@ -7108,6 +7108,17 @@ private:
     }
     const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
     const clang::QualType parameter = callee->getParamDecl(index)->getType();
+    // (Amendment 46: a local that walks along links, `list = &n->child`: each
+    // field that it may name.)
+    if (member == nullptr && !taken && parameter->isPointerType() &&
+        llvm::isa<clang::DeclRefExpr>(place)) {
+      Addressed at;
+      at.anywhere = true;
+      return slotsAt(*place, at) && !at.types.empty() &&
+             llvm::all_of(at.types, [&](clang::QualType type) {
+               return saysTheSame(type, parameter->getPointeeType());
+             });
+    }
     if (member == nullptr || !parameter->isPointerType() ||
         (taggedMember(*member) && !lendsPart(call, index, ast)))
       return false;

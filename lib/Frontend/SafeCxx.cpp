@@ -3758,6 +3758,7 @@ public:
     const bool member = objectArguments(*call) != 0;
     llvm::SaveAndRestore<const clang::Expr *> into(storedIn, nullptr);
     llvm::SaveAndRestore<bool> own(inOwn, false);
+    llvm::SaveAndRestore<bool> same(onThis, false);
     // (A call within the initializer of a member that is made from it.)
     llvm::SaveAndRestore<bool> made(inMade, inMade && isLibrary(*callee));
     if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(callee);
@@ -3781,6 +3782,7 @@ public:
       }
       if (isLibrary(*method))
         storedIn = object;
+      onThis = object != nullptr && isThis(object);
       inOwn = storedIn != nullptr && inOwnLocal(storedIn);
       inMade = storedIn != nullptr && partOfThis(storedIn);
       if (inOwn)
@@ -3878,6 +3880,8 @@ private:
   /// It is stored in a local container of this function, or a pair and the
   /// like that one is given: it is not kept there (RFC 0048 amendment 24).
   bool inOwn = false;
+  /// The function called is a member function, called on `*this`.
+  bool onThis = false;
   /// RFC 0053, amendment 171: what is stored is put in the object that this
   /// constructor makes, or in what that one owns.
   bool inMade = false;
@@ -4767,6 +4771,29 @@ private:
     }
   }
 
+  /// `*this`, as the object of a call.
+  static bool isThis(const clang::Expr *object) {
+    object = object->IgnoreParenImpCasts();
+    if (const auto *read = llvm::dyn_cast<clang::UnaryOperator>(object);
+        read != nullptr && read->getOpcode() == clang::UO_Deref)
+      object = read->getSubExpr()->IgnoreParenImpCasts();
+    return llvm::isa<clang::CXXThisExpr>(object);
+  }
+
+  /// RFC 0053, amendment 234: `callee`, whose body is in sight, says that it
+  /// keeps `parameter`, and keeps only what that owns, in its object:
+  /// `where_[id] = std::prev(level.end())`.
+  bool keepsNoAddress(const clang::FunctionDecl &callee,
+                      const clang::ParmVarDecl &parameter) {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
+    const clang::FunctionDecl *definition = nullptr;
+    const unsigned index = parameter.getFunctionScopeIndex();
+    return method != nullptr && !method->isVirtual() && !isLibrary(callee) &&
+           callee.hasBody(definition) && !definition->isDependentContext() &&
+           index < definition->getNumParams() &&
+           !keptBy(*definition).contains(definition->getParamDecl(index));
+  }
+
   void argument(const clang::FunctionDecl &callee,
                 const clang::ParmVarDecl &parameter,
                 const clang::Expr &argument, clang::SourceLocation at) {
@@ -4815,7 +4842,12 @@ private:
     const llvm::SaveAndRestore<bool> own(
         inOwn, inOwn && !keeps(type) && !madeKeeps(callee, parameter, given));
     if (type->isReferenceType() && keeps(type)) {
-      keep(objectOrigins(&argument), at, what);
+      std::set<Origin> origins = objectOrigins(&argument);
+      if (onThis && keepsNoAddress(callee, parameter))
+        std::erase_if(origins, [](const Origin &origin) {
+          return origin.kind == Origin::Kind::This;
+        });
+      keep(origins, at, what);
     } else if ((type->isPointerType() &&
                 (keeps(type) || (generic(parameter) && !seen(callee)))) ||
                held) {

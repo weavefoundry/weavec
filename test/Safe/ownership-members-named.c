@@ -81,10 +81,11 @@ int write_all(struct writer *w) {
 #ifndef ACCEPT
 // It names the lists, too.
 static void add_first(struct machine *m, struct list *l) {
+  int *first = m->lists[0].items;
   free(l->items);
   l->items = NULL;
-  if (m->lists[0].items)
-    m->lists[0].count = 0;
+  if (first)
+    m->lists[0].count = first[0];
 }
 void same(struct machine *m, int turn) {
   // CHECK: :[[#@LINE+1]]:13: error: {{.*}} overlap, and 'add_first' may change owners {{.*}} [weavec-safe:call-alias]
@@ -92,9 +93,9 @@ void same(struct machine *m, int turn) {
 }
 // It gives the struct to a function that is not known.
 static void add_looked(struct machine *m, struct list *l) {
-  free(l->items);
-  l->items = NULL;
+  int *items = l->items;
   look(m);
+  l->count = items ? items[0] : 0;
 }
 void looked(struct machine *m, int turn) {
   // CHECK: :[[#@LINE+1]]:17: error: {{.*}} overlap, and 'add_looked' may change owners {{.*}} [weavec-safe:call-alias]
@@ -103,9 +104,10 @@ void looked(struct machine *m, int turn) {
 // It keeps the struct in a local.
 static void add_through(struct machine *m, struct list *l) {
   struct machine *same = m;
+  int *first = same->lists[0].items;
   free(l->items);
   l->items = NULL;
-  same->failed = same->lists[0].items != NULL;
+  same->failed = first && first[0];
 }
 void through(struct machine *m, int turn) {
   // CHECK: :[[#@LINE+1]]:15: error: {{.*}} overlap, and 'add_through' may change owners {{.*}} [weavec-safe:call-alias]

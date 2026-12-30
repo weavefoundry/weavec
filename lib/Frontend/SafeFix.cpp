@@ -2732,12 +2732,29 @@ struct FixPlanner::Impl {
     return planned;
   }
 
-  /// The classes whose objects this file makes as locals, and those it makes
-  /// in any other way: on the heap, as a member, a base, a temporary.
+  /// The classes whose objects this file makes as locals (a function may make
+  /// one and return it: `[[nodiscard]] Subscription watch(…)`), and those it
+  /// makes in any other way: on the heap, as a member, a base, a temporary, by
+  /// a template of the library.
   struct Made : clang::RecursiveASTVisitor<Made> {
     llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> locals;
+    llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> returned;
     llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> all;
     llvm::DenseSet<const clang::CXXRecordDecl *> parts;
+
+    /// The class that a value of `type` is of.
+    static const clang::CXXRecordDecl *classOf(clang::QualType type) {
+      const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+      return record == nullptr ? nullptr : record->getCanonicalDecl();
+    }
+    void within(llvm::ArrayRef<clang::TemplateArgument> arguments) {
+      for (const clang::TemplateArgument &each : arguments)
+        if (each.getKind() == clang::TemplateArgument::Pack)
+          within(each.pack_elements());
+        else if (each.getKind() == clang::TemplateArgument::Type)
+          if (const auto *record = classOf(each.getAsType()))
+            parts.insert(record);
+    }
 
     // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     static bool shouldVisitTemplateInstantiations() { return true; }
@@ -2751,17 +2768,52 @@ struct FixPlanner::Impl {
     bool VisitVarDecl(clang::VarDecl *variable) {
       if (variable->hasLocalStorage() &&
           !llvm::isa<clang::ParmVarDecl>(variable))
-        if (const auto *record = variable->getType()->getAsCXXRecordDecl())
-          ++locals[record->getCanonicalDecl()];
+        if (const auto *record = classOf(variable->getType())) {
+          ++locals[record];
+          if (const clang::Expr *init = variable->getInit();
+              init == nullptr ||
+              !llvm::isa<clang::CXXConstructExpr>(init->IgnoreImplicit()))
+            ++all[record];
+        }
       return true;
     }
     bool VisitCXXConstructExpr(clang::CXXConstructExpr *made) {
       ++all[made->getConstructor()->getParent()->getCanonicalDecl()];
       return true;
     }
+    bool VisitReturnStmt(clang::ReturnStmt *statement) {
+      const clang::Expr *value = statement->getRetValue();
+      if (value != nullptr &&
+          llvm::isa<clang::CXXConstructExpr>(value->IgnoreImplicit()))
+        if (const auto *record = classOf(value->getType()))
+          ++returned[record];
+      return true;
+    }
+    /// (`subscriptions.push_back(config.watch(…))`.)
+    bool
+    VisitMaterializeTemporaryExpr(clang::MaterializeTemporaryExpr *temporary) {
+      if (const auto *record = classOf(temporary->getType());
+          record != nullptr && !llvm::isa<clang::CXXConstructExpr>(
+                                   temporary->getSubExpr()->IgnoreImplicit()))
+        ++all[record];
+      return true;
+    }
+    bool VisitDeclRefExpr(clang::DeclRefExpr *named) {
+      const auto *function =
+          llvm::dyn_cast<clang::FunctionDecl>(named->getDecl());
+      if (function != nullptr && isLibrary(*function))
+        if (const auto *arguments = function->getTemplateSpecializationArgs())
+          within(arguments->asArray());
+      return true;
+    }
     bool VisitFieldDecl(clang::FieldDecl *field) {
-      if (const auto *record = field->getType()->getAsCXXRecordDecl())
-        parts.insert(record->getCanonicalDecl());
+      const auto *record = classOf(field->getType());
+      if (record == nullptr)
+        return true;
+      parts.insert(record);
+      if (const auto *made =
+              llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record))
+        within(made->getTemplateArgs().asArray());
       return true;
     }
     // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
@@ -2772,8 +2824,29 @@ struct FixPlanner::Impl {
       unitMakes.emplace().TraverseDecl(ast.getTranslationUnitDecl());
     const clang::CXXRecordDecl *canonical = record.getCanonicalDecl();
     const unsigned locals = unitMakes->locals.lookup(canonical);
-    return locals != 0 && unitMakes->all.lookup(canonical) == locals &&
+    return locals != 0 &&
+           unitMakes->all.lookup(canonical) ==
+               locals + unitMakes->returned.lookup(canonical) &&
            !unitMakes->parts.contains(canonical);
+  }
+
+  /// `type` is made of `record`, or of a template with an argument that is.
+  static bool mentions(clang::QualType type, const clang::CXXRecordDecl &record,
+                       unsigned depth) {
+    const clang::CXXRecordDecl *of = type->getAsCXXRecordDecl();
+    if (of == nullptr || depth > 8)
+      return false;
+    if (of->getCanonicalDecl() == record.getCanonicalDecl())
+      return true;
+    const auto *made =
+        llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(of);
+    return made != nullptr &&
+           llvm::any_of(
+               made->getTemplateArgs().asArray(),
+               [&](const clang::TemplateArgument &argument) {
+                 return argument.getKind() == clang::TemplateArgument::Type &&
+                        mentions(argument.getAsType(), record, depth + 1);
+               });
   }
 
   /// D5: why a member's class is one of views, or nothing. It has no base and
@@ -2825,7 +2898,18 @@ struct FixPlanner::Impl {
     };
     if (plain && llvm::none_of(record->methods(), written))
       return "'" + nameOf(member) + "' is a member of a class of plain values";
-    if (onlyLocals(*record))
+    // (`State *current_` beside `std::map<std::string, std::unique_ptr<State>>
+    // states_`: what it points to is the object's own.)
+    const clang::CXXRecordDecl *pointee =
+        member->getType()->getPointeeCXXRecordDecl();
+    const bool own =
+        pointee != nullptr &&
+        llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+          return !field->getType()->isAnyPointerType() &&
+                 !field->getType()->isReferenceType() &&
+                 mentions(field->getType(), *pointee, 0);
+        });
+    if (!own && onlyLocals(*record))
       return "every '" + record->getNameAsString() +
              "' that this file makes is a local";
     return {};
@@ -4201,7 +4285,9 @@ struct FixPlanner::Impl {
   std::optional<GivenFunctions> givenFunctions;
 
   /// Whether `function` hands its parameter `index`, or a local that is given
-  /// it, to a call, or stores it.
+  /// it, to a call, stores it, or returns it (RFC 0061, amendment 59: `char
+  /// *upper(char *line)` beside one that makes a new line of the one it
+  /// releases).
   static bool handsOn(const clang::FunctionDecl &function, unsigned index) {
     struct Visitor : clang::RecursiveASTVisitor<Visitor> {
       llvm::SmallPtrSet<const clang::Decl *, 4> names;
@@ -4230,6 +4316,10 @@ struct FixPlanner::Impl {
                                       [&](const clang::Expr *argument) {
                                         return isOne(argument);
                                       });
+        return true;
+      }
+      bool VisitReturnStmt(clang::ReturnStmt *leave) {
+        found = found || isOne(leave->getRetValue());
         return true;
       }
       // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)

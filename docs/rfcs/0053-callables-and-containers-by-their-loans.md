@@ -3256,6 +3256,86 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      point into another view, so that the capture gave the result nothing, and
      the borrow was lost. The result points where `v` does. Test:
      `test/Safe/cxx-results-of-callables.cpp`.
+231. **An accessor that adds.** (2026-12-30) `int &counter(const std::string
+     &name) { return counters_[name]; }` beside `int counter(const std::string
+     &) const` was taken to be the non-`const` twin of an accessor, which only
+     hands a reference out. It adds an element, so a call ended nothing where it
+     moves the elements (`std::vector`, a flat map), and `owner-path` was asked
+     of callers who had no way to say more. A member function that is not
+     `const`, whose body is in its class and changes a member that lends, is not
+     an accessor. One whose body is elsewhere is judged by its declaration, as
+     before. Test: `test/Safe/cxx-accessors-that-add.cpp`.
+232. **What a function is given may be a part of its object, if it only keeps
+     it.** (2026-12-30) `enter(find(name))`, where `find` returns a state of the
+     machine's map and `enter(State &WEAVEC_ESCAPES state)` stores its address
+     in `current_` and calls `current_->entered(context_)`, was `call-alias`:
+     the call may change the machine, and the state is a part of it.
+
+     The other argument may be one that the callee keeps (it was already allowed
+     for one that it only reads), and need not be `const`, if the callee's body
+     changes nothing of the object that the parameter names. What a callable in
+     that object does is no change of the object: whoever passes the two is
+     asked about the callable by amendment 233. This is known of a parameter
+     through each function of the file that passes it on (`go(find(name))`, of
+     which the body calls `enter(state)`). An object that holds a view is not
+     taken to be left alone, since what the callee changes through the view may
+     be the same. What a call may reach of `*this` itself is a change of
+     `*this`, and is compared as one; it no longer counts as a change of
+     whatever a parameter refers to.
+
+     Tests: `test/Safe/cxx-states-of-a-machine.cpp`, `cxx-states-passed-on.cpp`,
+     `cxx-states-with-callbacks.cpp`.
+233. **An object that holds a callable, beside what the callable changes.**
+     (2026-12-30) `bus.on([&] { items.clear(); }); bus.emit(items[0]);` was
+     accepted by every version before this one, though `emit(const Item &)`
+     calls the handler and then reads the item. A callable that is passed beside
+     what it changes is `call-alias` (RFC 0052 §6), and so was a function's
+     argument that holds one; the object of a member function's call was left
+     out. It is asked now as the other arguments are, unless the function is the
+     library's.
+
+     - The callable's loans that it only reads (amendment 190) are no change,
+     for an object that holds one too: `emit(bus, items[0])` with a handler that
+     calls `items.size()` is accepted. - A lambda that captures a copy of a
+     `std::function`, or of a struct with one, holds what that one holds, also
+     where it is assigned to a member of a local. - The message names the
+     holder: "a callable in 'bus' may change 'items', which is passed with it".
+
+     Tests: `test/Safe/cxx-callables-in-their-object.cpp`,
+     `cxx-callables-held-that-read.cpp`, `cxx-buses-of-callables.cpp`,
+     `cxx-callables-copied-in-lambdas.cpp`, `cxx-callables-beside-objects.cpp`.
+234. **What a function keeps of the object it is called on.** (2026-12-30)
+     `rest(bids_, order)`, a template for both sides of an order book, adds the
+     order to a list and stores `where_[order.id] = std::prev(level.end())`. It
+     says so (`Levels &WEAVEC_ESCAPES levels`), and then each caller was told
+     that `this` is kept and that it has to say WEAVEC_ESCAPES too, up to the
+     owner of the book.
+
+     - Where the body of the function is here, keeps no address of the parameter
+     itself (amendment 130), and is called on `*this`, a call that gives it a
+     part of `*this` keeps nothing of the caller's. What it stores is a borrow
+     of the object in the object, and is held to what is asked of one that is
+     stored in place (amendment 59): in the member that the body stores it in
+     (amendment 144), it is an iterator of a list or a tree, or the object is
+     one that nothing moves. - The lists may be in the object's containers:
+     `std::map<Price, std::list<Order>>`, `std::vector<std::list<int>>`. A list
+     keeps its elements where they are when it is moved. A copy of such an
+     object is an error, as amendment 86 says. - A local object that is given
+     what it owns itself (`reader.open(reader.text)`) holds the borrow: that was
+     not followed. - The error in the function, where the parameter is a
+     reference to something that is not `const`, has WEAVEC_ESCAPES as its fix.
+
+     Tests: `test/Safe/cxx-kept-of-own-object.cpp`,
+     `cxx-views-of-own-members-kept.cpp`, `cxx-orders-in-levels.cpp`,
+     `test/Guards/iterators-of-nested-lists.cpp`.
+235. **A lambda that is given by value and only called.** (2026-12-30)
+     `match(order, asks_, [&](auto p) { return p <= order.price; })`, where the
+     template takes its last parameter by value, was "a borrow of 'order' is
+     stored in 'this'" in a class that may hold views. Amendment 94 asks the
+     body of a function that takes the lambda by reference; one that takes it by
+     value is asked the same: a copy that the body stores is noted as one, by
+     whatever way it goes there (amendment 156). Test:
+     `test/Safe/cxx-lambdas-by-value.cpp`.
 
 ## Measured gates
 

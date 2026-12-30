@@ -210,7 +210,7 @@ public:
     t();
     return r;
   }
-  int no50() { return both(items[0], list[0]); } // expected-error {{'this->list[0]' may change 'this object', which is passed with it [weavec-safe:call-alias]}}
+  int no50() { return both(items[0], list[0]); } // expected-error {{a callable in 'this->list[0]' may change 'this object', which is passed with it [weavec-safe:call-alias]}}
   int both(int &r, const Command &c) {
     c.run();
     return r;

@@ -23,7 +23,7 @@ static void ok1(struct pool *p, struct job *job) {
   heap_remove(&p->ready, job);
   job->state = 1;
 }
-static void bad1(struct pool *p, struct job *job) {
+static void ok3(struct pool *p, struct job *job) {
   if (p->room) {
     free(p->jobs[0]->result);
     p->jobs[0]->result = NULL;
@@ -39,7 +39,7 @@ static void bad2(struct pool *p, struct job *job) {
   }
   job->state = 1;
 }
-static void bad3(struct pool *p, struct job *job) {
+static void ok4(struct pool *p, struct job *job) {
   if (p->room)
     unknown(p->jobs[0]);
   if (job->result)
@@ -70,19 +70,19 @@ void uses(struct pool *p, int k) {
     ok1(p, p->jobs[0]);
     break;
   case 1:
-    bad1(p, p->jobs[0]); // expected-error {{'p->jobs[0]' and 'p' overlap, and 'bad1' may change owners through argument 1 [weavec-safe:call-alias]}}
+    ok3(p, p->jobs[0]);
     break;
   case 2:
     bad2(p, p->jobs[0]); // expected-error {{'p->jobs[0]' and 'p' overlap, and 'bad2' may change owners through argument 1 [weavec-safe:call-alias]}}
     break;
   case 3:
-    bad3(p, p->jobs[0]); // expected-error {{'p->jobs[0]' and 'p' overlap, and 'bad3' may change owners through argument 1 [weavec-safe:call-alias]}}
+    ok4(p, p->jobs[0]);
     break;
   case 4:
     bad4(p, p->jobs[0]); // expected-error {{'p->jobs[0]' and 'p' overlap, and 'bad4' may change owners through argument 1 [weavec-safe:call-alias]}}
     break;
   case 5:
-    free(take(p, p->jobs[0])); // expected-error {{'p' and 'p->jobs[0]' overlap, and 'take' may change owners through argument 2 [weavec-safe:call-alias]}}
+    free(take(p, p->jobs[0]));
     break;
   case 6:
     preserving(p, p->jobs[0]);

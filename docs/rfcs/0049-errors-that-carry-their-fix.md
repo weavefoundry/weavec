@@ -1322,6 +1322,22 @@ building it and from what the gates found. They override the body.
     `WEAVEC_BORROWED` on the member (likely), where `WEAVEC_ESCAPES` on the
     constructor's parameter went on to every function that is given an outer
     scope. Test `test/Safe/fix-escapes.cpp`.
+32. **A handle that a function returns is one of views.** `[[nodiscard]]
+    Subscription watch(…) { …; return Subscription(this, id); }`: D5 proposes
+    `WEAVEC_BORROWED` for the pointer that a class keeps where every object that
+    the file makes of it is a local. An object that a function returns is one as
+    well, as long as nothing stores it: it is no member, no element of a
+    container of the library, and no temporary that is given to a function. The
+    fix was `WEAVEC_ESCAPES` on the constructor's parameter, which then asked
+    the same of `watch`, and of its callers. Test:
+    `test/Safe/fix-returned-handles.cpp`.
+33. **A pointer to what the object itself owns is no borrow.** `State *current_`
+    beside `std::map<std::string, std::unique_ptr<State>> states_`, in a class
+    of which the file makes only locals, was proposed as `WEAVEC_BORROWED`
+    (amendment 32), which makes the machine a view of whatever `enter(State &)`
+    is given: its next use is then an error. Where a member of the class owns
+    objects of the type that the pointer names, the fix is `WEAVEC_ESCAPES` on
+    what is kept. Test: `test/Safe/fix-current-state.cpp`.
 
 ## Measured gates
 

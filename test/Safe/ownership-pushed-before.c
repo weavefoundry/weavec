@@ -273,9 +273,7 @@ int t_b5(int c) {
 int t_b7(L *l) {
   T *WEAVEC_OWNED *s = &l->head;
   T *j = *s;
-// expected-error@+1 {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
   push(s, mk(4));
-// expected-error@+1 {{the address of a pointer field cannot leave a safe function [weavec-safe:field-address]}}
   clear(s);
 // expected-error@+1 {{'j' points into what 'l->head' owned before it was replaced [weavec-safe:stale-borrow]}}
   return j ? j->v : 0;

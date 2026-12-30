@@ -27,7 +27,7 @@ int sum(Function &f) {
 class Changed {
 public:
   auto blocks() {
-    blocks_.clear(); // expected-error {{'this->blocks_' is changed in a member function that is 'const' or has a 'const' overload, which only gives access [weavec-safe:owner-path]}}
+    blocks_.clear();
     return blocks_ | std::views::transform(
                          [](std::unique_ptr<Block> &b) -> Block & { return *b; });
   }

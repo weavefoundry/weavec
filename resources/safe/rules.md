@@ -4576,7 +4576,30 @@ void put_again(struct longs *v) {
 }
 ```
 
-Give it a copy: `long x = v->items[0]; longs_put(v, &x);`. If the function is in the same file, the compiler sees what it releases, and the rest is accepted. If it is in another and releases nothing of `*v`, declare the parameter `WEAVEC_PRESERVES`.
+Give it a copy: `long x = v->items[0]; longs_put(v, &x);`.
+
+A function in the same file is read as if it were given the overlap, and the call is accepted if the body would be: one that keeps nothing of the object across what it releases.
+
+```c accepted
+struct item { char *WEAVEC_OWNED text; struct item *WEAVEC_OWNED next; };
+struct session { struct item *WEAVEC_OWNED first; };
+struct bus { struct session *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) all; size_t n; int dropped; };
+static void drop_first(struct bus *b, struct session *s) {
+  struct item *item = s->first;
+  if (!item)
+    return;
+  s->first = item->next;
+  free(item->text);
+  free(item);
+  b->dropped++;
+}
+void trim(struct bus *b, size_t i) {
+  if (i < b->n)
+    drop_first(b, &b->all[i]);
+}
+```
+
+If the function is in another file and releases nothing of `*v`, declare the parameter `WEAVEC_PRESERVES`.
 
 Objects that the whole program refers to, such as the objects of an interpreter's heap, are `WEAVEC_ALIASED`. A call may be given one together with the heap that owns it, and does not end the pointer:
 
@@ -4688,6 +4711,49 @@ void first_word() {
 ```
 
 The same goes for a struct with a text and an output, `Context{out, out}`, when the text is in the output. Copy the text first.
+
+#### An object that holds a callback
+
+A callback changes what it captured whenever the object that holds it runs it. So the object is not given a reference to that, nor is its member function:
+
+```cpp rejected
+struct Bus {
+  std::vector<std::function<void()>> handlers;
+  int seen = 0;
+  void emit(const std::string &item) {
+    for (const auto &handler : handlers)
+      handler();
+    seen += static_cast<int>(item.size());
+  }
+};
+void announce() {
+  std::vector<std::string> items{"a", "b"};
+  Bus bus;
+  bus.handlers.push_back([&] { items.clear(); });
+  bus.emit(items[0]);
+}
+```
+
+Give it a copy. A callback that only reads is fine beside what it reads.
+
+```cpp accepted
+struct Bus {
+  std::vector<std::function<void()>> handlers;
+  int seen = 0;
+  void emit(const std::string &item) {
+    for (const auto &handler : handlers)
+      handler();
+    seen += static_cast<int>(item.size());
+  }
+};
+void announce() {
+  std::vector<std::string> items{"a", "b"};
+  Bus bus;
+  bus.handlers.push_back([&] { items.clear(); });
+  const std::string first = items[0];
+  bus.emit(first);
+}
+```
 
 #### An object beside what it refers to
 
