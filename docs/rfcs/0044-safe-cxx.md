@@ -569,7 +569,8 @@ the value did (`m.try_emplace(k, std::move(v))` moves `v`), as Rust does.
   called on it is a use, `clear()` included.
 - Where paths join, an object moved on one is moved (RFC 0043 §3).
 - A member moved out of `*this`, or out of a parameter taken by lvalue
-  reference, is assigned again before the function returns, calls
+  reference, is assigned again (but for a smart pointer: amendment 28) before
+  the function returns, calls
   anything that could see the object, or uses it whole. A parameter taken
   by rvalue reference, and `*this` in a destructor or an `&&`-qualified
   member function, may be left moved-from: the caller treats it as moved.
@@ -1428,6 +1429,17 @@ They override the body.
     after them, as after `adds(...)`, and they were ended. The table's
     `reorders(...)` says so of `std::list` and `std::forward_list`. Test:
     `test/Safe/cxx-plain-references.cpp`.
+28. **A moved smart pointer is null** (amends §5). The standard says so of
+    `std::unique_ptr`, `std::shared_ptr` and `std::weak_ptr`: a member or what a
+    reference names may be left moved when the function returns, may be used by
+    a function of the same object, and may be seen by others while a coroutine
+    waits (`out = std::move(in);`, `return std::move(root_);`). Reading one
+    through `*` is checked as any null pointer is. The function that moved it
+    still does not use it before it is assigned, which would be a mistake. A
+    string, a container or an optional that was moved has a value that is not
+    said, and has to be assigned. The table's class clause `empties` names the
+    three. Tests: `test/Safe/cxx-moved-smart-pointers.cpp`,
+    `cxx-coroutine-kept.cpp`.
 
 ## Measured gates
 

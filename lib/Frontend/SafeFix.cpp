@@ -2938,6 +2938,8 @@ struct FixPlanner::Impl {
     bool taken = false;
     /// A loop goes along it (`p = p->next`), or starts from it.
     bool walked = false;
+    /// A loop releases every block that it finds along it.
+    bool emptied = false;
     /// The places that are given the same block, both at once.
     /// The functions that return the block they store here, and the places
     /// it was in before.
@@ -3032,6 +3034,35 @@ struct FixPlanner::Impl {
     localValues(function->getBody(), values);
     for (const clang::Expr *given : values[local])
       placesBehind(given, at, function, seen, found);
+    if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(local))
+      placesGiven(*parameter, at, seen, found);
+  }
+  /// `visit`, for each statement in `body`.
+  static void each(const clang::Stmt *body,
+                   llvm::function_ref<void(const clang::Stmt *)> visit) {
+    if (body == nullptr)
+      return;
+    visit(body);
+    for (const clang::Stmt *child : body->children())
+      each(child, visit);
+  }
+  /// Those that the calls of a function of this file alone give `parameter`.
+  void placesGiven(const clang::ParmVarDecl &parameter, unsigned depth,
+                   DeclSet<const clang::Decl *> &seen, DeclSet<Slot> &found) {
+    const auto *of =
+        llvm::dyn_cast<clang::FunctionDecl>(parameter.getDeclContext());
+    if (of == nullptr || of->isExternallyVisible())
+      return;
+    const unsigned index = parameter.getFunctionScopeIndex();
+    for (const clang::FunctionDecl *caller : definitions)
+      each(caller->getBody(), [&](const clang::Stmt *at) {
+        const auto *call = llvm::dyn_cast<clang::CallExpr>(at);
+        const clang::FunctionDecl *callee =
+            call == nullptr ? nullptr : call->getDirectCallee();
+        if (callee != nullptr && index < call->getNumArgs() &&
+            declaresSameEntity(callee, of))
+          placesBehind(call->getArg(index), depth, caller, seen, found);
+      });
   }
 
   void placesReturned(const clang::FunctionDecl &function, unsigned depth,
@@ -3223,17 +3254,6 @@ struct FixPlanner::Impl {
                   annotationsOf(callee->getParamDecl(i)->getType(), ast),
                   OwnedAnnotation));
     };
-    const auto each = [](const clang::Stmt *body, const auto &visit) {
-      const std::function<void(const clang::Stmt *)> walk =
-          [&](const clang::Stmt *at) {
-            if (at == nullptr)
-              return;
-            visit(at);
-            for (const clang::Stmt *child : at->children())
-              walk(child);
-          };
-      walk(body);
-    };
     for (bool changed = true; changed;) {
       changed = false;
       for (const clang::FunctionDecl *function : definitions)
@@ -3357,7 +3377,20 @@ struct FixPlanner::Impl {
       };
       std::vector<Store> stores;
       DeclSet<const clang::VarDecl *> returned;
-      const auto taken = [&](const clang::Expr *value) {
+      const clang::ParentMap &map = parents(function);
+      // The locals whose block each turn of a loop releases.
+      DeclSet<const clang::VarDecl *> releasedInTurn;
+      const auto inEachTurn = [&](const clang::Stmt *at) {
+        for (const clang::Stmt *up = map.getParent(at); up != nullptr;
+             up = map.getParent(up)) {
+          if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(up))
+            return true;
+          if (!llvm::isa<clang::CompoundStmt, clang::Expr, clang::DeclStmt>(up))
+            return false;
+        }
+        return false;
+      };
+      const auto taken = [&](const clang::Expr *value, const clang::Stmt *by) {
         from(value, [&](const Slot &slot) { all[slot].taken = true; });
         DeclSet<const clang::VarDecl *> seen;
         const std::function<void(const clang::Expr *)> made =
@@ -3373,15 +3406,17 @@ struct FixPlanner::Impl {
                   made(each);
             };
         made(value);
+        if (inEachTurn(by))
+          releasedInTurn.insert(seen.begin(), seen.end());
       };
       each(function->getBody(), [&](const clang::Stmt *at) {
         if (const auto step = countStep(*at, ast, /*declared=*/false);
             step && step->by < 0 && countOf(step->object->getType()))
-          taken(step->object);
+          taken(step->object, at);
         if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
           for (unsigned i = 0; i < call->getNumArgs(); ++i) {
             if (takes(*call, i))
-              taken(call->getArg(i));
+              taken(call->getArg(i), call);
             for (const Slot &slot : storedBy(*call, i))
               stores.push_back(
                   {.to = slot, .at = call, .value = call->getArg(i)});
@@ -3432,8 +3467,12 @@ struct FixPlanner::Impl {
           if (!goesAlong(value, variable, values))
             continue;
           for (const clang::Expr *start : given)
-            if (const auto slot = slotOf(start))
-              all[*slot].walked = true;
+            if (const auto slot = slotOf(start)) {
+              Holder &holder = all[*slot];
+              holder.walked = true;
+              if (releasedInTurn.contains(variable))
+                holder.emptied = true;
+            }
         }
       // So does what takes its first element off: `h = l->head; l->head =
       // h->next;`.
@@ -3453,7 +3492,6 @@ struct FixPlanner::Impl {
         if (const auto link = slotOf(member))
           all[*link].walked = true;
       }
-      const clang::ParentMap &map = parents(function);
       const auto text = [&](const clang::Expr *e) {
         return sourceText(clang::CharSourceRange::getTokenRange(
                               e->IgnoreParenCasts()->getSourceRange()),
@@ -3578,12 +3616,18 @@ struct FixPlanner::Impl {
     const std::map<Slot, Holder> &all = holding();
     if (const std::optional<Standing> shares = standingOfShare(owner))
       return *shares;
-    // (What a function returns a pointer to is what that is.)
-    if (const auto *finder =
-            llvm::dyn_cast<clang::FunctionDecl>(owner.declaration)) {
+    // (What a function returns a pointer to is what that is; so is what one is
+    // given a pointer to.)
+    const auto *finder = llvm::dyn_cast<clang::FunctionDecl>(owner.declaration);
+    const auto *parameter =
+        llvm::dyn_cast<clang::ParmVarDecl>(owner.declaration);
+    if (finder != nullptr || parameter != nullptr) {
       DeclSet<const clang::Decl *> seen;
       DeclSet<Slot> places;
-      placesReturned(*finder, owner.depth, seen, places);
+      if (finder != nullptr)
+        placesReturned(*finder, owner.depth, seen, places);
+      else
+        placesGiven(*parameter, owner.depth, seen, places);
       const bool refers =
           !places.empty() && llvm::all_of(places, [&](const Slot &place) {
             return standing({.declaration = place.first, .depth = place.second},
@@ -3598,7 +3642,7 @@ struct FixPlanner::Impl {
     const auto rank = [&](const Slot &slot, const Holder &holder) {
       const Owner each{.declaration = slot.first, .depth = slot.second};
       return std::tuple(says(each, OwnedAnnotation), holder.taken,
-                        holder.walked);
+                        holder.walked, holder.emptied);
     };
     // A list that is linked both ways: the end that its owner link leads to
     // owns the nodes, whichever end they are taken from.
@@ -3775,6 +3819,27 @@ struct FixPlanner::Impl {
     return llvm::any_of(results.returned, [&](const clang::ValueDecl *each) {
       return results.stored.contains(each);
     });
+  }
+
+  /// Whether `function` gives the block of `parameter` to something: releases
+  /// it, stores it or returns it.
+  bool leavesWith(const clang::ParmVarDecl &parameter,
+                  const clang::FunctionDecl &function) {
+    const std::map<Slot, Holder> &all = holding();
+    if (const auto found = all.find({pattern(&parameter), 0});
+        found != all.end() && found->second.taken)
+      return true;
+    bool leaves = false;
+    each(function.getBody(), [&](const clang::Stmt *at) {
+      const clang::Expr *given = nullptr;
+      if (const auto *leaving = llvm::dyn_cast<clang::ReturnStmt>(at))
+        given = leaving->getRetValue();
+      else if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(at);
+               assign != nullptr && assign->getOpcode() == clang::BO_Assign)
+        given = assign->getRHS();
+      leaves |= given != nullptr && variableOf(given) == &parameter;
+    });
+    return leaves;
   }
 
   /// Whether `function` only finds what it returns: it follows pointers from
@@ -4383,9 +4448,9 @@ struct FixPlanner::Impl {
           finder != nullptr && owner.depth == 0 && onlyFinds(*finder))
         continue;
       if (std::string others;
-          !llvm::isa<clang::ParmVarDecl>(owner.declaration) &&
-          (owner.depth != 0 ||
-           !llvm::isa<clang::FunctionDecl>(owner.declaration))) {
+          owner.depth != 0 ||
+          !llvm::isa<clang::FunctionDecl, clang::ParmVarDecl>(
+              owner.declaration)) {
         const Standing stands = standing(owner, others);
         if (stands == Standing::Reference) {
           // (`free(l->tail)`: what owns it is the other end.)
@@ -4451,6 +4516,22 @@ struct FixPlanner::Impl {
                 "' 'WEAVEC_OWNED' if each such struct owns its block, or "
                 "release the block through its owner, if the struct is a "
                 "view of it"));
+        continue;
+      }
+      // (Amendment 57: it would take the block from its callers.)
+      if (parameter != nullptr && owner.depth == 0 && want.depth != 0 &&
+          want.declaration == nullptr && function != nullptr &&
+          llvm::is_contained(function->parameters(), parameter) &&
+          !leavesWith(*parameter, *function)) {
+        planned.push_back(choice(
+            owner.declaration, "owned", "owned",
+            "'" + nameOf(function) + "' only borrows '" + nameOf(parameter) +
+                "' from its callers: give it the address of their pointer "
+                "('" +
+                shownType(type->getPointeeType(), ast) + " **" +
+                nameOf(parameter) +
+                "') and pass that on, or read the block with a function that "
+                "takes no address of a pointer"));
         continue;
       }
       if (parameter != nullptr && owner.depth == 0 && !stored &&

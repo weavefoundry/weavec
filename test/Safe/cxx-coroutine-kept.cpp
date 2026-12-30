@@ -96,7 +96,7 @@ task<int> walk(const Node &n) {
 task<int> walk_shared(std::shared_ptr<const Node> n) { co_return static_cast<int>(n->name.size()); }
 task<int> generic(auto f) { co_return co_await f(); }
 int with_generic() { std::string s = "x"; return run(generic([&]() -> task<int> { co_return static_cast<int>(s.size()); })); }
-struct Move { std::unique_ptr<Store> p; task<void> bad() { auto q = std::move(p); co_await weavec::yield(); p = std::move(q); } }; // expected-error {{'p' is left moved while the coroutine is suspended [weavec-safe:owner-moved]}}
+struct Move { std::string p; task<void> bad() { auto q = std::move(p); co_await weavec::yield(); p = std::move(q); } }; // expected-error {{'p' is left moved while the coroutine is suspended [weavec-safe:owner-moved]}}
 
 namespace group {
 struct Store { std::string title; };

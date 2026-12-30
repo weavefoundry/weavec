@@ -234,7 +234,7 @@ void w6(P &n) {
   std::string t = s; // expected-error {{'s' was taken from 'n' before the call of 'f', which changes 'n' [weavec-safe:stale-borrow]}}
 }
 void w7(P &n) {
-  auto f = [&] { auto m = std::move(n); }; // expected-error {{'n' is left moved when the function returns [weavec-safe:owner-moved]}}
+  auto f = [&] { auto m = std::move(n); };
   const std::string &s = n->names[0];
   f();
   std::string t = s; // expected-error {{'s' was taken from 'n' before the call of 'f', which changes 'n' [weavec-safe:stale-borrow]}}

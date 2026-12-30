@@ -122,10 +122,10 @@ int ok7() {
   auto y = std::move(t);
   return n + *std::get<0>(y);
 }
-int bad18() {
+int ok18() {
   std::tuple<std::unique_ptr<int>, std::unique_ptr<int>> t{std::make_unique<int>(1), std::make_unique<int>(2)};
   auto x = std::move(std::get<0>(t));
-  auto y = std::move(t); // expected-error {{'t' is used while 'std::get<0>(t)' is moved [weavec-safe:owner-moved]}}
+  auto y = std::move(t);
   return *x;
 }
 int bad19() {
@@ -149,8 +149,8 @@ int bad20(std::pair<std::unique_ptr<int>, std::unique_ptr<int>> t) {
   return *a + *b + *std::get<0>(t); // expected-error {{''std::get<0>(t)'' is used after it was moved [weavec-safe:owner-moved]}}
 }
 void sink2(std::tuple<std::unique_ptr<int>, std::unique_ptr<int>> t);
-int bad21(std::tuple<std::unique_ptr<int>, std::unique_ptr<int>> t) {
+int ok21(std::tuple<std::unique_ptr<int>, std::unique_ptr<int>> t) {
   auto a = std::get<0>(std::move(t));
-  sink2(std::move(t)); // expected-error {{'t' is used while 'std::get<0>(t)' is moved [weavec-safe:owner-moved]}}
+  sink2(std::move(t));
   return *a;
 }

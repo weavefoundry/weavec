@@ -28,7 +28,7 @@ void m(std::string &t) { SV x = t; auto f = [x, &t] { auto n = x.size(); t.clear
 void n(std::string &t) { SV x = t; auto f = [x, &t] { auto n = x.size(); t.clear(); return n; }; f(); f(); } // expected-error {{'f' was taken from 't' before the call of 'f', which changes 't' [weavec-safe:stale-borrow]}}
 void o(std::string &t) { auto f = [x = SV(t), &t] { auto n = x.size(); t.clear(); return n; }; f(); f(); } // expected-error {{'f' was taken from 't' before the call of 'f', which changes 't' [weavec-safe:stale-borrow]}}
 void p(std::string &t) { auto f = [x = SV(t), &t] { auto n = x.size(); t.clear(); return n; }; f(); }
-void q(std::string &t, const std::function<void(std::function<std::size_t()>)> &w) { auto f = [x = SV(t), &t] { auto n = x.size(); t.clear(); return n; }; w(f); } // expected-error {{'x' was taken from 't', which the lambda changes each time that 'operator()' calls it [weavec-safe:stale-borrow]}}
+void q(std::string &t, const std::function<void(std::function<std::size_t()>)> &w) { auto f = [x = SV(t), &t] { auto n = x.size(); t.clear(); return n; }; w(f); } // expected-error {{'f' is kept by what 'w' calls and captures 'x', which holds a borrow [weavec-safe:escape]}}
 }
 template <class F> void run(F f) { f(); }
 template <class T> void use(const T &) {}

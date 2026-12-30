@@ -328,6 +328,8 @@
 #   stays where it is when the pointer is moved (std::unique_ptr).
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
 #   equals nullptr, holds nothing (std::unique_ptr, std::optional).
+#   empties (RFC 0044, amendment 28): one that was moved holds nothing, by the
+#   standard: another function may find it so (std::unique_ptr).
 #   values (RFC 0053, amendment 94): an object that holds objects of its type
 #   arguments, and nothing of another object that these do not (std::tuple);
 #   an iterator holds a place in its container.
@@ -2100,9 +2102,9 @@ class std::unordered_multiset : values, resets(clear), moves(insert, emplace, em
 class std::stack : values, moves(push, emplace), takes(push, emplace);
 class std::queue : values, moves(push, emplace), takes(push, emplace);
 class std::priority_queue : values, moves(push, emplace), takes(push, emplace);
-class std::unique_ptr : values, apart, nullable, resets(reset);
-class std::shared_ptr : apart, nullable, shared, resets(reset);
-class std::weak_ptr : resets(reset);
+class std::unique_ptr : values, apart, nullable, empties, resets(reset);
+class std::shared_ptr : apart, nullable, empties, shared, resets(reset);
+class std::weak_ptr : empties, resets(reset);
 class std::tuple : values, positions;
 class std::pair : values, positions;
 class std::array : values;

@@ -553,18 +553,56 @@ private:
            !hasAnnotation(says, OwnedAnnotation);
   }
 
+  /// The parameters that `function` keeps: those that say so, and objects of
+  /// which it copies the callables (RFC 0053, amendment 219).
+  llvm::SmallVector<unsigned, 2>
+  keptBy(const clang::FunctionDecl &function) const {
+    llvm::SmallVector<unsigned, 2> found =
+        copiesCallables(ast, kinds, function);
+
+    for (unsigned i = 0; i < function.getNumParams(); ++i)
+      if (keepsParameter(function, i, ast) && !llvm::is_contained(found, i))
+        found.push_back(i);
+    llvm::sort(found);
+    return found;
+  }
+
+  /// The function that `e` names, or the lambda's that it converts; or null.
+  static const clang::FunctionDecl *functionOf(const clang::Expr &e) {
+    if (const clang::FunctionDecl *function = converted(e))
+      return function;
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(&e);
+    return named == nullptr
+               ? nullptr
+               : llvm::dyn_cast<clang::FunctionDecl>(named->getDecl());
+  }
+  /// `function` keeps no more of its parameter `index` than callables that the
+  /// object holds: what to write instead; empty if it keeps the object.
+  std::string byValue(const clang::FunctionDecl *function,
+                      unsigned index) const {
+    if (function == nullptr || keepsParameter(*function, index, ast))
+      return {};
+    const clang::ParmVarDecl &parameter = *function->getParamDecl(index);
+    const std::string name = parameter.getName().empty()
+                                 ? std::string("it")
+                                 : parameter.getNameAsString();
+    return "the callables in '" + name +
+           "' are copied and kept: take it by value ('" +
+           parameter.getType()
+               .getNonReferenceType()
+               .getUnqualifiedType()
+               .getAsString(ast.getPrintingPolicy()) +
+           " " + name +
+           "'), there and where the function is called, so that callers give "
+           "it no callable that uses their locals";
+  }
+
   /// The parameters that the function `e` names or points to keeps.
   llvm::SmallVector<unsigned, 2> keptOf(const clang::Expr &e) const {
     llvm::SmallVector<unsigned, 2> found;
-    const clang::FunctionDecl *function = converted(e);
-    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(&e);
-        function == nullptr && named != nullptr)
-      function = llvm::dyn_cast<clang::FunctionDecl>(named->getDecl());
-    if (function != nullptr) {
+    if (const clang::FunctionDecl *function = functionOf(e)) {
       if (!isLibrary(*function))
-        for (unsigned i = 0; i < function->getNumParams(); ++i)
-          if (keepsParameter(*function, i, ast))
-            found.push_back(i);
+        found = keptBy(*function);
       return found;
     }
     const clang::QualType type = e.getType();
@@ -613,17 +651,20 @@ private:
     const llvm::SmallVector<unsigned, 2> kept = keptOf(e);
     if (kept.empty() || !said.insert(&e).second)
       return;
+    const std::string instead = byValue(functionOf(e), kept.front());
     error(e.getExprLoc(), rule::Escape,
           spelled(e) + " keeps its parameter " +
               std::to_string(kept.front() + 1) +
               (deduced ? ", and the template it is given to sees only its type"
                        : ", and the type of the pointer it is given to does "
                          "not say so"),
-          deduced ? "give the template a lambda that calls it and whose "
-                    "parameter says WEAVEC_ESCAPES too"
-                  : "write WEAVEC_ESCAPES on that parameter in the type of the "
-                    "function pointer ('void (*add)(Node &WEAVEC_ESCAPES n)'), "
-                    "or let the function keep a copy or an index");
+          !instead.empty() ? instead
+          : deduced
+              ? std::string("give the template a lambda that calls it and "
+                            "whose parameter says WEAVEC_ESCAPES too")
+              : "write WEAVEC_ESCAPES on that parameter in the type of the "
+                "function pointer ('void (*add)(Node &WEAVEC_ESCAPES n)'), "
+                "or let the function keep a copy or an index");
   }
 
   std::string spelled(const clang::Expr &e) const {
@@ -652,7 +693,8 @@ private:
   /// `argument`, a callable, is put in an object of `holder`, whose callers do
   /// not see what it keeps.
   void erased(const clang::Expr &argument, clang::QualType holder) {
-    const auto hidden = [&](const std::string &what, unsigned index) {
+    const auto hidden = [&](const std::string &what, unsigned index,
+                            const std::string &instead) {
       error(argument.getExprLoc(), rule::Escape,
             what + " keeps its parameter " + std::to_string(index + 1) +
                 ", and nothing that calls it through '" +
@@ -661,9 +703,11 @@ private:
                     .getCanonicalType()
                     .getAsString(ast.getPrintingPolicy()) +
                 "' sees that",
-            "let it keep a copy or an index; or take the callable as a "
-            "template parameter ('template <class F> void each(F &&f)') or as "
-            "a function pointer whose type says WEAVEC_ESCAPES");
+            !instead.empty()
+                ? instead
+                : "let it keep a copy or an index; or take the callable as a "
+                  "template parameter ('template <class F> void each(F &&f)') "
+                  "or as a function pointer whose type says WEAVEC_ESCAPES");
     };
     const clang::CXXRecordDecl *record =
         argument.getType().getNonReferenceType()->getAsCXXRecordDecl();
@@ -671,7 +715,8 @@ private:
       eachFunction(argument, [&](const clang::Expr &each) {
         if (const auto kept = keptOf(each);
             !kept.empty() && !said.contains(&each)) {
-          hidden(spelled(each), kept.front());
+          hidden(spelled(each), kept.front(),
+                 byValue(functionOf(each), kept.front()));
           said.insert(&each);
         }
       });
@@ -681,11 +726,9 @@ private:
         isLibrary(*record) ? nullptr : callOperator(record);
     if (function == nullptr)
       return;
-    for (unsigned i = 0; i < function->getNumParams(); ++i)
-      if (keepsParameter(*function, i, ast)) {
-        hidden(record->isLambda() ? "the lambda" : "the callable", i);
-        return;
-      }
+    if (const auto kept = keptBy(*function); !kept.empty())
+      hidden(record->isLambda() ? "the lambda" : "the callable", kept.front(),
+             byValue(function, kept.front()));
   }
 
   /// A call of the library that puts a callable in what hides it.

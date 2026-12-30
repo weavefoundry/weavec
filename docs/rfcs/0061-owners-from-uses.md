@@ -680,6 +680,22 @@ written by hand.
     this function reports the fact `spared` with the member, for the others, as
     it does `stepped` (amendment 49). Test:
     `test/Convert/linked-expressions.test`, an expression parser in three files.
+56. **The list that frees them all.** Where an entry is in a list by its use and
+    in a table by its key, both owned it by what was known, and the fix was a
+    choice. A loop that releases each block it finds along a list (`for (e =
+    c->newest; e; e = next) { next = e->next; entry_free(e); }`) says that the
+    list owns them: it comes before places that a block is only taken out of.
+    What a parameter that is a pointer to a place points to (`cache_drop(cache
+    *, entry **slot)`) is what the calls of a `static` function give it, so that
+    it is declared as they are. Test: `test/Convert/lru-by-key.c`.
+57. **A parameter whose address is given to an owner's.** `var_find(&vars,
+    name)`, where `var **var_find(var **head, …)` finds a place in a list and
+    `vars` is a parameter that the function only reads: the fix proposed was
+    `WEAVEC_OWNED` on `vars`, so that the function took the list from its
+    callers and released it, which compiled and was wrong. It is a choice now,
+    unless the function releases, stores or returns `vars` elsewhere: give the
+    function the address of the callers' pointer, or read the list with a
+    function that takes none. Test: `test/Safe/fix-lent-address.c`.
 
 ## Measured gates
 

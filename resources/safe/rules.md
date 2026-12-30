@@ -3028,13 +3028,15 @@ std::size_t submit(std::unique_ptr<Job> job) {
 }
 ```
 
-A member that you move out of is assigned again before the function returns. `std::exchange` does both:
+A string or a container that you move out of a member is assigned again before the function returns. `std::exchange` does both. A smart pointer needs nothing, since it is null after a move:
 
 ```cpp accepted
 struct Job { std::string name; };
 struct Queue {
   std::vector<Job> jobs;
+  std::unique_ptr<Job> next;
   std::vector<Job> take() { return std::exchange(jobs, {}); }
+  std::unique_ptr<Job> take_next() { return std::move(next); }
 };
 ```
 

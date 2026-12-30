@@ -21,5 +21,5 @@ void e() { char t[4] = "abc"; auto f = static_cast<plain>(keep); f(t); }
 void g(bool x, plain h) { char t[4] = "abc"; (x ? keep : h)(t); }
 // expected-error@+1 {{'keep' keeps its parameter 1, and the type of the pointer it is given to does not say so [weavec-safe:escape]}}
 void i(bool x, plain h) { char t[4] = "abc"; (x ? h : keep)(t); }
-// expected-error@+1 {{a borrow of 't' is stored in what a call keeps, which outlives it [weavec-safe:escape]}}
+// expected-error@+1 {{a borrow of 't' is stored in what the function it is given to keeps, which outlives it [weavec-safe:escape]}}
 void j() { char t[4] = "abc"; auto f = keep; f(t); }

@@ -846,6 +846,10 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
   EXPECT_FALSE(table.classIs("std::adopt_lock_t", "deferred"));
   EXPECT_TRUE(table.classIs("std::optional", "nullable"));
   EXPECT_FALSE(table.classIs("std::vector", "nullable"));
+  EXPECT_TRUE(table.classIs("std::unique_ptr", "empties"));
+  EXPECT_TRUE(table.classIs("std::shared_ptr", "empties"));
+  EXPECT_TRUE(table.classIs("std::weak_ptr", "empties"));
+  EXPECT_FALSE(table.classIs("std::optional", "empties"));
   EXPECT_TRUE(table.classIs("std::variant", "alternatives"));
   EXPECT_FALSE(table.classIs("std::tuple", "alternatives"));
   EXPECT_TRUE(table.classIs("std::tuple", "values"));

@@ -1642,10 +1642,10 @@ public:
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
-    if (record == nullptr || record->getDefinition() == nullptr ||
-        isLibrary(*record) || depth > 6)
-      return (record != nullptr && isLibrary(*record) && anyCallable(type)) ||
-             pointees(type, named);
+    if (record == nullptr || record->getDefinition() == nullptr || depth > 6)
+      return pointees(type, named);
+    if (isLibrary(*record))
+      return callables(type) || pointees(type, named);
     const auto member = [&](clang::QualType each) {
       if (!each->isReferenceType())
         return leadsTo(each, named, depth + 1);
@@ -1660,6 +1660,20 @@ public:
            llvm::all_of(record->fields(), [&](const clang::FieldDecl *field) {
              return member(field->getType());
            });
+  }
+
+  /// A callable of the library, or a container of those alone (amendment 221).
+  [[nodiscard]] bool callables(clang::QualType type, unsigned depth = 0) {
+    const auto *made =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    if (made == nullptr || !isLibrary(*made) || depth > 6)
+      return false;
+    return anyCallable(type) ||
+           (holdsErased(type) && !pureView(type) &&
+            llvm::all_of(typeArguments(*made), [&](clang::QualType each) {
+              return callables(each, depth + 1);
+            }));
   }
 
   /// `mayBorrowThrough`, but for the callables that a class of the program
@@ -1680,7 +1694,7 @@ public:
                 }));
       }
       const clang::CXXRecordDecl *of = type->getAsCXXRecordDecl();
-      return of != nullptr && !(isLibrary(*of) && anyCallable(type)) &&
+      return of != nullptr && !callables(type) &&
              hasPlace(*of, given, depth + 1);
     };
     const clang::CXXRecordDecl &defined = *record.getDefinition();
@@ -6126,6 +6140,12 @@ private:
     return false;
   }
 };
+
+/// RFC 0053, amendment 219: the parameters of `function`, objects given by
+/// reference, whose callables it copies where they outlive the call.
+llvm::SmallVector<unsigned, 2>
+copiesCallables(clang::ASTContext &ast, CxxKinds &kinds,
+                const clang::FunctionDecl &function);
 
 /// RFC 0053 amendment 83: whether `lambda`, which initializes `field` where it
 /// is declared, may be kept there though it captures the object. Reports one

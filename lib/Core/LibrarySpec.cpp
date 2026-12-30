@@ -1347,12 +1347,12 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "spawns" || clause == "checked" ||
                clause == "inserts" || clause == "caches" ||
                clause == "flattens" || clause == "apart" ||
-               clause == "nullable" || clause == "deferred" ||
-               clause == "consumes" || clause == "cut" || clause == "values" ||
-               clause == "texts" || clause == "formats" ||
-               clause == "context" || clause == "alternatives" ||
-               clause == "coroutine" || clause == "decays" ||
-               clause == "heap" || clause == "indexes" ||
+               clause == "nullable" || clause == "empties" ||
+               clause == "deferred" || clause == "consumes" ||
+               clause == "cut" || clause == "values" || clause == "texts" ||
+               clause == "formats" || clause == "context" ||
+               clause == "alternatives" || clause == "coroutine" ||
+               clause == "decays" || clause == "heap" || clause == "indexes" ||
                clause == "unhardened" || clause == "positions") {
       spec.traits.emplace(qualified, clause);
     } else if (clause == "guard") {

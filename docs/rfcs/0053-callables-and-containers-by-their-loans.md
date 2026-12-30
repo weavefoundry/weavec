@@ -3141,6 +3141,43 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      callers would have to follow what `take()` hands out. Tests
      `test/Safe/cxx-shared-pointers-to-views.cpp`,
      `cxx-shared-pointer-notes.cpp`.
+218. **An element with a pointer in it** (amends 197). A function that is given
+     a part of what its object owns, and is right for it by its body, was asked
+     for too much where the part holds a plain pointer (`Room *current;` in a
+     `User` of `users_`): a pointer in memory is a reference (RFC 0058), and
+     nothing is said of what it borrows. A class whose only borrows are such
+     members is as one that has none here. Test:
+     `test/Safe/cxx-rows-with-pointers.cpp`.
+219. **Callables that a function which callers do not see copies.** An object
+     with callables that use the caller's locals was refused as an argument of
+     every virtual function, though few keep them. The function that does is the
+     error now: one that is virtual, or that is given to a pointer to a
+     function, a `std::function` or a parameter of a template, and copies a
+     callable out of an object that it is given by reference to where it
+     outlives the call. Its note says to take the object by value, for which
+     callers answer, or `WEAVEC_ESCAPES`. A function that another file defines,
+     and that is called by its name, is taken to copy them, as before. Test:
+     `test/Safe/cxx-callables-copied-unseen.cpp`.
+220. **What a `std::function` calls may keep what it is given** (amends 208).
+     `f(options)`, where `f` is a `std::function` or a pointer to a function and
+     its parameter takes the callable, or the object that holds it, by value,
+     was taken for a call of what the file shows. What it calls may be any
+     function, one that stores its argument too: the callable then captures
+     nothing that ends before what the call may reach. The lambdas that a local
+     `std::function` is known to hold are looked at instead (amendment 213).
+     Test: `test/Safe/cxx-callables-given-to-hidden.cpp`.
+221. **What borrows from this object, in a parameter** (amends 126). A
+     polymorphic object shows no borrow (`std::unique_ptr<Command>`), so that a
+     member function that puts one made from `*this` into a parameter leaves its
+     callers with a borrow they do not know. It is `escape` where callers do not
+     see the body: in a virtual function, and in one that a header only
+     declares. So a call of such a function gives the parameter no borrow of the
+     object it is called on, and `for (auto &tool : tools)
+     tool->apply(document);` keeps nothing of `tool`. And a view that is given
+     to what a `std::function` or a pointer to a function calls is kept only in
+     what has a place for it by its type; a container of callables has none,
+     since a kept callable captures no view of a parameter. Tests:
+     `test/Safe/cxx-polymorphic-of-this.cpp`, `cxx-views-given-to-hidden.cpp`.
 
 ## Measured gates
 

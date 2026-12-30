@@ -86,6 +86,6 @@ void deduced() {
 // And a call through one that says so keeps what it is given.
 void called(Keep k) {
   int x = 1;
-// expected-error@+1 {{a borrow of 'x' is stored in what a call keeps, which outlives it [weavec-safe:escape]}}
+// expected-error@+1 {{a borrow of 'x' is stored in what the function it is given to keeps, which outlives it [weavec-safe:escape]}}
   k(&x);
 }

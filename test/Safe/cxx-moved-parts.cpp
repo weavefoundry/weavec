@@ -46,7 +46,7 @@ std::size_t a5(Node &n) {
   std::string &s = n.next->text;
   P m = std::move(n.next);
   m.reset();
-  return s.size(); // expected-error {{'s' points into 'm', which 'reset' may have changed [weavec-safe:stale-borrow]}} // expected-error {{'next' is left moved when the function returns [weavec-safe:owner-moved]}}
+  return s.size(); // expected-error {{'s' points into 'm', which 'reset' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t a6(std::vector<P> &v) {
   std::string &s = v[0]->text;
