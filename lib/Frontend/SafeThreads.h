@@ -13,6 +13,7 @@
 #ifndef WEAVEC_LIB_FRONTEND_SAFETHREADS_H
 #define WEAVEC_LIB_FRONTEND_SAFETHREADS_H
 
+#include "DeclOrder.h"
 #include "SafeCheckImpl.h"
 
 #include "clang/AST/Type.h"
@@ -199,9 +200,9 @@ struct GlobalFacts {
     PlaceUse how = PlaceUse::Reads;
     /// The locks of the file that are held there (`reading`: shared), and the
     /// flags that `pthread_once` was called with.
-    std::set<const clang::VarDecl *> held;
-    std::set<const clang::VarDecl *> reading;
-    std::set<const clang::VarDecl *> after;
+    DeclSet<const clang::VarDecl *> held;
+    DeclSet<const clang::VarDecl *> reading;
+    DeclSet<const clang::VarDecl *> after;
     /// No thread that the function knows of runs: `main`, before the first
     /// one and after the last.
     bool alone = false;
@@ -265,7 +266,7 @@ struct ThreadFacts {
     const clang::CallExpr *alone = nullptr;
     const clang::CallExpr *neither = nullptr;
   };
-  std::map<const clang::ParmVarDecl *, Given> given;
+  DeclMap<const clang::ParmVarDecl *, Given> given;
   /// §5: the calls that join a thread whose function returns a block, which
   /// they give whoever joins it.
   llvm::DenseSet<const clang::CallExpr *> giving;
@@ -274,63 +275,63 @@ struct ThreadFacts {
   llvm::DenseMap<const clang::ValueDecl *, const clang::Expr *> indexed;
   /// The parameters whose lock the function makes or destroys, and those whose
   /// locked members it changes, in what they point to.
-  std::set<const clang::ParmVarDecl *> makes;
-  std::set<const clang::ParmVarDecl *> writes;
+  DeclSet<const clang::ParmVarDecl *> makes;
+  DeclSet<const clang::ParmVarDecl *> writes;
   /// Amendment 28: the functions that give back a lock their caller holds.
-  std::set<const clang::FunctionDecl *> givesUp;
+  DeclSet<const clang::FunctionDecl *> givesUp;
   /// Those that the function releases: an owner's block is its alone.
-  std::set<const clang::ParmVarDecl *> releases;
+  DeclSet<const clang::ParmVarDecl *> releases;
   /// Those that are `WEAVEC_ESCAPES`: whether the function keeps the address
   /// anywhere but in the object itself (`q->tail = &q->head;`).
-  std::map<const clang::ParmVarDecl *, bool> keeps;
+  DeclMap<const clang::ParmVarDecl *, bool> keeps;
   std::size_t kept = 0;
   /// Those whose threads (their handles are in what they point to) it joins.
-  std::set<const clang::ParmVarDecl *> joins;
+  DeclSet<const clang::ParmVarDecl *> joins;
   /// The locked members that a function of the file changes while other threads
   /// may have the object.
-  std::map<const clang::FieldDecl *, clang::SourceLocation> changed;
+  DeclMap<const clang::FieldDecl *, clang::SourceLocation> changed;
   /// Amendment 23, of structs in a header: the members that are read without
   /// the lock, and the structs whose objects are shared though they have none.
-  std::map<const clang::FieldDecl *, clang::SourceLocation> unlocked;
-  std::map<const clang::RecordDecl *, clang::SourceLocation> loosened;
+  DeclMap<const clang::FieldDecl *, clang::SourceLocation> unlocked;
+  DeclMap<const clang::RecordDecl *, clang::SourceLocation> loosened;
   /// Amendment 28: those that the file only names, and shares.
-  std::map<const clang::RecordDecl *, clang::SourceLocation> assumed;
+  DeclMap<const clang::RecordDecl *, clang::SourceLocation> assumed;
   /// §7: what a function calls, and the globals (or functions of the library
   /// with a state of their own) that it uses and that are not safe to share.
   /// `through`: the types of the pointers it calls through.
   struct Reach {
-    std::set<const clang::FunctionDecl *> calls;
+    DeclSet<const clang::FunctionDecl *> calls;
     /// Those that `pthread_once` calls.
-    std::set<const clang::FunctionDecl *> firsts;
+    DeclSet<const clang::FunctionDecl *> firsts;
     std::set<std::string> through;
-    std::map<const clang::NamedDecl *, clang::SourceLocation> uses;
+    DeclMap<const clang::NamedDecl *, clang::SourceLocation> uses;
     /// The members it names, and the structs it uses as a whole.
-    std::set<const clang::Decl *> parts;
+    DeclSet<const clang::Decl *> parts;
     /// Amendment 31: the types whose objects it changes through a pointer (by
     /// the names the link knows them by).
     std::map<std::string, clang::SourceLocation> changes;
     bool safe = false;
   };
-  std::map<const clang::FunctionDecl *, Reach> reach;
+  DeclMap<const clang::FunctionDecl *, Reach> reach;
   /// The functions that threads run, each with where one is started.
-  std::map<const clang::FunctionDecl *, clang::SourceLocation> started;
+  DeclMap<const clang::FunctionDecl *, clang::SourceLocation> started;
   /// The functions given to `pthread_once`, by its flag.
-  std::map<const clang::VarDecl *, std::set<const clang::FunctionDecl *>> onces;
+  DeclMap<const clang::VarDecl *, DeclSet<const clang::FunctionDecl *>> onces;
   /// Those, and the functions that only they call.
-  std::set<const clang::FunctionDecl *> setsOnce;
-  std::map<const clang::VarDecl *, GlobalFacts> globals;
+  DeclSet<const clang::FunctionDecl *> setsOnce;
+  DeclMap<const clang::VarDecl *, GlobalFacts> globals;
   /// The locks that guard one of them.
-  std::set<const clang::VarDecl *> guarding;
+  DeclSet<const clang::VarDecl *> guarding;
 
   /// What holds at every call of a `static` function that is only called: the
   /// locks of the file, and that no thread runs.
   struct Entry {
-    std::set<const clang::VarDecl *> held;
+    DeclSet<const clang::VarDecl *> held;
     bool alone = false;
     bool operator==(const Entry &) const = default;
   };
-  std::map<const clang::FunctionDecl *, Entry> entries;
-  std::map<const clang::FunctionDecl *, std::vector<Entry>> calledWith;
+  DeclMap<const clang::FunctionDecl *, Entry> entries;
+  DeclMap<const clang::FunctionDecl *, std::vector<Entry>> calledWith;
   /// The locks that such a function takes and leaves to its caller, by their
   /// keys, or gives back that its caller took (`static void lock_all(void)`).
   struct Leaves {
@@ -344,27 +345,27 @@ struct ThreadFacts {
   };
   /// The functions that make or destroy a lock of the file, or the one in a
   /// global, with that global.
-  std::set<std::pair<const clang::FunctionDecl *, const clang::VarDecl *>>
+  DeclSet<std::pair<const clang::FunctionDecl *, const clang::VarDecl *>>
       fileMakes;
   /// The functions that use one of `globals`, and those that call them.
-  std::set<const clang::FunctionDecl *> wanted;
-  std::map<const clang::FunctionDecl *, Leaves> leaves;
-  std::map<const clang::FunctionDecl *, Leaves> left;
+  DeclSet<const clang::FunctionDecl *> wanted;
+  DeclMap<const clang::FunctionDecl *, Leaves> leaves;
+  DeclMap<const clang::FunctionDecl *, Leaves> left;
   /// After each function was looked at: whether what they show of one another
   /// has changed, and they are to be looked at again.
   bool advance();
 
   /// The functions whose address is taken, by their type.
-  std::map<std::string, std::set<const clang::FunctionDecl *>> taken;
+  std::map<std::string, DeclSet<const clang::FunctionDecl *>> taken;
   /// The functions that a thread may run, each with the one it starts with.
-  std::map<const clang::FunctionDecl *, const clang::FunctionDecl *> run;
+  DeclMap<const clang::FunctionDecl *, const clang::FunctionDecl *> run;
   /// Their `parts`.
-  std::set<const clang::Decl *> threadParts;
+  DeclSet<const clang::Decl *> threadParts;
   /// The structs whose lock guards something that stays with one thread, as
   /// they were reported.
-  std::set<const clang::RecordDecl *> checked;
+  DeclSet<const clang::RecordDecl *> checked;
   /// Those that a thread was given when it started.
-  std::set<const clang::RecordDecl *> sent;
+  DeclSet<const clang::RecordDecl *> sent;
 };
 
 /// `function` is `static`, and only called where the file shows it.

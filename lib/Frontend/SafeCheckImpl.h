@@ -15,6 +15,7 @@
 #ifndef WEAVEC_LIB_FRONTEND_SAFECHECKIMPL_H
 #define WEAVEC_LIB_FRONTEND_SAFECHECKIMPL_H
 
+#include "DeclOrder.h"
 #include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/SafeCheck.h"
 
@@ -727,7 +728,7 @@ struct OwnerSummary {
   std::set<std::vector<const clang::FieldDecl *>> nulls;
   /// Amendment 152: the links of the node it returns, which it took out as the
   /// last of its list, of which it knows nothing.
-  std::set<const clang::FieldDecl *> lasts;
+  DeclSet<const clang::FieldDecl *> lasts;
   /// The parameters below which an owner may still have its block when it
   /// returns (RFC 0061 §3).
   std::set<unsigned> keeps;
@@ -790,7 +791,7 @@ struct OwnerSummary {
     /// For a parameter that is an owner: the parameters and globals its block
     /// is below then (none: it was null); `lost`, that it may not be
     /// (amendment 50).
-    std::map<unsigned, std::set<const clang::VarDecl *>> kept;
+    std::map<unsigned, DeclSet<const clang::VarDecl *>> kept;
     /// Of those that are below what it returns, by their path from that, the
     /// places that own them (amendment 241).
     std::map<unsigned, std::set<std::vector<std::uintptr_t>>> made;
@@ -813,8 +814,8 @@ struct OwnerSummary {
   std::array<Outcome, 3> outcomes;
   /// The owners below what it gives each function as an owner (a parameter,
   /// by its index) that are null whenever it does (RFC 0061 amendment 4).
-  std::map<std::pair<const clang::FunctionDecl *, unsigned>,
-           std::set<std::vector<std::uintptr_t>>>
+  DeclMap<std::pair<const clang::FunctionDecl *, unsigned>,
+          std::set<std::vector<std::uintptr_t>>>
       given;
   /// The parameters that what it returns, other than null, is below on some
   /// path; `unlent`, on some path it is not known to be below any, or only
@@ -851,7 +852,7 @@ struct OwnerSummary {
 };
 /// RFC 0043 amendment 91: members of what a parameter points to: null,
 /// anything below it.
-using OwnerMembers = std::set<const clang::FieldDecl *>;
+using OwnerMembers = DeclSet<const clang::FieldDecl *>;
 /// A parameter that leads somewhere, and the member of what it points to that
 /// the way goes through first; `exact`, the way ends at the parameter's value.
 struct OwnerRoot {
@@ -979,7 +980,7 @@ class WholeObjects;
 struct OwnerSummaries {
   /// RFC 0043 amendment 253: whether what a function returns is a number that
   /// it computes from the numbers it is given, and from nothing else.
-  std::map<const clang::FunctionDecl *, bool> computes;
+  DeclMap<const clang::FunctionDecl *, bool> computes;
   /// The results of the function that is checked that the rules of `escape`
   /// found to point into its own storage, by their places.
   std::set<clang::SourceLocation> gone;
@@ -987,11 +988,11 @@ struct OwnerSummaries {
   bool escapes = false;
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
-  std::map<const clang::FunctionDecl *, OwnerSummary> of;
+  DeclMap<const clang::FunctionDecl *, OwnerSummary> of;
   /// RFC 0067: the calls that join a thread and get the block that it returns.
   llvm::DenseSet<const clang::CallExpr *> joins;
   /// The functions that give back a lock their caller holds.
-  std::set<const clang::FunctionDecl *> givesUp;
+  DeclSet<const clang::FunctionDecl *> givesUp;
   std::map<RunFunction, OwnerChanges> changes;
   /// What each may release (amendments 135 and 139).
   std::map<RunFunction, Releases> releases;
@@ -1003,7 +1004,7 @@ struct OwnerSummaries {
       passesLink;
   /// The members whose blocks go back to a function of the library other than
   /// `free`, by what the unit stores in them and how it releases that.
-  std::optional<std::map<const clang::FieldDecl *, llvm::StringRef>> families;
+  std::optional<DeclMap<const clang::FieldDecl *, llvm::StringRef>> families;
   /// RFC 0061 amendment 52: and the function of the program that does, with the
   /// first such call; null for one that takes more than the block, or that a
   /// pointer names.
@@ -1011,48 +1012,47 @@ struct OwnerSummaries {
     const clang::FunctionDecl *function = nullptr;
     const clang::CallExpr *call = nullptr;
   };
-  std::map<const clang::FieldDecl *, Releaser> releasers;
+  DeclMap<const clang::FieldDecl *, Releaser> releasers;
   /// The calls in a function's body that return a `void *`, and what each is
   /// converted to there (amendment 196).
-  std::map<const clang::FunctionDecl *,
-           llvm::DenseMap<const clang::CallExpr *, clang::QualType>>
+  DeclMap<const clang::FunctionDecl *,
+          llvm::DenseMap<const clang::CallExpr *, clang::QualType>>
       converted;
   /// Those that return only blocks that they made.
-  std::map<const clang::FunctionDecl *, bool> makes;
+  DeclMap<const clang::FunctionDecl *, bool> makes;
   /// The WEAVEC_BORROWED members that each, or what it calls, may store a
   /// pointer in that another member held (RFC 0041 amendment 37).
-  std::map<const clang::FunctionDecl *, std::set<const clang::FieldDecl *>>
-      mixes;
+  DeclMap<const clang::FunctionDecl *, DeclSet<const clang::FieldDecl *>> mixes;
   /// Whether each stores owners that it did not make below a parameter.
-  std::map<std::pair<const clang::FunctionDecl *, unsigned>, bool> gives;
+  DeclMap<std::pair<const clang::FunctionDecl *, unsigned>, bool> gives;
   /// What each returns, by the parameters it is below (amendment 91).
-  std::map<const clang::FunctionDecl *,
-           std::optional<std::map<unsigned, OwnerMembers>>>
+  DeclMap<const clang::FunctionDecl *,
+          std::optional<std::map<unsigned, OwnerMembers>>>
       returned;
   /// The members of what a parameter points to that the function names, and
   /// those that it gives it to do; null, it does more with it (amendment
   /// 103).
-  std::map<std::pair<const clang::FunctionDecl *, unsigned>,
-           std::optional<OwnerMembers>>
+  DeclMap<std::pair<const clang::FunctionDecl *, unsigned>,
+          std::optional<OwnerMembers>>
       touched;
   /// The same members, or, of a struct within, the member of that which it
   /// names (`n->link.previous`).
-  std::map<std::pair<const clang::FunctionDecl *, unsigned>, OwnerMembers>
+  DeclMap<std::pair<const clang::FunctionDecl *, unsigned>, OwnerMembers>
       touchedWithin;
   /// The members that a function of the file indexes, found when first asked
   /// for (amendment 104).
-  std::optional<std::set<const clang::ValueDecl *>> indexed;
+  std::optional<DeclSet<const clang::ValueDecl *>> indexed;
   unsigned depth = 0;
   /// How the functions of the file are used, found when first asked for.
   struct Uses {
     /// Those that something else than a call names (amendment 72).
-    std::set<const clang::FunctionDecl *> addressTaken;
+    DeclSet<const clang::FunctionDecl *> addressTaken;
     /// Those of which a caller goes on to give up the variable it gave as
     /// argument `i` (amendment 75): `if (add(l, n) != 0) free(n);`.
-    std::set<std::pair<const clang::FunctionDecl *, unsigned>> givenUpAfter;
+    DeclSet<std::pair<const clang::FunctionDecl *, unsigned>> givenUpAfter;
     /// The functions that call each.
-    std::map<const clang::FunctionDecl *,
-             llvm::SmallSetVector<const clang::FunctionDecl *, 4>>
+    DeclMap<const clang::FunctionDecl *,
+            llvm::SmallSetVector<const clang::FunctionDecl *, 4>>
         callers;
   };
   std::optional<Uses> uses;
@@ -1073,7 +1073,7 @@ struct OwnerSummaries {
   std::set<Taken> asking;
   /// Amendment 113: whether the annotated locals of a function borrow until
   /// the place they were read from is assigned.
-  std::map<const clang::FunctionDecl *, bool> borrowing;
+  DeclMap<const clang::FunctionDecl *, bool> borrowing;
   /// Amendment 233: what the rules say of a function that is given one object
   /// for both of two parameters: nothing, or its first error.
   struct Alike {

@@ -98,7 +98,7 @@ int captured(std::vector<int> values) {
   std::span<int> view(values);
   const auto next = [&] {
     values.push_back(1);
-    return view.size();
+    return view.size(); // expected-error {{'view' points into 'values', which 'push_back' may have changed [weavec-safe:stale-borrow]}}
   };
   next();
   return next(); // expected-error {{'next' was taken from 'values' before the call of 'next', which changes 'values' [weavec-safe:stale-borrow]}}

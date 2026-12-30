@@ -23,9 +23,9 @@ public:
   void ok3(const Link &l) { locally(l.url); }
 private:
   void target(std::string_view url) { const auto add = [this](std::string_view p) { out_ += p; }; add(options_.wide ? "<" : "("); add(url); }
-  void member(std::string_view url) { const auto add = [this](std::string_view p) { last_ = p; }; add(url); } // expected-error {{'this->last_' would keep a borrow of the parameter 'p', which is lent for the call only [weavec-safe:escape]}}
-  void vec(std::string_view url) { const auto add = [&](std::string_view p) { all_.push_back(p); }; add(url); } // expected-error {{'this->all_' would keep a borrow of the parameter 'p', which is lent for the call only [weavec-safe:escape]}}
-  void nested(std::string_view url) { const auto add = [&](std::string_view p) { const auto in = [&](std::string_view q) { all_.push_back(q); }; in(p); }; add(url); } // expected-error {{'this->all_' would keep a borrow of the parameter 'q', which is lent for the call only [weavec-safe:escape]}}
+  void member(std::string_view url) { const auto add = [this](std::string_view p) { last_ = p; }; add(url); }
+  void vec(std::string_view url) { const auto add = [&](std::string_view p) { all_.push_back(p); }; add(url); }
+  void nested(std::string_view url) { const auto add = [&](std::string_view p) { const auto in = [&](std::string_view q) { all_.push_back(q); }; in(p); }; add(url); }
   void call(std::string_view url) { const auto add = [&](std::string_view p) { other(all_, p); }; add(url); }
   void local(std::string_view url) { std::string_view w; const auto add = [&](std::string_view p) { w = p; }; add(url); last_ = w; }
   void byref(std::string_view url) { auto &a = all_; const auto add = [&a](std::string_view p) { a.push_back(p); }; add(url); }

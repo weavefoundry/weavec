@@ -21,7 +21,7 @@ public:
   Lexer(Reader &reader, std::string_view text, std::vector<std::string> &out)
       : reader_(reader), first_{reader.line()}, text_(text), out_(out) {}
   void advance() {
-    reader_.read();
+    reader_.read(); // expected-error {{'first_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}}
     current_ = Token{reader_.line(), 1};
   }
   void note() { out_.push_back("x"); }
@@ -32,7 +32,7 @@ public:
   }
   std::size_t other_text() {
     const std::string_view word = text_;
-    reader_.read();
+    reader_.read(); // expected-error {{'first_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}}
     advance();
     return word.size();
   }
@@ -48,18 +48,18 @@ public:
   }
   std::size_t direct() {
     const Token token = current_;
-    reader_.read();
+    reader_.read(); // expected-error {{'first_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}} expected-error {{'current_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}}
     return token.text.size(); // expected-error {{'token' points into 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}}
   }
   std::size_t made_with_it() {
     const std::string_view text = first_.text;
-    reader_.read();
+    reader_.read(); // expected-error {{'first_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}} expected-error {{'current_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}}
     return text.size(); // expected-error {{'text' points into 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}}
   }
   std::size_t loop() {
     std::size_t n = 0;
     for (const char c : current_.text) { // expected-error {{the loop over 'this->current_.text' continues after 'read' may have changed 'reader_' [weavec-safe:stale-borrow]}}
-      reader_.read();
+      reader_.read(); // expected-error {{'first_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}} expected-error {{'current_' keeps a borrow of 'reader_', which 'read' may have changed [weavec-safe:stale-borrow]}}
       n += c == 'x';
     }
     return n;

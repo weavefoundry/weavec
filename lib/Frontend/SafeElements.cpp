@@ -212,8 +212,8 @@ private:
   std::set<clang::VarDecl *> freed;
   /// Those that point into what is declared to hold references.
   std::set<clang::VarDecl *> refers;
-  std::set<const clang::VarDecl *> released;
-  std::map<const clang::VarDecl *, unsigned> values;
+  DeclSet<const clang::VarDecl *> released;
+  DeclMap<const clang::VarDecl *, unsigned> values;
   std::vector<std::pair<const clang::VarDecl *, clang::VarDecl *>> read;
 };
 

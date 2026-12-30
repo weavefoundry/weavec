@@ -23,6 +23,7 @@
 #ifndef WEAVEC_LIB_FRONTEND_SAFECXXKINDS_H
 #define WEAVEC_LIB_FRONTEND_SAFECXXKINDS_H
 
+#include "DeclOrder.h"
 #include "SafeCheckImpl.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -2024,7 +2025,7 @@ public:
                                     asWritten ? 1U : 0U);
     if (const auto found = referring.find(key); found != referring.end())
       return found->second;
-    std::set<std::pair<const clang::CXXRecordDecl *, bool>> seen;
+    DeclSet<std::pair<const clang::CXXRecordDecl *, bool>> seen;
     const bool answer = refersToAliased(type, seen, /*apart=*/false, 0);
     referring[key] = answer;
     return answer;
@@ -2036,7 +2037,7 @@ public:
   /// is a reference, as a pointer is: RFC 0068 amendment 6.)
   [[nodiscard]] bool
   refersToAliased(clang::QualType type,
-                  std::set<std::pair<const clang::CXXRecordDecl *, bool>> &seen,
+                  DeclSet<std::pair<const clang::CXXRecordDecl *, bool>> &seen,
                   bool apart, unsigned depth) {
     if (type->isPointerType() || type->isLValueReferenceType())
       return aliased(type->getPointeeType()->getAsCXXRecordDecl());
@@ -4993,7 +4994,7 @@ private:
   llvm::DenseSet<std::pair<const clang::Type *, unsigned>> visiting;
   bool assumed = false;
   /// (Nodes: what is asked while one is read may add others.)
-  std::map<const clang::CXXRecordDecl *, LockedClass> locks;
+  DeclMap<const clang::CXXRecordDecl *, LockedClass> locks;
 
   /// A question that holds of a class when it holds of something the class
   /// has (RFC 0053's D6 and D7): its settled answers, the classes being
@@ -5473,9 +5474,9 @@ private:
   Held mutables;
   Held selfCallers;
   /// (Nodes, so that a set stays where it is.)
-  std::map<const clang::CXXRecordDecl *, OwnFields> ownFields;
+  DeclMap<const clang::CXXRecordDecl *, OwnFields> ownFields;
   llvm::DenseMap<const clang::CXXRecordDecl *, bool> selfCaptures;
-  std::map<std::pair<const clang::CXXRecordDecl *, bool>, bool> selfStarts;
+  DeclMap<std::pair<const clang::CXXRecordDecl *, bool>, bool> selfStarts;
   Held programs;
   Held endings;
   Held uses;

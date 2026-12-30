@@ -26,6 +26,8 @@
 
 #include "SafeHoles.h"
 
+#include "DeclOrder.h"
+
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
@@ -65,7 +67,7 @@ enum class Way : std::uint8_t {
 struct State {
   std::set<std::pair<const clang::VarDecl *, Way>> names;
   /// The variables that point to what the link pointed to, or further on.
-  std::set<const clang::VarDecl *> onward;
+  DeclSet<const clang::VarDecl *> onward;
   /// Whether something that a function may be able to read leads to the node.
   bool shown = false;
 

@@ -22,6 +22,8 @@
 
 #include "SafePaths.h"
 
+#include "DeclOrder.h"
+
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
@@ -422,7 +424,7 @@ void PathTests::findAsked(const clang::CFG &graph) {
     all.flags.emplace(flag, 0);
   std::vector<Block> blocks(graph.getNumBlockIDs());
   asked.assign(graph.getNumBlockIDs(), {});
-  std::set<const clang::VarDecl *> returned;
+  DeclSet<const clang::VarDecl *> returned;
   for (const clang::CFGBlock *block : graph) {
     Block &own = blocks[block->getBlockID()];
     PathFacts left = all;

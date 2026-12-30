@@ -126,6 +126,16 @@ constexpr std::uintptr_t StepIndex = 2;
 /// §4: an implementation limit on the fields of a named place.
 constexpr unsigned MaxFields = 4;
 
+/// The order of steps: by where the fields are declared.
+static bool stepBefore(std::uintptr_t a, std::uintptr_t b) {
+  if (a <= StepIndex || b <= StepIndex)
+    return a < b;
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  return DeclOrder()(reinterpret_cast<const clang::Decl *>(a),
+                     reinterpret_cast<const clang::Decl *>(b));
+  // NOLINTEND(performance-no-int-to-ptr)
+}
+
 /// A place in memory: a variable and a path from it.
 struct Place {
   const clang::VarDecl *root = nullptr;
@@ -134,8 +144,8 @@ struct Place {
 
   bool operator<(const Place &other) const {
     if (root != other.root)
-      return std::less<>()(root, other.root);
-    return std::ranges::lexicographical_compare(path, other.path);
+      return DeclOrder()(root, other.root);
+    return std::ranges::lexicographical_compare(path, other.path, stepBefore);
   }
   bool operator==(const Place &other) const {
     return root == other.root && path == other.path;
@@ -661,15 +671,15 @@ namespace {
 struct Flow {
   bool reached = false;
   std::map<Place, OwnerState> owners;
-  std::map<const clang::VarDecl *, BorrowState> borrows;
+  DeclMap<const clang::VarDecl *, BorrowState> borrows;
   /// Amendment 21: what the `WEAVEC_BORROWED` fields of local structs hold,
   /// by the field's place; at a struct's place, what any of its fields may.
   std::map<Place, BorrowState> views;
   /// The pointer parameters a test found null, on every path here.
-  std::set<const clang::VarDecl *> nulls;
+  DeclSet<const clang::VarDecl *> nulls;
   /// Amendment 220: the parameters through which the function stored a pointer
   /// on every path here (null), or a call did with some of its results.
-  std::map<const clang::VarDecl *, const clang::CallExpr *> outs;
+  DeclMap<const clang::VarDecl *, const clang::CallExpr *> outs;
   /// Amendment 223: the places that outlive the function (of a global, or below
   /// a parameter) in which it stored a pointer to a local, or to what a local
   /// owns, on some path here, and in which nothing may have been stored since.
@@ -689,7 +699,7 @@ struct Flow {
   /// everything below a place a call could change.
   std::set<Place> emptied;
   /// Amendment 26: the integer locals that hold what a call returned.
-  std::map<const clang::VarDecl *, const clang::CallExpr *> results;
+  DeclMap<const clang::VarDecl *, const clang::CallExpr *> results;
   /// RFC 0064 amendment 11: what a local says of the result of a call: `bool
   /// last = --p->refs == 0;`.
   struct Verdict {
@@ -698,7 +708,7 @@ struct Flow {
     std::int64_t against = 0;
     bool operator==(const Verdict &other) const = default;
   };
-  std::map<const clang::VarDecl *, Verdict> verdicts;
+  DeclMap<const clang::VarDecl *, Verdict> verdicts;
   /// Amendment 60: the member whose block the last thing that happened to any
   /// owner stored in another place, where it still is.
   std::optional<Place> stored;
@@ -714,19 +724,19 @@ struct Flow {
   std::optional<Unnamed> unnamed;
   /// Amendment 115: pairs of locals of which one at most owns a block:
   /// `while (a && b)` has ended.
-  std::set<std::pair<const clang::VarDecl *, const clang::VarDecl *>> either;
+  DeclSet<std::pair<const clang::VarDecl *, const clang::VarDecl *>> either;
   /// Amendment 116: the local whose object has the owner that took the block
   /// of a local (`t->next = b;`: `t`, by `b`), while no owner took another
   /// since: nothing inside that block holds the object.
-  std::map<const clang::VarDecl *, const clang::VarDecl *> holders;
+  DeclMap<const clang::VarDecl *, const clang::VarDecl *> holders;
   /// Amendment 225: of a local that has a block: the locals that do not point
   /// into it (`odd = &a->next; a = a->next;`), as `BorrowState::above` says of
   /// one that borrows.
-  std::map<const clang::VarDecl *, llvm::SmallVector<const clang::VarDecl *, 2>>
+  DeclMap<const clang::VarDecl *, llvm::SmallVector<const clang::VarDecl *, 2>>
       outside;
   /// Amendment 121: the owner's place that a local was read from, while
   /// nothing was stored in memory since: a test of the one is of the other.
-  std::map<const clang::VarDecl *, Place> copies;
+  DeclMap<const clang::VarDecl *, Place> copies;
   /// Amendment 213: owners in blocks that the function does not name, by the
   /// text that reaches them (`(*root)->left`, with `root` a walker), which it
   /// found null, while nothing was stored that they may be.
@@ -743,17 +753,17 @@ struct Flow {
 
     bool operator==(const Walk &other) const = default;
   };
-  std::map<std::pair<const clang::VarDecl *, const clang::VarDecl *>, Walk>
+  DeclMap<std::pair<const clang::VarDecl *, const clang::VarDecl *>, Walk>
       walks;
   /// Amendment 132: the local that a local is a copy of (`m = n;`): a call
   /// that releases what one points to releases what the other does.
-  std::map<const clang::VarDecl *, const clang::VarDecl *> names;
+  DeclMap<const clang::VarDecl *, const clang::VarDecl *> names;
   /// Amendment 243: pairs of locals that a test found to point to two objects
   /// (`if (first != n)`), while each has the value it had then.
-  std::set<std::pair<const clang::VarDecl *, const clang::VarDecl *>> unlike;
+  DeclSet<std::pair<const clang::VarDecl *, const clang::VarDecl *>> unlike;
   /// Amendment 245: the pairs of locals that may point into one block (`best =
   /// n;`, until `n = n->next`), where one is above the other.
-  std::set<std::pair<const clang::VarDecl *, const clang::VarDecl *>> level;
+  DeclSet<std::pair<const clang::VarDecl *, const clang::VarDecl *>> level;
   /// RFC 0064 §2: the shares that the function has counted and no owner has
   /// taken yet, by how it names the pointer.
   struct Counted {
@@ -1269,7 +1279,7 @@ joinEither(Flow &into, const Flow &from,
     return flow.either.contains(pair) || none(flow, absent, pair.first) ||
            none(flow, absent, pair.second);
   };
-  std::set<Pair> both;
+  DeclSet<Pair> both;
   for (const Pair &pair : into.either)
     if (holds(from, absentFrom, pair))
       both.insert(pair);
@@ -1360,7 +1370,7 @@ join(Flow &into, const Flow &from,
            local != side.owners.end() &&
            (local->second.bits & ~(StateNull | StateHolds)) == 0;
   };
-  std::map<const clang::VarDecl *, bool> elseNull;
+  DeclMap<const clang::VarDecl *, bool> elseNull;
   for (const auto &[variable, borrow] : into.borrows)
     if (!from.borrows.contains(variable))
       elseNull[variable] =
@@ -1922,7 +1932,7 @@ private:
   const clang::FunctionDecl *caller = nullptr;
   llvm::DenseSet<const clang::Expr *> called;
   /// The arguments each variable was, in the function so far.
-  std::map<const clang::VarDecl *, std::vector<Argument>> given;
+  DeclMap<const clang::VarDecl *, std::vector<Argument>> given;
   std::vector<std::pair<Argument, Argument>> handed;
 
   [[nodiscard]] static const clang::VarDecl *localOf(const clang::Expr *value) {
@@ -1943,6 +1953,7 @@ private:
 };
 
 /// The checker for one function.
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding): by what they say.
 class Ownership {
 public:
   Ownership(clang::ASTContext &ast, const clang::FunctionDecl &function,
@@ -2198,10 +2209,12 @@ private:
       return found.fine;
     };
     for (clang::DeclRefExpr *each : named)
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
       each->setDecl(const_cast<clang::ParmVarDecl *>(one));
     if (!reads(Kept::Joined))
       std::ignore = reads(Kept::Apart);
     for (clang::DeclRefExpr *each : named)
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
       each->setDecl(const_cast<clang::ParmVarDecl *>(other));
     return summaries.alike[{&of, changed, read}] = std::move(found);
   }
@@ -2389,26 +2402,26 @@ private:
     const clang::VarDecl *prior = nullptr;
     const clang::FieldDecl *link = nullptr;
   };
-  std::map<const clang::VarDecl *, Trail> trails;
+  DeclMap<const clang::VarDecl *, Trail> trails;
   /// Amendment 174: the same of a local that is no owner, `next`, which `cur`
   /// goes on to: where its block is.
-  std::map<const clang::VarDecl *, Trail> onward;
+  DeclMap<const clang::VarDecl *, Trail> onward;
   /// Amendment 174: `victim = cur;`, where `cur` goes on and `victim` is
   /// released: the locals like `victim`, each with its `cur`.
-  std::map<const clang::VarDecl *, const clang::VarDecl *> victims;
+  DeclMap<const clang::VarDecl *, const clang::VarDecl *> victims;
   /// `victim->next`, which the function need not write.
-  std::map<std::pair<const clang::VarDecl *, const clang::FieldDecl *>,
-           const clang::Expr *>
+  DeclMap<std::pair<const clang::VarDecl *, const clang::FieldDecl *>,
+          const clang::Expr *>
       madeLinks;
   /// `cur->next` once that block was given to a place, as a local that is given
   /// it before: `cur = cur->next;` then goes on to where the block is.
-  std::map<const clang::VarDecl *, const clang::VarDecl *> goesTo;
+  DeclMap<const clang::VarDecl *, const clang::VarDecl *> goesTo;
   /// What the assignment that runs says of them, once it is done.
   llvm::SmallVector<std::pair<const clang::VarDecl *, Behind>, 2> goneOn;
   llvm::DenseSet<const clang::VarDecl *> priors;
   /// Amendment 133: the locals that are given another one, which then walks
   /// on, each with that one.
-  std::set<std::pair<const clang::VarDecl *, const clang::VarDecl *>> pairs;
+  DeclSet<std::pair<const clang::VarDecl *, const clang::VarDecl *>> pairs;
   /// While the slot of a block is assigned: a place below the slot is one
   /// below the local that takes the block (`l->head = l->head->next;`).
   std::optional<std::pair<Place, Place>> standing;
@@ -5254,7 +5267,7 @@ private:
           (!block->getType()->isPointerType() &&
            !block->getType()->isRecordType()))
         return;
-      std::set<const clang::Decl *> own;
+      DeclSet<const clang::Decl *> own;
       for (const clang::Stmt *inner : block->getSubStmt()->body())
         if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(inner))
           own.insert(declared->decl_begin(), declared->decl_end());
@@ -7043,8 +7056,9 @@ private:
                             const clang::Expr *value) {
         const clang::VarDecl *from =
             value == nullptr ? nullptr : variableOf(value->IgnoreParenCasts());
-        const clang::VarDecl *other =
-            into == node ? from : (from == node ? into : nullptr);
+        const clang::VarDecl *other = into == node ? from : into;
+        if (into != node && from != node)
+          return;
         if (other == nullptr || other == node || !other->hasLocalStorage() ||
             llvm::isa<clang::ParmVarDecl>(other) ||
             !ownerLocals.contains(other) || isOwnerType(other->getType()) ||
@@ -7832,7 +7846,7 @@ private:
   [[nodiscard]] bool leadsTo(clang::QualType type,
                              const clang::RecordDecl *record) const {
     // What to look at, and whether it stands in such a block.
-    std::set<std::pair<const clang::RecordDecl *, bool>> seen;
+    DeclSet<std::pair<const clang::RecordDecl *, bool>> seen;
     llvm::SmallVector<std::pair<clang::QualType, bool>, 8> left = {
         {type, false}};
     while (!left.empty()) {
@@ -9159,14 +9173,14 @@ private:
   /// RFC 0041 amendment 37: the WEAVEC_BORROWED members in which `call` may
   /// store what another member held, by the bodies that the unit has: a
   /// function of another file is taken to keep them apart.
-  const std::set<const clang::FieldDecl *> &
+  const DeclSet<const clang::FieldDecl *> &
   mixedBy(const clang::CallExpr &call) {
-    static const std::set<const clang::FieldDecl *> None;
+    static const DeclSet<const clang::FieldDecl *> None;
     const clang::FunctionDecl *definition = definitionOf(call);
     if (definition == nullptr)
       return None;
     const auto [known, first] = summaries.mixes.try_emplace(definition);
-    std::set<const clang::FieldDecl *> &mixed = known->second;
+    DeclSet<const clang::FieldDecl *> &mixed = known->second;
     if (!first)
       return mixed;
     llvm::SmallVector<const clang::FunctionDecl *, 8> left = {definition};
@@ -9233,7 +9247,7 @@ private:
   /// what one of its fields holds in another one.
   void shareViews(Flow &flow, const Located &given,
                   const clang::CallExpr &call) {
-    const std::set<const clang::FieldDecl *> &mixed = mixedBy(call);
+    const DeclSet<const clang::FieldDecl *> &mixed = mixedBy(call);
     if (mixed.empty())
       return;
     std::vector<Place> fields;
@@ -10613,22 +10627,22 @@ private:
         gone = "released";
       else if (givesShare(state.cause))
         gone = "given up";
+      std::string note = gone +
+                         " here; use it before this, or keep what you need "
+                         "from it in a local first";
+      if (releasedAgain(state, at))
+        note = takesNote(state, at, spelled);
+      else if (keptUntested(flow, located, state))
+        note = cat("it is kept in what '",
+                   calleeName(*llvm::cast<clang::CallExpr>(state.cause)),
+                   "' returned, or gone if that is null: test the result "
+                   "first");
       error(at->getExprLoc(), rule::OwnerMoved,
             (spelled == name ? "'" + name + "' is used after it "
                              : "'" + spelled + "' is '" + name + "', which ") +
                 (maybe ? "may have been " : "was ") +
                 described(state.how, state.cause),
-            locationOf(state.cause),
-            releasedAgain(state, at) ? takesNote(state, at, spelled)
-            : keptUntested(flow, located, state)
-                ? cat("it is kept in what '",
-                      calleeName(*llvm::cast<clang::CallExpr>(state.cause)),
-                      "' returned, or gone if that is null: test the result "
-                      "first")
-                : gone +
-                      " here; use it before this, or keep what you need from "
-                      "it in a local first",
-            std::move(wanted));
+            locationOf(state.cause), note, std::move(wanted));
     } else {
       return;
     }
@@ -22197,7 +22211,7 @@ private:
   /// Amendment 133: finds `pairs`: `parent = at;`, where `at` goes on through
   /// a member of what it points to.
   void findPairs(const clang::Stmt *body) {
-    std::set<std::pair<const clang::VarDecl *, const clang::VarDecl *>> given;
+    DeclSet<std::pair<const clang::VarDecl *, const clang::VarDecl *>> given;
     llvm::DenseSet<const clang::VarDecl *> steps;
     forEachStatement(body, [&](const clang::Stmt *each) {
       const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
@@ -22939,7 +22953,7 @@ private:
     const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(by);
     // (Amendment 225: `rest = at->next; at->next = NULL;`: what pointed into
     // the block that `rest` has now points there still, or to where it was.)
-    std::map<const clang::VarDecl *, BorrowState> followers;
+    DeclMap<const clang::VarDecl *, BorrowState> followers;
     if (nodeAt(destination.place) && !ast.getLangOpts().CPlusPlus)
       for (const auto &[variable, borrow] : flow.borrows)
         if (!borrow.ended && !ownerLocals.contains(variable) && !borrow.slot &&
@@ -24107,10 +24121,10 @@ private:
           forgetHolder(flow, local);
         // (An owner in memory takes a block, or a struct with some does: what
         // was known before the store is not after it.)
-        const std::map<const clang::VarDecl *, const clang::VarDecl *> before =
+        const DeclMap<const clang::VarDecl *, const clang::VarDecl *> before =
             local == nullptr && !givesNoBlock(*binary)
                 ? flow.holders
-                : std::map<const clang::VarDecl *, const clang::VarDecl *>();
+                : DeclMap<const clang::VarDecl *, const clang::VarDecl *>();
         const std::set<Place> apart = belowTaken(flow, *binary);
         const std::map<Place, OwnerState> holes = holesIn(flow, *binary);
         fillHole(flow, *binary);
@@ -27600,7 +27614,7 @@ private:
              variableOf(member->getBase()->IgnoreParenImpCasts()) == &node;
     };
     // The locals that have what the link had.
-    std::map<const clang::VarDecl *, unsigned> saved;
+    DeclMap<const clang::VarDecl *, unsigned> saved;
     forEachStatement(of.getBody(), [&](const clang::Stmt *each) {
       if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each)) {
         for (const clang::Decl *decl : declared->decls())
@@ -28292,7 +28306,7 @@ private:
   llvm::SmallPtrSet<const clang::VarDecl *, 4> stayed;
   /// Amendment 245: of `next`, for `next = n->next; list_remove(l, n);`, which
   /// is where `n` was: the locals that `n` was below.
-  std::map<const clang::VarDecl *, llvm::SmallVector<const clang::VarDecl *, 2>>
+  DeclMap<const clang::VarDecl *, llvm::SmallVector<const clang::VarDecl *, 2>>
       stayBelow;
 
   template <typename ArgumentT>
@@ -29498,9 +29512,9 @@ private:
   /// function returns, if it does nothing with owners but to store them below
   /// parameters and globals (a walk to a link, `*at = n;`): no path of the
   /// flow has to say which link it is. Empty if that is not so.
-  [[nodiscard]] std::set<const clang::VarDecl *>
+  [[nodiscard]] DeclSet<const clang::VarDecl *>
   onlyStores(const clang::ParmVarDecl &parameter) {
-    std::set<const clang::VarDecl *> below;
+    DeclSet<const clang::VarDecl *> below;
     if (ast.getLangOpts().CPlusPlus || !isOwnerType(parameter.getType()) ||
         reassigned.contains(&parameter) || addressed.contains(&parameter) ||
         function.getReturnType()->isPointerType() ||
@@ -29692,7 +29706,7 @@ private:
       lose();
       return;
     }
-    std::set<const clang::VarDecl *> roots;
+    DeclSet<const clang::VarDecl *> roots;
     const clang::VarDecl *given =
         value != nullptr && isOwnerType(function.getReturnType())
             ? variableOf(value->IgnoreParenCasts())
@@ -30260,7 +30274,7 @@ private:
   keptBelowOthers(Flow &flow, const clang::CallExpr &call, unsigned i) {
     const OwnerSummary &callee = summaryOf(call);
     unsigned with = 0;
-    std::set<const clang::VarDecl *> roots;
+    DeclSet<const clang::VarDecl *> roots;
     for (const auto &[k, outcome] : llvm::enumerate(callee.outcomes)) {
       const auto kept = outcome.kept.find(i);
       if (outcome.seen && kept == outcome.kept.end())
@@ -30287,7 +30301,7 @@ private:
   /// function that `call` calls, or globals.
   std::optional<BorrowState>
   borrowBelow(Flow &flow, const clang::CallExpr &call,
-              const std::set<const clang::VarDecl *> &roots) {
+              const DeclSet<const clang::VarDecl *> &roots) {
     BorrowState borrow;
     bool empty = false;
     for (const clang::VarDecl *root : roots) {
@@ -33353,6 +33367,7 @@ private:
                    const std::vector<Flow> &in) {
     const clang::CFGBlock &exit = graph->getExit();
     atBlock = &block;
+    const llvm::SaveAndRestore<const Flow *> restored(here);
     transferBlock(block, flow);
     unsigned toExit = 0;
     bool exits = false;
@@ -33479,6 +33494,7 @@ private:
     // False if there are too many ways.
     const auto pass = [&](const clang::CFGBlock *block, Flow out,
                           std::vector<std::vector<Flow>> &into, Along round) {
+      const llvm::SaveAndRestore<const Flow *> restored(here);
       transferBlock(*block, out);
       for (const auto &[successor, adjacent] :
            llvm::enumerate(block->succs())) {
@@ -33641,6 +33657,7 @@ private:
     // What `flow`, at the start of `block`, leaves for the blocks after it.
     const auto pass = [&](const clang::CFGBlock *block, Flow out,
                           std::vector<Flow> &into, Along round) {
+      const llvm::SaveAndRestore<const Flow *> restored(here);
       transferBlock(*block, out);
       unsigned index = 0;
       for (const clang::CFGBlock::AdjacentBlock &adjacent : block->succs()) {
@@ -33792,7 +33809,7 @@ const clang::FieldDecl *steppedField(const clang::Stmt &statement) {
 void reportObjects(clang::ASTContext &ast, FixPlanner &fixes) {
   const auto report = [&](clang::QualType type, bool zeroed) {
     std::vector<clang::QualType> left = {type};
-    std::set<const clang::RecordDecl *> seen;
+    DeclSet<const clang::RecordDecl *> seen;
     while (!left.empty()) {
       clang::QualType each = left.back();
       left.pop_back();

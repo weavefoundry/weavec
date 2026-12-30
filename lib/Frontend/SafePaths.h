@@ -13,6 +13,8 @@
 #ifndef WEAVEC_LIB_FRONTEND_SAFEPATHS_H
 #define WEAVEC_LIB_FRONTEND_SAFEPATHS_H
 
+#include "DeclOrder.h"
+
 #include "clang/Analysis/CFG.h"
 
 #include "llvm/ADT/FoldingSet.h"
@@ -42,7 +44,7 @@ namespace weavec::frontend {
 /// that a `?:`, a `&&` or a `||` which is tested has.
 struct PathFacts {
   std::map<unsigned, bool> tests;
-  std::map<const clang::VarDecl *, std::int64_t> flags;
+  DeclMap<const clang::VarDecl *, std::int64_t> flags;
   std::map<const clang::Expr *, std::int64_t> choices;
   bool operator==(const PathFacts &) const = default;
 };
@@ -153,7 +155,7 @@ private:
   /// before what they read may have changed.
   struct Asked {
     std::set<unsigned> tests;
-    std::set<const clang::VarDecl *> flags;
+    DeclSet<const clang::VarDecl *> flags;
   };
   std::vector<Asked> asked;
 };

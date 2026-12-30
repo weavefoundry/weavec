@@ -61,7 +61,7 @@ struct Lines {
 };
 std::size_t of_reader(Lines &lines) {
   const std::string_view now = lines.now;
-  lines.reader.read();
+  lines.reader.read(); // expected-error {{'lines.now' keeps a borrow of 'lines.reader', which 'read' may have changed [weavec-safe:stale-borrow]}}
   return now.size(); // expected-error {{'now' points into 'lines.reader', which 'read' may have changed [weavec-safe:stale-borrow]}}
 }
 // Or a function that is given one.
@@ -76,12 +76,12 @@ void next(Plain &plain) {
 }
 std::size_t of_reader(Plain &plain) {
   const std::string_view now = plain.now;
-  plain.reader.read();
+  plain.reader.read(); // expected-error {{'plain.now' keeps a borrow of 'plain.reader', which 'read' may have changed [weavec-safe:stale-borrow]}}
   return now.size(); // expected-error {{'now' points into 'plain.reader', which 'read' may have changed [weavec-safe:stale-borrow]}}
 }
 std::size_t of_name(Plain &plain) {
   const std::string_view name = plain.name;
-  plain.reader.read();
+  plain.reader.read(); // expected-error {{'plain.now' keeps a borrow of 'plain.reader', which 'read' may have changed [weavec-safe:stale-borrow]}}
   return name.size();
 }
 std::size_t lines(Reader &reader) {

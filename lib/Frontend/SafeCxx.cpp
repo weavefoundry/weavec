@@ -3470,8 +3470,8 @@ public:
         early(report == nullptr) {}
 
   /// The parameters whose addresses the function keeps, nothing else.
-  std::set<const clang::ParmVarDecl *> keptParameters() {
-    std::set<const clang::ParmVarDecl *> found;
+  DeclSet<const clang::ParmVarDecl *> keptParameters() {
+    DeclSet<const clang::ParmVarDecl *> found;
     collected = &found;
     run();
     collected = nullptr;
@@ -3662,19 +3662,19 @@ private:
   LocalValues assigned;
   std::set<std::pair<Origin, unsigned>> reported;
   /// Where `keptParameters` keeps what it finds.
-  std::set<const clang::ParmVarDecl *> *collected = nullptr;
+  DeclSet<const clang::ParmVarDecl *> *collected = nullptr;
   /// What `keptBy` found in the bodies it read: `done` in full, `read` in
   /// the round that is `running`.
   struct Bodies {
-    std::map<const clang::FunctionDecl *, std::set<const clang::ParmVarDecl *>>
+    DeclMap<const clang::FunctionDecl *, DeclSet<const clang::ParmVarDecl *>>
         kept;
-    std::set<const clang::FunctionDecl *> done;
-    std::set<const clang::FunctionDecl *> read;
+    DeclSet<const clang::FunctionDecl *> done;
+    DeclSet<const clang::FunctionDecl *> read;
     /// What `returnedBy` found.
-    std::map<const clang::FunctionDecl *, std::set<Origin>> returned;
+    DeclMap<const clang::FunctionDecl *, std::set<Origin>> returned;
     /// What `makes` found.
-    std::map<const clang::FunctionDecl *,
-             std::vector<const clang::CXXConstructorDecl *>>
+    DeclMap<const clang::FunctionDecl *,
+            std::vector<const clang::CXXConstructorDecl *>>
         made;
     bool running = false;
     bool grew = false;
@@ -4094,9 +4094,9 @@ private:
   /// from its body
   /// and those of the functions it calls: again, for ones that call each
   /// other, until nothing more is found.
-  const std::set<const clang::ParmVarDecl *> &
+  const DeclSet<const clang::ParmVarDecl *> &
   keptBy(const clang::FunctionDecl &definition) {
-    std::set<const clang::ParmVarDecl *> &found = bodies->kept[&definition];
+    DeclSet<const clang::ParmVarDecl *> &found = bodies->kept[&definition];
     if (bodies->done.contains(&definition) ||
         !bodies->read.insert(&definition).second)
       return found;

@@ -490,7 +490,7 @@ public:
   }
 
 private:
-  using State = std::map<const clang::VarDecl *, Where>;
+  using State = DeclMap<const clang::VarDecl *, Where>;
 
   clang::ASTContext &ast;
   const clang::FunctionDecl &function;

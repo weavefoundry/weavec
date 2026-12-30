@@ -88,8 +88,8 @@ struct Origin {
   /// which other pointers may lead to.
   bool aliased = false;
   /// The variables it starts at, or may lead to through what is there.
-  std::set<const clang::VarDecl *> globals;
-  std::set<const clang::VarDecl *> locals;
+  DeclSet<const clang::VarDecl *> globals;
+  DeclSet<const clang::VarDecl *> locals;
   std::set<unsigned> parameters;
 
   void add(const Origin &other) {
@@ -132,7 +132,7 @@ struct Facts {
   bool globals = false;
   std::set<unsigned> parameters;
   /// The globals it reads, and those its callees do (`unknown`: any).
-  std::set<const clang::VarDecl *> named;
+  DeclSet<const clang::VarDecl *> named;
   bool unknown = false;
   /// What the pointers that they read out of memory point to.
   std::uint64_t reads = 0;
@@ -306,18 +306,18 @@ private:
     std::vector<const clang::Expr *> returned;
     /// What each local pointer is given; and each local struct or array, for
     /// the pointers in it.
-    std::map<const clang::VarDecl *, std::vector<const clang::Expr *>> values;
+    DeclMap<const clang::VarDecl *, std::vector<const clang::Expr *>> values;
     /// The locals in which something else may put a pointer.
     llvm::SmallPtrSet<const clang::VarDecl *, 8> addressed;
     llvm::SmallPtrSet<const clang::VarDecl *, 8> filled;
     /// The globals it names, and whether it calls what no contract says.
-    std::set<const clang::VarDecl *> globals;
+    DeclSet<const clang::VarDecl *> globals;
     std::uint64_t reads = 0;
     /// The locals a pointer to which, or to whose block, was stored.
-    std::set<const clang::VarDecl *> escaped;
+    DeclSet<const clang::VarDecl *> escaped;
     /// The locals that are read after their block was given to an owner that
     /// was reached through a reference, or to a callee, which may do so.
-    std::set<const clang::VarDecl *> shared;
+    DeclSet<const clang::VarDecl *> shared;
     /// For each operation: the locals that are read after it, and the values
     /// of the same expression that were computed before it.
     std::map<const clang::Expr *, std::vector<const clang::VarDecl *>> live;
@@ -335,8 +335,8 @@ private:
   TypeMarks &marks;
   /// Every body is known.
   bool whole = false;
-  std::map<const clang::FunctionDecl *, Body> bodies;
-  std::map<const clang::FunctionDecl *, Facts> facts;
+  DeclMap<const clang::FunctionDecl *, Body> bodies;
+  DeclMap<const clang::FunctionDecl *, Facts> facts;
   std::map<Purpose, std::uint64_t> placed;
   std::map<const void *, Reach> reaches;
   /// Amendment 5: known once every body is.
@@ -453,7 +453,7 @@ private:
   /// owner it is given owns.
   [[nodiscard]] bool mayRead(const clang::CallExpr &call,
                              const clang::Type *pointee);
-  using Walked = std::set<std::pair<const clang::RecordDecl *, bool>>;
+  using Walked = DeclSet<std::pair<const clang::RecordDecl *, bool>>;
   [[nodiscard]] bool ownerIn(clang::QualType type, const clang::Type *pointee,
                              bool owned, Walked &seen) const;
   void decideLeft();
@@ -1570,7 +1570,7 @@ void UnfollowedChanges::Impl::order(Body &body) {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
   const clang::ParentMap parents(
       const_cast<clang::Stmt *>(body.function->getBody()));
-  using Variables = std::set<const clang::VarDecl *>;
+  using Variables = DeclSet<const clang::VarDecl *>;
   Variables always;
   for (const clang::VarDecl *variable : body.addressed)
     if (holds(variable))
@@ -2107,7 +2107,7 @@ void UnfollowedChanges::Impl::decide() {
 /// §4: what a global of the unit may lead to, and what the references of its
 /// structs do, for the units that cannot see them.
 void UnfollowedChanges::Impl::reachable() {
-  std::set<const clang::VarDecl *> globals;
+  DeclSet<const clang::VarDecl *> globals;
   for (const auto &[function, body] : bodies)
     globals.insert(body.globals.begin(), body.globals.end());
   std::map<std::uint64_t, SafeUnit::Leads> leads;

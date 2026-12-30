@@ -3072,6 +3072,14 @@ conversion agents reported (S7). They override the body.
      what they read, as for an index that is written out. A function that reads
      a global, a `static` local or memory is as before: the index goes into a
      local. Test: `test/Safe/ownership-computed-index.c`.
+254. **Declarations in the order of the source.** (2026-12-30) The flow kept its
+     places and variables in maps ordered by address, and some rules take the
+     first that fits: which of two locals that hold a block took it when the
+     place was assigned depended on where the compiler had allocated them. One
+     test had one error on Linux and another on macOS. They are ordered by where
+     they are declared now (`lib/Frontend/DeclOrder.h`), and so are the maps of
+     the other rules. The tests' programs give the same errors under an
+     allocator that places blocks at random.
 
 ## Measured gates
 

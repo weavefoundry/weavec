@@ -360,7 +360,7 @@ private:
   const clang::SourceManager &sources;
   const Report &report;
   FixPlanner *fixes;
-  std::set<const clang::Decl *> attributed;
+  DeclSet<const clang::Decl *> attributed;
   std::set<std::string> said;
 
   void unsequenced(clang::SourceLocation at) {

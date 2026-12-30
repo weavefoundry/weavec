@@ -655,7 +655,7 @@ struct Lend {
   /// The lent struct.
   const clang::VarDecl *holder = nullptr;
   /// The pointers that lead elsewhere since.
-  std::set<const clang::VarDecl *> elsewhere;
+  DeclSet<const clang::VarDecl *> elsewhere;
   /// Only read by the thread, which is given it.
   bool lookedAt = false;
   const clang::CallExpr *by = nullptr;
@@ -692,27 +692,27 @@ struct Loan {
 
 /// By the object and the holder.
 using Loans =
-    std::map<std::pair<const clang::VarDecl *, const clang::VarDecl *>, Loan>;
+    DeclMap<std::pair<const clang::VarDecl *, const clang::VarDecl *>, Loan>;
 
 struct State {
   std::map<std::string, Hold> held;
   Loans loans;
   /// The objects that no other thread has, by the variable that is one or
   /// points to one.
-  std::set<const clang::VarDecl *> alone;
+  DeclSet<const clang::VarDecl *> alone;
   /// Those that only its own threads have too (§6): theirs alone once they
   /// were joined.
-  std::set<const clang::VarDecl *> own;
+  DeclSet<const clang::VarDecl *> own;
   /// The call that started the only thread of one of `own`; null: there may be
   /// more.
-  std::map<const clang::VarDecl *, const clang::CallExpr *> shared;
+  DeclMap<const clang::VarDecl *, const clang::CallExpr *> shared;
   /// Objects of the function whose address is only in other locals of it
   /// (`works[i].map = &map;`): they are shared while one of those is lent.
-  std::map<const clang::VarDecl *, std::set<const clang::VarDecl *>> heldBy;
-  std::map<const clang::VarDecl *, Behind> behind;
+  DeclMap<const clang::VarDecl *, DeclSet<const clang::VarDecl *>> heldBy;
+  DeclMap<const clang::VarDecl *, Behind> behind;
   std::vector<Lend> lends;
   /// The last value that each local pointer was given.
-  std::map<const clang::VarDecl *, const clang::Expr *> pointers;
+  DeclMap<const clang::VarDecl *, const clang::Expr *> pointers;
   /// The variables that hold the result of a call that takes a lock or starts
   /// a thread, or whether it is zero (`zero`; amendment 33).
   struct Result {
@@ -720,7 +720,7 @@ struct State {
     bool zero = false;
     bool operator==(const Result &) const = default;
   };
-  std::map<const clang::VarDecl *, Result> results;
+  DeclMap<const clang::VarDecl *, Result> results;
   /// The threads that the function started and has not joined, by their
   /// handles; `again`: the call started one before.
   struct Running {
@@ -730,7 +730,7 @@ struct State {
   };
   std::map<std::string, Running> running;
   /// The flags that `pthread_once` was called with.
-  std::set<const clang::VarDecl *> after;
+  DeclSet<const clang::VarDecl *> after;
   /// The blocks of the thread that point into what the lock `key` guards, by
   /// `value`: they must go there too before it is given back (amendment 19).
   struct Within {
@@ -738,7 +738,7 @@ struct State {
     const clang::Expr *value = nullptr;
     bool operator==(const Within &) const = default;
   };
-  std::map<const clang::VarDecl *, Within> within;
+  DeclMap<const clang::VarDecl *, Within> within;
   bool operator==(const State &) const = default;
 };
 
@@ -1499,7 +1499,7 @@ bool Threads::meet(State &into, const State &from, bool first) {
   for (auto it = into.alone.begin(); it != into.alone.end();)
     it = from.alone.contains(*it) ? std::next(it) : into.alone.erase(it);
   // (Alone on the other way is more than that.)
-  std::set<const clang::VarDecl *> own;
+  DeclSet<const clang::VarDecl *> own;
   for (const clang::VarDecl *each : before.own)
     if (from.own.contains(each) || from.alone.contains(each))
       own.insert(each);

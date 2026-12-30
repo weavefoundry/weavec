@@ -4333,6 +4333,34 @@ void reset(Value &v) {
 }
 ```
 
+#### A member that points into another member
+
+A class may keep a view into what another of its members refers to. When one of its functions changes that, it assigns the view again before it reads it or returns:
+
+```cpp rejected
+struct Scanner {
+  std::string &text;
+  std::string_view rest;
+  explicit Scanner(std::string &text) : text(text), rest(text) {}
+  void add(const std::string &more) {
+    text += more;  // 'rest' may point into the old characters
+  }
+};
+```
+
+```cpp accepted
+struct Scanner {
+  std::string &text;
+  std::string_view rest;
+  explicit Scanner(std::string &text) : text(text), rest(text) {}
+  void add(const std::string &more) {
+    const std::size_t at = text.size() - rest.size();
+    text += more;
+    rest = std::string_view(text).substr(at);
+  }
+};
+```
+
 #### Globals
 
 Any function of your program may change a global that is not `const`. A borrow into one ends at every call of your own code. That includes calls you do not see, such as a destructor, or a comparator that the library runs. A `static` local and a `thread_local` count as globals here.
@@ -4675,6 +4703,51 @@ std::size_t run(Parser &parser, Checker &checker) {
   const std::string &first = parser.errors.items[0];
   checker.check();
   return first.size();
+}
+```
+
+#### What an argument holds
+
+A container of views, or a struct with one, is given together with what the views point into:
+
+```cpp rejected
+void append(const std::vector<std::string_view> &words, std::string &text) {
+  for (const std::string_view word : words)
+    text += word;
+}
+void repeat(std::string &text) {
+  const std::vector<std::string_view> words{text};
+  append(words, text);  // 'text' may move while 'words' is read
+}
+```
+
+Copy what the function reads, or let it build something new:
+
+```cpp accepted
+void append(const std::vector<std::string> &words, std::string &text) {
+  for (const std::string &word : words)
+    text += word;
+}
+void repeat(std::string &text) {
+  const std::vector<std::string> words{text};
+  append(words, text);
+}
+```
+
+#### An algorithm and an element of its range
+
+An algorithm that removes or assigns elements reads what it is given meanwhile:
+
+```cpp rejected
+void drop_first(std::vector<std::string> &names) {
+  std::erase(names, names[0]);  // compares with an element that it moves
+}
+```
+
+```cpp accepted
+void drop_first(std::vector<std::string> &names) {
+  const std::string first = names[0];
+  std::erase(names, first);
 }
 ```
 

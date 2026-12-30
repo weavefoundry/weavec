@@ -2901,6 +2901,85 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      It asks now what it asks of an assignment: _'out' would keep a borrow of
      the parameter 'in', which is lent for the call only_. Test
      `test/Safe/cxx-lambda-stores-elements.cpp`.
+203. **Views that a lambda is given or makes (§1, §7).** (2026-12-30) `auto set
+     = [&](std::string_view x) { m_ = x; }; set(text);` was an error in the body
+     whatever `text` is, since nobody asked at the call. The call is asked now,
+     as for a variable that is captured, so it is an error only where `text`
+     does not outlive the object. Where another function calls the lambda, that
+     one may give it anything: _the lambda keeps what 'run' gives it in
+     'this->m'_. The same is said now where a `std::function` is given the
+     lambda, which was accepted.
+
+     A view that the lambda makes for itself, `[&out, x =
+     std::string_view(text)] { out = x; }`, was taken for a local of the body,
+     and storing it was an error. It refers to what `text` is. Test
+     `test/Safe/cxx-lambda-stores-in-members.cpp`.
+204. **What a lambda captured, in its own body (§1).** (2026-12-30) `int &x =
+     v[0]; auto f = [&x, &v] { v.clear(); return x; };` was accepted. The body
+     was checked with nothing known of `x`, and the call only asks what the
+     lambda ends for others, which are done with it.
+
+     The body is read a second time with what each captured view, pointer and
+     reference borrows: where the lambda is made, and for one that is captured
+     by reference also at each call in the function. Only what goes stale in it
+     is reported from that reading (`stale-borrow`, `call-alias`), at the use in
+     the body. The first reading keeps its errors, which protect callers: what a
+     lambda changes through a pointer in memory must not be allowed because the
+     body now knows where the pointer leads.
+
+     A generated matrix has twelve kinds of borrows, captured by copy, by name
+     and by default from a parameter, a local and a member, in bodies that end
+     and use them in both orders, in branches, loops and nested lambdas: 1368
+     functions, of which 792 use a borrow that ended. All 792 were accepted, and
+     are errors; the others stay accepted. Test
+     `test/Safe/cxx-lambda-ends-captured.cpp`.
+205. **Views in members of one object (§4).** (2026-12-30) A class that keeps a
+     view into what another member refers to, `struct Scanner { std::string
+     &text; std::string_view rest; }`, was asked only where one is made. Its own
+     functions may change `text` and use `rest`: `text.clear(); return
+     rest.size();` was accepted.
+
+     In a member function, and in a function that is given such an object, each
+     member that holds a view into what another member refers to (amendment 144
+     finds which the class joins) is a borrow that starts good. A change of the
+     other member ends it. It is an error to read it then, to call a member
+     function that reads it, and to return while it is stale, unless it was
+     assigned: "'rest' keeps a borrow of 'text', which 'clear' may have
+     changed". The common form, a parser with a reference to its lexer and the
+     token that it looks at, assigns the token after each step and stays as it
+     is. A function whose body another file has is trusted to leave the object
+     good, since it is asked there. Plain pointers in members are references
+     (RFC 0058) and are not asked about. Test
+     `test/Safe/cxx-members-that-borrow.cpp`.
+206. **What the views in an argument point into (§1, §5).** (2026-12-30)
+     `std::vector<std::string_view> words = split(text); edit(words, text);` was
+     accepted: `words` is not `text`, and nobody looked at what it holds. Now a
+     call takes what the views in an object point into to be apart from what
+     else it is given and may change, for each kind of object that holds some: a
+     container of views, a struct, one that is given by its address, the object
+     whose function is called, and a callable of the library (`std::function`,
+     what `std::bind_front` returns). It is not asked where the body is in the
+     file and is right all the same, as one that uses the views before its
+     change, nor for plain pointers.
+
+     An object of the program with a call operator is asked where the library is
+     given it: `std::function<int()> grow = Grow{v, v[0]};` is an error, since
+     the call that runs it names neither. Test
+     `test/Safe/cxx-objects-that-hold-views.cpp`.
+207. **What an algorithm is given of the elements that it changes (§5).**
+     (2026-12-30) `std::erase(names, names[0]);` compares each element with one
+     that it has moved meanwhile, and `std::erase_if(names, [&](const auto &s) {
+     return s == first; });` does with a view `first` of an element. A function
+     of the library was trusted with what it is given beside a range. Now what a
+     value or a callable borrows is asked as if it were held in a local while
+     the call runs, for the functions that assign, move or remove elements:
+     "'names[0]' points into 'names', which 'erase' changes while it reads
+     'names[0]'". So are two iterators that a container is given of itself
+     (`v.insert(v.begin(), v.begin(), v.end())`), which the standard excludes; a
+     string makes a copy of such a range first. What is given to a member
+     function of a container by itself, `v.push_back(v[0])`, stays accepted, as
+     the standard requires that to work. Test
+     `test/Safe/cxx-algorithms-given-elements.cpp`.
 
 ## Measured gates
 

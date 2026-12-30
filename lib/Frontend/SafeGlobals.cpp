@@ -745,7 +745,7 @@ static void follow(const ThreadFacts &facts,
                    llvm::function_ref<void(const clang::FunctionDecl *)> then,
                    std::set<std::string> &elsewhere) {
   std::vector<const clang::FunctionDecl *> left(first.begin(), first.end());
-  std::set<const clang::FunctionDecl *> seen(first.begin(), first.end());
+  DeclSet<const clang::FunctionDecl *> seen(first.begin(), first.end());
   const auto add = [&](const clang::FunctionDecl *each) {
     if (seen.insert(each).second)
       left.push_back(each);
@@ -780,8 +780,7 @@ void findThreadReach(const clang::ASTContext &ast,
   for (const clang::FunctionDecl *function : safe)
     facts.reach[function->getCanonicalDecl()].safe = true;
   unit.startsThreads = !facts.started.empty();
-  std::map<const clang::FunctionDecl *,
-           std::vector<const clang::FunctionDecl *>>
+  DeclMap<const clang::FunctionDecl *, std::vector<const clang::FunctionDecl *>>
       callers;
   std::vector<const clang::FunctionDecl *> left;
   for (const auto &[function, each] : facts.reach) {
@@ -810,7 +809,7 @@ void findThreadReach(const clang::ASTContext &ast,
         facts, {start},
         [&](const clang::FunctionDecl *each) {
           facts.run.try_emplace(each, from);
-          const std::set<const clang::Decl *> &parts = facts.reach[each].parts;
+          const DeclSet<const clang::Decl *> &parts = facts.reach[each].parts;
           facts.threadParts.insert(parts.begin(), parts.end());
         },
         elsewhere);
@@ -885,9 +884,9 @@ public:
     /// The handles, and the locals they are in; null: one that is no local.
     std::vector<std::pair<const clang::Expr *, const clang::VarDecl *>> by;
   };
-  std::map<const clang::VarDecl *, Handle> handles;
-  std::map<const clang::FunctionDecl *, Started> functions;
-  std::map<const clang::ValueDecl *, std::vector<const clang::DeclRefExpr *>>
+  DeclMap<const clang::VarDecl *, Handle> handles;
+  DeclMap<const clang::FunctionDecl *, Started> functions;
+  DeclMap<const clang::ValueDecl *, std::vector<const clang::DeclRefExpr *>>
       names;
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
@@ -1073,8 +1072,8 @@ bool isOnlyCalled(const clang::FunctionDecl &function,
 }
 
 bool ThreadFacts::advance() {
-  std::map<const clang::FunctionDecl *, Entry> next;
-  std::set<const clang::FunctionDecl *> unknown;
+  DeclMap<const clang::FunctionDecl *, Entry> next;
+  DeclSet<const clang::FunctionDecl *> unknown;
   for (const auto &[caller, each] : reach) {
     unknown.insert(each.firsts.begin(), each.firsts.end());
     if (!each.safe)
@@ -1113,11 +1112,11 @@ namespace {
 class Decision {
 public:
   /// What the globals that each lock guards own.
-  using Owned = std::map<const clang::VarDecl *, ThreadKinds::Types>;
+  using Owned = DeclMap<const clang::VarDecl *, ThreadKinds::Types>;
 
   Decision(const clang::VarDecl &variable, GlobalFacts &global,
            ThreadKinds &kinds, ThreadFacts &facts,
-           const std::set<const clang::FunctionDecl *> &shared)
+           const DeclSet<const clang::FunctionDecl *> &shared)
       : variable(variable), global(global), kinds(kinds), facts(facts),
         shared(shared) {}
 
@@ -1212,7 +1211,7 @@ private:
   /// Finds the lock that is held at each use, or (`!all`) where some function
   /// changes the global.
   bool locked(bool all) {
-    std::map<const clang::VarDecl *, unsigned> counts;
+    DeclMap<const clang::VarDecl *, unsigned> counts;
     unsigned uses = 0;
     bool changes = false;
     for (const GlobalFacts::Use &use : global.uses) {
@@ -1272,7 +1271,7 @@ private:
 
   /// `function` is one of `functions`, or is called by them alone.
   bool isWithin(const clang::FunctionDecl &function,
-                const std::set<const clang::FunctionDecl *> &functions,
+                const DeclSet<const clang::FunctionDecl *> &functions,
                 unsigned depth) {
     if (depth > 16 || !isOnlyCalled(function, facts))
       return false;
@@ -1291,7 +1290,7 @@ private:
   GlobalFacts &global;
   ThreadKinds &kinds;
   ThreadFacts &facts;
-  const std::set<const clang::FunctionDecl *> &shared;
+  const DeclSet<const clang::FunctionDecl *> &shared;
 };
 
 } // namespace
@@ -1317,7 +1316,7 @@ void settleGlobals(const clang::ASTContext &ast, ThreadKinds &kinds,
       first.push_back(function);
   for (const auto &[type, functions] : facts.taken)
     first.insert(first.end(), functions.begin(), functions.end());
-  std::set<const clang::FunctionDecl *> shared;
+  DeclSet<const clang::FunctionDecl *> shared;
   std::set<std::string> elsewhere;
   follow(
       facts, first,
@@ -1415,7 +1414,7 @@ void recordThreadMembers(const clang::ASTContext &ast, ThreadKinds &kinds,
          .message = "several threads have one here"});
   if (ast.getLangOpts().CPlusPlus)
     return;
-  std::set<const clang::RecordDecl *> seen;
+  DeclSet<const clang::RecordDecl *> seen;
   for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
     // (Amendment 31: what is in one that other files may only name.)
     if (const auto *record = llvm::dyn_cast<clang::RecordDecl>(each);

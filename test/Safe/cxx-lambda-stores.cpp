@@ -53,7 +53,7 @@ struct Parser {
   std::size_t at = 0;
   std::vector<std::string_view> all;
   void own() { auto next = [&] { token = text.substr(at, 1); ++at; }; next(); next(); use(token); }
-  void given(const std::vector<std::string> &v) { std::ranges::for_each(v, [this](std::string_view s) { token = s; }); } // expected-error {{'this->token' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
+  void given(const std::vector<std::string> &v) { std::ranges::for_each(v, [this](std::string_view s) { token = s; }); } // expected-error {{'this->token' would keep a borrow of the parameter 'v', which is lent for the call only [weavec-safe:escape]}}
   void added(const std::vector<std::string> &v) { std::ranges::for_each(v, [this](const std::string &s) { all.push_back(s); }); } // expected-error {{'this->all' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
 };
 

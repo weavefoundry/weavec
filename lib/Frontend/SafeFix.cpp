@@ -1999,7 +1999,7 @@ struct FixPlanner::Impl {
       const auto *function =
           llvm::cast<clang::FunctionDecl>(parameter->getDeclContext());
       bool any = false;
-      std::set<const clang::ParmVarDecl *> typedefs;
+      DeclSet<const clang::ParmVarDecl *> typedefs;
       for (const clang::FunctionDecl *each : function->redecls()) {
         const clang::ParmVarDecl *own =
             each->getParamDecl(parameter->getFunctionScopeIndex());
@@ -2274,11 +2274,11 @@ struct FixPlanner::Impl {
     struct Uses : clang::RecursiveASTVisitor<Uses> {
       const clang::ASTContext &ast;
       std::vector<std::pair<std::string, CountStep>> less;
-      std::set<const clang::FieldDecl *> tested;
+      DeclSet<const clang::FieldDecl *> tested;
       std::vector<const clang::CallExpr *> calls;
-      std::set<const clang::FieldDecl *> ones;
-      std::set<const clang::FieldDecl *> others;
-      std::set<const clang::TagDecl *> made;
+      DeclSet<const clang::FieldDecl *> ones;
+      DeclSet<const clang::FieldDecl *> others;
+      DeclSet<const clang::TagDecl *> made;
       explicit Uses(const clang::ASTContext &unit) : ast(unit) {}
       // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
       bool VisitExpr(clang::Expr *e) {
@@ -2363,9 +2363,9 @@ struct FixPlanner::Impl {
       }
       // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     };
-    std::set<const clang::FieldDecl *> ones;
-    std::set<const clang::FieldDecl *> otherwise;
-    std::set<const clang::TagDecl *> allocated;
+    DeclSet<const clang::FieldDecl *> ones;
+    DeclSet<const clang::FieldDecl *> otherwise;
+    DeclSet<const clang::TagDecl *> allocated;
     for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
       const auto *function = llvm::dyn_cast<clang::FunctionDecl>(each);
       if (function == nullptr || !function->doesThisDeclarationHaveABody() ||
@@ -2486,8 +2486,7 @@ struct FixPlanner::Impl {
     return false;
   }
   mutable bool countsKnown = false;
-  mutable std::map<const clang::TagDecl *, const clang::FieldDecl *>
-      foundCounts;
+  mutable DeclMap<const clang::TagDecl *, const clang::FieldDecl *> foundCounts;
 
   /// The count of what a pointer of `type` points to, said or not.
   const clang::FieldDecl *countOf(clang::QualType type) const {
@@ -2497,7 +2496,7 @@ struct FixPlanner::Impl {
     return said != nullptr ? said : unsaidCount(type);
   }
   /// The functions whose results the unit takes a share of.
-  std::set<const clang::FunctionDecl *> takenResults;
+  DeclSet<const clang::FunctionDecl *> takenResults;
 
   /// The count of what a pointer of `type` points to, if no declaration says
   /// that it is one.
@@ -2865,7 +2864,7 @@ struct FixPlanner::Impl {
     llvm::SmallVector<const clang::VarDecl *, 4> locals;
     /// One of them is given a new block too.
     bool fresh = false;
-    std::set<std::pair<const clang::VarDecl *, unsigned>> seen;
+    DeclSet<std::pair<const clang::VarDecl *, unsigned>> seen;
   };
 
   //===--------------------------------------------------------------------===//
@@ -2934,12 +2933,12 @@ struct FixPlanner::Impl {
     /// The places that are given the same block, both at once.
     /// The functions that return the block they store here, and the places
     /// it was in before.
-    std::set<const clang::FunctionDecl *> returned;
-    std::set<Slot> before;
-    std::set<Slot> rivals;
+    DeclSet<const clang::FunctionDecl *> returned;
+    DeclSet<Slot> before;
+    DeclSet<Slot> rivals;
     /// Of an end of a list that is linked both ways: the links by which nodes
     /// come to it and go (`n->next = l->head;`, `l->tail = n->prev;`).
-    std::set<const clang::FieldDecl *> by;
+    DeclSet<const clang::FieldDecl *> by;
   };
   std::optional<std::map<Slot, Holder>> holders;
 
@@ -2990,8 +2989,7 @@ struct FixPlanner::Impl {
   /// the unit shows them: `*p`, of `p = &t->buckets[i]` and of `p = find(t)`.
   void placesBehind(const clang::Expr *value, unsigned depth,
                     const clang::FunctionDecl *function,
-                    std::set<const clang::Decl *> &seen,
-                    std::set<Slot> &found) {
+                    DeclSet<const clang::Decl *> &seen, DeclSet<Slot> &found) {
     const clang::Expr *e = value->IgnoreParenCasts();
     if (const auto *branch =
             llvm::dyn_cast<clang::AbstractConditionalOperator>(e)) {
@@ -3029,8 +3027,8 @@ struct FixPlanner::Impl {
   }
 
   void placesReturned(const clang::FunctionDecl &function, unsigned depth,
-                      std::set<const clang::Decl *> &seen,
-                      std::set<Slot> &found) {
+                      DeclSet<const clang::Decl *> &seen,
+                      DeclSet<Slot> &found) {
     const clang::FunctionDecl *definition = function.getDefinition();
     if (definition == nullptr || !seen.insert(definition).second)
       return;
@@ -3050,17 +3048,17 @@ struct FixPlanner::Impl {
 
   /// The places that `lvalue` may be: `slotOf`, and what a local that it goes
   /// through points to.
-  std::set<Slot> slotsOf(const clang::Expr *lvalue,
-                         const clang::FunctionDecl *function) {
+  DeclSet<Slot> slotsOf(const clang::Expr *lvalue,
+                        const clang::FunctionDecl *function) {
     const std::optional<Slot> slot = slotOf(lvalue);
     if (!slot)
       return {};
-    std::set<Slot> found = {*slot};
+    DeclSet<Slot> found = {*slot};
     const auto *local = llvm::dyn_cast<clang::VarDecl>(slot->first);
     if (slot->second == 0 || local == nullptr || !local->hasLocalStorage() ||
         local->getType()->isArrayType())
       return found;
-    std::set<const clang::Decl *> seen = {local};
+    DeclSet<const clang::Decl *> seen = {local};
     LocalValues values;
     localValues(function->getBody(), values);
     for (const clang::Expr *given : values[local])
@@ -3138,7 +3136,7 @@ struct FixPlanner::Impl {
     struct Parts : clang::RecursiveASTVisitor<Parts> {
       std::vector<const clang::BinaryOperator *> equalities;
       std::vector<const clang::Expr *> emptied;
-      std::set<const clang::VarDecl *> stepped;
+      DeclSet<const clang::VarDecl *> stepped;
       // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
       // (`if (--a->users > 0) return;`: it is given a share, and is an owner.)
       bool VisitUnaryOperator(clang::UnaryOperator *op) {
@@ -3187,7 +3185,7 @@ struct FixPlanner::Impl {
       }
     return nullptr;
   }
-  std::map<const clang::VarDecl *, const clang::Expr *> foundPlaces;
+  DeclMap<const clang::VarDecl *, const clang::Expr *> foundPlaces;
 
   const std::map<Slot, Holder> &holding() {
     if (holders)
@@ -3201,7 +3199,7 @@ struct FixPlanner::Impl {
       const clang::Expr *value;
     };
     // The unit's functions that release a parameter, and which.
-    std::set<std::pair<const clang::FunctionDecl *, unsigned>> releasing;
+    DeclSet<std::pair<const clang::FunctionDecl *, unsigned>> releasing;
     const auto takes = [&](const clang::CallExpr &call, unsigned i) {
       const core::LibraryMatch row = rowOf(call);
       const int at = row.entry == nullptr ? -1 : row.rowArgument(i);
@@ -3258,26 +3256,26 @@ struct FixPlanner::Impl {
         });
     }
     // The members and globals where they store a parameter.
-    std::map<std::pair<const clang::FunctionDecl *, unsigned>, std::set<Slot>>
+    DeclMap<std::pair<const clang::FunctionDecl *, unsigned>, DeclSet<Slot>>
         storing;
     const auto storedBy = [&](const clang::CallExpr &call, unsigned i) {
       const clang::FunctionDecl *callee = call.getDirectCallee();
       const auto found = callee == nullptr
                              ? storing.end()
                              : storing.find({callee->getCanonicalDecl(), i});
-      return found == storing.end() ? std::set<Slot>() : found->second;
+      return found == storing.end() ? DeclSet<Slot>() : found->second;
     };
     for (bool changed = true; changed;) {
       changed = false;
       for (const clang::FunctionDecl *function : definitions)
         each(function->getBody(), [&](const clang::Stmt *at) {
           const auto note = [&](const clang::Expr *value,
-                                const std::set<Slot> &slots) {
+                                const DeclSet<Slot> &slots) {
             const auto *parameter =
                 llvm::dyn_cast_or_null<clang::ParmVarDecl>(variableOf(value));
             if (parameter == nullptr || slots.empty())
               return;
-            std::set<Slot> &known =
+            DeclSet<Slot> &known =
                 storing[{function->getCanonicalDecl(),
                          parameter->getFunctionScopeIndex()}];
             for (const Slot &slot : slots)
@@ -3301,12 +3299,12 @@ struct FixPlanner::Impl {
         });
     }
     // The members and globals that they, and what they call, assign.
-    std::map<const clang::FunctionDecl *, std::set<Slot>> assigning;
+    DeclMap<const clang::FunctionDecl *, DeclSet<Slot>> assigning;
     for (bool changed = true; changed;) {
       changed = false;
       for (const clang::FunctionDecl *function : definitions)
         each(function->getBody(), [&](const clang::Stmt *at) {
-          std::set<Slot> slots;
+          DeclSet<Slot> slots;
           if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at);
               call != nullptr && call->getDirectCallee() != nullptr)
             slots = assigning[call->getDirectCallee()->getCanonicalDecl()];
@@ -3316,7 +3314,7 @@ struct FixPlanner::Impl {
                    assign->getOpcode() == clang::BO_Assign &&
                    assign->getType()->isPointerType())
             slots = slotsOf(assign->getLHS(), function);
-          std::set<Slot> &known = assigning[function->getCanonicalDecl()];
+          DeclSet<Slot> &known = assigning[function->getCanonicalDecl()];
           for (const Slot &slot : slots)
             changed = known.insert(slot).second || changed;
         });
@@ -3334,7 +3332,7 @@ struct FixPlanner::Impl {
       localValues(function->getBody(), values);
       // Every place that a value comes from.
       const auto from = [&](const clang::Expr *value, const auto &then) {
-        std::set<const clang::VarDecl *> seen;
+        DeclSet<const clang::VarDecl *> seen;
         const std::function<void(const clang::Expr *)> follow =
             [&](const clang::Expr *at) {
               for (const Slot &slot : slotsOf(at, function))
@@ -3350,10 +3348,10 @@ struct FixPlanner::Impl {
         follow(value);
       };
       std::vector<Store> stores;
-      std::set<const clang::VarDecl *> returned;
+      DeclSet<const clang::VarDecl *> returned;
       const auto taken = [&](const clang::Expr *value) {
         from(value, [&](const Slot &slot) { all[slot].taken = true; });
-        std::set<const clang::VarDecl *> seen;
+        DeclSet<const clang::VarDecl *> seen;
         const std::function<void(const clang::Expr *)> made =
             [&](const clang::Expr *given) {
               if (const auto *call = llvm::dyn_cast<clang::CallExpr>(
@@ -3520,7 +3518,7 @@ struct FixPlanner::Impl {
                  ? std::optional(Standing::Owner)
                  : std::nullopt;
     const std::map<Slot, Holder> &all = holding();
-    std::set<Slot> seen;
+    DeclSet<Slot> seen;
     const std::function<bool(const Slot &)> refers = [&](const Slot &slot) {
       const auto found = all.find(slot);
       if (found == all.end() || found->second.taken ||
@@ -3575,8 +3573,8 @@ struct FixPlanner::Impl {
     // (What a function returns a pointer to is what that is.)
     if (const auto *finder =
             llvm::dyn_cast<clang::FunctionDecl>(owner.declaration)) {
-      std::set<const clang::Decl *> seen;
-      std::set<Slot> places;
+      DeclSet<const clang::Decl *> seen;
+      DeclSet<Slot> places;
       placesReturned(*finder, owner.depth, seen, places);
       const bool refers =
           !places.empty() && llvm::all_of(places, [&](const Slot &place) {
@@ -3734,8 +3732,8 @@ struct FixPlanner::Impl {
     struct Results : clang::RecursiveASTVisitor<Results> {
       const clang::ASTContext *context = nullptr;
       const clang::FunctionDecl *in = nullptr;
-      std::set<const clang::ValueDecl *> returned;
-      std::set<const clang::ValueDecl *> stored;
+      DeclSet<const clang::ValueDecl *> returned;
+      DeclSet<const clang::ValueDecl *> stored;
       static const clang::ValueDecl *named(const clang::Expr *value) {
         const auto *reference = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
             value == nullptr ? nullptr : value->IgnoreParenCasts());
@@ -5510,7 +5508,7 @@ void FixPlanner::evidence(const std::vector<std::string> &wants,
     return;
   const std::set<std::string> wanted(wants.begin(), wants.end());
   impl->index();
-  std::set<const clang::Decl *> seen;
+  DeclSet<const clang::Decl *> seen;
   const auto consider = [&](const clang::Decl *declaration) {
     declaration = Impl::pattern(declaration);
     if (declaration == nullptr || !seen.insert(declaration).second ||

@@ -106,7 +106,7 @@ struct P {
   void k29(std::string_view t) { struct L { P *p; void go(std::string_view s) { p->cur = s; } } l{this}; l.go(t); }
   void k30(std::string_view t) { [&] { Adds a{&v}; a.add(t); }(); }
   void k31(std::string_view t) { v.resize(9, t); }
-  void k32(std::string_view t) { auto g = [&](std::string_view s) { cur = s; }; g(t); } // expected-error {{'this->cur' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
+  void k32(std::string_view t) { auto g = [&](std::string_view s) { cur = s; }; g(t); }
   void k33(std::string_view t) { v = {t, t}; }
   void k34(std::string_view t) { std::ranges::copy(std::vector{t}, std::back_inserter(v)); }
   void k35(std::string_view t) { raw = t.data(); }

@@ -8450,7 +8450,7 @@ private:
     return takenOuts[&parameter] = {.taken = taken, .given = given};
   }
   mutable llvm::DenseMap<const clang::ParmVarDecl *, TakenOut> takenOuts;
-  mutable std::map<const clang::ParmVarDecl *, bool> sharedParameters;
+  mutable DeclMap<const clang::ParmVarDecl *, bool> sharedParameters;
 
   /// Whether an object of type `inner` is an object of type `outer`, or a part
   /// of one.

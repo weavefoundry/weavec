@@ -45,7 +45,7 @@ public:
   explicit Whole(Doc &d) : source_(d.source), doc_(d) {}
   std::size_t take() {
     const std::string_view text = trim(source_);
-    doc_.source = "a";
+    doc_.source = "a"; // expected-error {{'source_' keeps a borrow of 'doc_', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
     return text.size(); // expected-error {{'text' points into 'doc_', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
   }
 private:
@@ -146,7 +146,7 @@ public:
   }
   std::size_t f() {
     const std::string_view text = source_;
-    doc_.source.clear();
+    doc_.source.clear(); // expected-error {{'source_' keeps a borrow of 'doc_', which 'clear' may have changed [weavec-safe:stale-borrow]}}
     return text.size(); // expected-error {{'text' points into 'doc_', which 'clear' may have changed [weavec-safe:stale-borrow]}}
   }
 private:
