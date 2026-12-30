@@ -518,6 +518,21 @@ struct Fixer {
               !applied.contains(keyOf(fix)))
             proposed[keyOf(fix)].push_back(&fix);
     }
+    // RFC 0068 amendment 10: the objects of a collected heap refer to each
+    // other, and what its other pointers are to say is known once that is
+    // said: this goes first, alone.
+    if (!bounds && !certainOnly && llvm::any_of(units, [](const auto &unit) {
+          return !unit.second.errors.empty();
+        })) {
+      std::map<std::string, std::vector<const RuleFix *>> collected;
+      for (const auto &[key, unit] : units)
+        for (const RuleFix &fix : unit.evidence)
+          if (fix.aspect == "aliased" && fix.level == "likely" &&
+              !withdrawn.contains(keyOf(fix)) && !applied.contains(keyOf(fix)))
+            collected[keyOf(fix)].push_back(&fix);
+      if (!collected.empty())
+        proposed = std::move(collected);
+    }
     // Every unit's evidence, once every proposal is known (§5).
     for (const auto &[key, unit] : units)
       for (const RuleFix &fix : unit.evidence)

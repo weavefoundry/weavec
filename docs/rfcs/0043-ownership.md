@@ -3090,6 +3090,29 @@ conversion agents reported (S7). They override the body.
      each member that is not to `const` leads to: by its body where the file has
      it, by the types of what it may release otherwise. What the struct's own
      members hold it leaves good. Test `test/Safe/ownership-through-a-struct.c`.
+256. **What a node may be given to while a link of it was moved, and struct
+     literals.** Three forms of an undo list that were errors.
+
+     `e->undo = c->next; apply(e, c); c->next = e->redo; e->redo = c;`: a struct
+     is not passed while an owner in it is moved, unless
+     the function is one of the file whose body, and the functions that it gives
+     the struct to, do not reach that member: it stays moved, and has to be
+     assigned after the call as before.
+
+     `struct change **from = undo ? &e->undo : &e->redo, **to = undo ? &e->redo
+     : &e->undo;`: where every place that a pointer may point to has a name
+     (amendment 218), and those of another pointer have too, replacing what the
+     first points to ends the second only if one of its places is in a block
+     that one of the first's owns.
+
+     `*c = (struct change){text, c->next};` moves the blocks of the locals that
+     it names, which then point into what the struct owns, as after `c->text =
+     text;` (amendment 24): `strlen(text)` is good after it, and `free(text)` is
+     not. So a function that stores what it was given in this way keeps it
+     (amendment 50).
+
+     Test: `test/Safe/ownership-left-alone.c`,
+     `test/Safe/ownership-literal-givers.c`, `test/Convert/undo-redo.c`.
 
 ## Measured gates
 

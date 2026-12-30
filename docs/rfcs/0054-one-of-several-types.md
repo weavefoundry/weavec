@@ -1299,6 +1299,12 @@ building it and from what S0 and the gates found. They override the body.
     of a hash table was recorded wherever it was compared with `end()`, which
     its base class does. Such a class is no reason either to record a local of
     its base's type.
+55. **An initializer that is zero.** `struct value v = {NUMBER, {0}};` and
+    `{tag, {0}}`, with a tag that is no constant, initialized the first member
+    under another tag, and were `union-pointer`. In C every byte of the union is
+    zero then (Clang clears what follows the member), which is what a store of
+    the tag leaves (§3.3), and good for every member. In C++ the member has to
+    be as large as the union. Test `test/Safe/tagged-union-zero.c`.
 
 ## Measured gates
 

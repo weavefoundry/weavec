@@ -57,9 +57,9 @@ struct value wrapBorrowed(struct list *items) {
 }
 struct value twoWraps(struct list *WEAVEC_OWNED items) {
   struct value v = {.kind = KIND_LIST, .as.items = items};
-  struct value w = {.kind = KIND_LIST, .as.items = items}; // expected-error {{'items' is used after it was moved into 'v' [weavec-safe:owner-moved]}}
+  struct value w = {.kind = KIND_LIST, .as.items = items}; // expected-error {{'items' is given up again after it was moved into 'v' [weavec-safe:owner-moved]}}
   (void)w;
-  return v; // expected-error {{returning while 'w.as.items' may still own its block [weavec-safe:owner-leak]}}
+  return v;
 }
 // A pointer to `const` of a member that holds no pointer.
 double peek(const struct value *v) {

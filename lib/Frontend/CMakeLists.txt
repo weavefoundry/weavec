@@ -71,6 +71,7 @@ weavec_add_library(
           SafeRefills.cpp
           SafeSpelling.cpp
           SafeSteps.cpp
+          SafeCollected.cpp
           SafeSwaps.cpp
           SafeHeld.cpp
           SafeHoles.cpp

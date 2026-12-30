@@ -392,6 +392,21 @@ None.
    of a scope that it was in went unseen. It is ended now if the table owns an
    aliased object at all. Where the body is here, it says the depth of a marked
    function's result too. Test `test/Safe/cxx-aliased-depths.cpp`.
+10. **`weavec fix` finds a collected heap.** Amendment 1 asks for the annotation
+    on the struct that the objects of a collected heap begin with, and every
+    other annotation depends on it: without it the fixer made links borrows, and
+    was left with errors that no edit ends. A collector that marks and sweeps
+    shows itself: one function sets a member of an object to a constant, and
+    another has a loop that tests that member, clears it in some objects and
+    releases others (`findCollected`). A unit that has both says so in its
+    ledger, with the edit, and the fixer writes it, if the units have any
+    errors, before anything else and alone. It is a likely fix, taken out if it
+    makes errors. (A block that is stored as its first member, `h->all =
+    &p->head;`, is stored now too when the fixer asks which place owns it: RFC
+    0061 §2.) Test: `test/Driver/safe-fix-collected.c`,
+    `test/Convert/collected-values.c`, `test/Convert/collected-vm.c`. A member
+    with a pointer to such an object is a reference, and is never made a borrow
+    (`test/Safe/fix-literal.c`).
 
 ## Measured gates
 

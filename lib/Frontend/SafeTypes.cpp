@@ -6308,6 +6308,25 @@ private:
     return false;
   }
 
+  /// Whether `list` makes all bytes of a union zero: its one value is zero, and
+  /// what follows a smaller member is cleared (by Clang, in C).
+  [[nodiscard]] bool clearsUnion(const clang::InitListExpr &list) const {
+    const clang::FieldDecl *chosen = list.getInitializedFieldInUnion();
+    const clang::Expr *stored = list.getInit(0)->IgnoreParenImpCasts();
+    const auto *integer = llvm::dyn_cast<clang::IntegerLiteral>(stored);
+    const auto *real = llvm::dyn_cast<clang::FloatingLiteral>(stored);
+    const auto *truth = llvm::dyn_cast<clang::CXXBoolLiteralExpr>(stored);
+    const bool zero = (integer != nullptr && integer->getValue().isZero()) ||
+                      (real != nullptr && real->getValue().isPosZero()) ||
+                      (truth != nullptr && !truth->getValue()) ||
+                      (chosen->getType()->isPointerType() &&
+                       stored->isNullPointerConstant(
+                           ast, clang::Expr::NPC_ValueDependentIsNull));
+    return zero && (!ast.getLangOpts().CPlusPlus ||
+                    ast.getTypeSizeInChars(chosen->getType()) ==
+                        ast.getTypeSizeInChars(list.getType()));
+  }
+
   /// §3.2: an initializer of a struct with a tagged union sets the tag to a
   /// constant that the member it initializes is for.
   void agrees(const clang::InitListExpr &list) {
@@ -6354,6 +6373,10 @@ private:
           payload != nullptr ? payload->getInitializedFieldInUnion() : nullptr;
       if (chosen == nullptr || payload->getNumInits() == 0 ||
           llvm::isa<clang::ImplicitValueInitExpr>(payload->getInit(0)))
+        continue;
+      // Amendment 55: `{NUMBER, {0}}`, `{tag, {0}}`: all bytes of the union are
+      // zero, as after a store of the tag, which is good for each member.
+      if (clearsUnion(*payload))
         continue;
       const clang::Expr *tagInit = initOf(tagged->tag);
       std::uint64_t value = 0;

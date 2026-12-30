@@ -75,7 +75,7 @@ struct two nested(struct vec a, int *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) p, size_t
 void literal_used_after(struct item *it, char *WEAVEC_OWNED name) {
   free(it->name);
   *it = (struct item){name, 1};
-  free(name); // expected-error {{'name' is used after it was moved into '*it' [weavec-safe:owner-moved]}}
+  free(name); // expected-error {{'name' is given up again after it was moved into '*it' [weavec-safe:owner-moved]}}
 }
 void literal_over(struct item *it, char *WEAVEC_OWNED name) {
   it->v += 1;

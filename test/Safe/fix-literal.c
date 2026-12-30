@@ -24,3 +24,19 @@ int in_a_local(const char *text, int n) {
   struct view v = (struct view){.at = text, .left = n};
   return v.left;
 }
+// (A pointer to a WEAVEC_ALIASED object is a reference in a member too: RFC
+// 0068.)
+struct WEAVEC_ALIASED object {
+  int kind;
+};
+struct slot {
+  int n;
+  struct object *o;
+};
+struct slot slot_of(struct object *o) {
+  // CHECK: [[@LINE+3]]:{{[0-9]+}}: error: 'o' is borrowed for this call and cannot be stored where it outlives the call [weavec-safe:escape]
+  // CHECK: [[@LINE-2]]:{{[0-9]+}}: note: fix (certain): declare it 'struct object *WEAVEC_ESCAPES o'
+  struct slot s = {1};
+  s.o = o;
+  return s;
+}

@@ -116,6 +116,8 @@ struct server {
   struct conn *WEAVEC_OWNED conns;
 };
 static void clear_response(struct conn *c) {
+  if (c->next == c)
+    abort();
   free(c->response);
   c->response = NULL;
 }

@@ -23,6 +23,7 @@
 
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
+#include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/Collector.h"
 
@@ -137,6 +138,8 @@ struct FixPlanner::Impl {
   std::set<std::string> reported;
   /// The functions found never to return, which other files may call.
   std::vector<const clang::FunctionDecl *> endless;
+  /// What the unit says of the objects of a collected heap.
+  std::vector<RuleFix> collected;
   struct Pending {
     clang::SourceLocation at;
     Want want;
@@ -2780,6 +2783,9 @@ struct FixPlanner::Impl {
   /// local (a guard, whose destructor uses what it points to; the names of a
   /// block, `Scope inner(&outer)`, whatever else they hold).
   std::string viewing(const clang::FieldDecl *member) {
+    // (A pointer to a WEAVEC_ALIASED object is a reference already: RFC 0068.)
+    if (refersToAliased(member->getType(), ast))
+      return {};
     // In C, a field of a local struct.
     if (!ast.getLangOpts().CPlusPlus)
       return member->getType()->isPointerType()
@@ -5538,7 +5544,38 @@ void FixPlanner::neverReturns(const clang::FunctionDecl &function) {
   impl->endless.push_back(&function);
 }
 
+void FixPlanner::collected(const clang::RecordDecl &record,
+                           const clang::FunctionDecl &marks,
+                           const clang::FunctionDecl &sweeps) {
+  const clang::RecordDecl *definition = record.getDefinition();
+  if (definition == nullptr || isLibrary(*definition) ||
+      definition->hasAttr<clang::AnnotateAttr>())
+    return;
+  // Before its name, or its members if it has none.
+  const clang::SourceLocation at = definition->getIdentifier() != nullptr
+                                       ? definition->getLocation()
+                                       : definition->getBraceRange().getBegin();
+  if (!at.isFileID())
+    return;
+  RuleFix fix;
+  fix.level = "likely";
+  fix.declaration = impl->key(definition);
+  fix.name = definition->getNameAsString();
+  fix.aspect = "aliased";
+  fix.fact = "aliased";
+  fix.text = "declare '" + definition->getKindName().str() + " WEAVEC_ALIASED" +
+             (fix.name.empty() ? "" : " " + fix.name) + "'";
+  fix.evidence = "'" + marks.getNameAsString() + "' marks its objects, and '" +
+                 sweeps.getNameAsString() + "' releases those that are not";
+  fix.edits.push_back({.file = impl->path(at),
+                       .offset = impl->sources.getFileOffset(at),
+                       .text = "WEAVEC_ALIASED ",
+                       .needsInclude = !impl->defined(at)});
+  impl->collected.push_back(std::move(fix));
+}
+
 void FixPlanner::places(std::vector<RuleFix> &out) {
+  llvm::append_range(out, impl->collected);
   for (const clang::FunctionDecl *function : impl->endless)
     impl->sayEndless(*function, out);
   for (const std::string &fact : impl->reported) {

@@ -125,5 +125,5 @@ void f8(struct slices *o) { char b[4] = "abc"; struct slices v = split(b, 4); fr
 // expected-error@+1 {{what 'a' owns refers to 't', which is borrowed for this call, and cannot be returned [weavec-safe:escape]}}
 struct nn *WEAVEC_OWNED f9(const char *t) { struct nn *a = calloc(1, sizeof *a), *b = calloc(1, sizeof *b); if (!a || !b) { free(a); free(b); return 0; } *a = (struct nn){.x = b, .t = t}; return a; }
 // expected-error@+2 {{'t' is borrowed for this call and cannot be returned [weavec-safe:escape]}}
-// expected-error@+1 {{'a' is used after it was moved into '*b' [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'a' is given up again after it was moved into '*b' [weavec-safe:owner-moved]}}
 struct nn f10(const char *t) { struct nn *a = calloc(1, sizeof *a), *b = calloc(1, sizeof *b); if (!a || !b) { free(a); free(b); return (struct nn){0}; } *b = (struct nn){.x = a, .t = 0}; *a = (struct nn){.x = b, .t = t}; return (struct nn){.x = a}; }

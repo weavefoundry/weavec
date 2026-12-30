@@ -895,6 +895,14 @@ void findOnlyHeld(clang::ASTContext &ast, SafeUnit &unit);
 [[nodiscard]] llvm::SmallVector<const clang::FieldDecl *, 2>
 sparedLinks(const clang::FunctionDecl &function);
 
+/// RFC 0068 amendment 10: finds the structs of C whose objects a collector
+/// marks (in `marks`) and sweeps (in `sweeps`).
+void findCollected(const clang::ASTContext &ast,
+                   llvm::function_ref<void(const clang::RecordDecl &,
+                                           const clang::FunctionDecl &marks,
+                                           const clang::FunctionDecl &sweeps)>
+                       found);
+
 /// Amendment 212: whether the function of the file that `call` calls does
 /// nothing but copy what its parameters `one` and `other` point to between
 /// them, each part to the same part: a swap.
@@ -1303,6 +1311,11 @@ public:
   /// RFC 0043, amendment 184: `function`, which other files may call, never
   /// returns and does not say so.
   void neverReturns(const clang::FunctionDecl &function);
+  /// RFC 0068 amendment 10: the objects of `record` are a collected heap's,
+  /// which its functions `marks` and `sweeps` show.
+  void collected(const clang::RecordDecl &record,
+                 const clang::FunctionDecl &marks,
+                 const clang::FunctionDecl &sweeps);
   /// §5: what this unit's evidence says of the wanted declarations.
   void evidence(const std::vector<std::string> &wants,
                 std::vector<RuleFix> &out);
