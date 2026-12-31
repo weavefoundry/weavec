@@ -3379,6 +3379,47 @@ conversion agents reported (S7). They override the body.
      `r->tag = p;` made two owners of one block, which stopped the program when
      it released both. The assignment leaves the block where it is, and `p`
      borrows it still. Test: `ownership-assigned-to-itself.c`.
+278. **One of two owners as an argument.** `put(t, z, z->left ? z->left :
+     z->right);` gives the function the block of one of two places. The call is
+     read once for each arm of the `?:`, as if the function said `if (z->left)
+     put(t, z, z->left); else put(t, z, z->right);`, and the paths join after
+     it. In `z->left ? z->left : …` the arm that is taken was compared with
+     null: what is there is a block. Tests: `ownership-picked-child.c`,
+     `test/Guards/picked-child.c`.
+279. **Which child was picked, and a node with several names.** `c = z->left; if
+     (!c) c = z->right;` or `if (z->left) c = z->left; else c = z->right;`
+     leaves `c` with the block of one of two places, and the paths that lead to
+     its use are kept apart by where `c` came from, as those of a flag are
+     (amendment 123), if the function is right when they are and is not when
+     they are joined. A local that borrows a place until it is given up
+     (amendment 275) borrows the place that its own path read. A parameter that
+     the function assigns, `if (z->left && z->right) { y = least(z->right);
+     z->key = y->key; z = y; }`, is taken out of its place as another is, and
+     released. A link of the node that was moved under another name of it, `y =
+     z; put(t, y, y->left); free(y);`, is no place any more when the node is
+     released. In return, a release ends more. What was assigned from the node,
+     or into it (`y = z; k = &z->key;`), points into the block that the release
+     ends. A parameter that points to the block is not used after it, and nor is
+     what a caller gave for the parameter: the function is known to release its
+     argument, whatever name it had there. Such errors were found only where the
+     released pointer was the one that was used. A function whose nodes are read
+     as borrowed until they are given up reports the errors of that reading if
+     it leaves one error only, and the other says of what the function takes out
+     that it is no owner. Tests: `ownership-picked-child.c`,
+     `ownership-picked-child-errors.c`, `ownership-released-argument.c`,
+     `test/Guards/picked-child.c`.
+280. **A link that is null where another is not.** `if (z->left && z->right)
+     return; put(t, z, z->left ? z->left : z->right); free(z);` releases a node
+     whose link that was not given is null, because the function tested the two
+     together; where it tests them apart from the choice, or in a caller, no
+     path shows it. What is known of two links of one node, that one is null
+     wherever the other is not, is kept with their states and joined with them.
+     Where the function does not show it, and the node is released after one of
+     its links was given away, the compiler compares the other with null when
+     the program runs, as it does a link whose state is not known (amendment
+     117): a program that loses a subtree stops with `owner-leak`, at the
+     release. A link that the function never read is an error when it compiles,
+     as before. Tests: `ownership-picked-child.c`, `test/Guards/picked-child.c`.
 
 ## Measured gates
 

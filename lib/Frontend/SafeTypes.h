@@ -369,8 +369,11 @@ public:
   /// to.
   void drops(clang::CallExpr &call);
   void compare(const clang::CallExpr &call, const clang::FieldDecl &link);
+  void compare(const SafeUnit::EitherLink &either);
   /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
   void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
+  /// RFC 0043 amendment 281: `y->up == z`: whether `z->right` owns `y` then.
+  void child(clang::BinaryOperator &equality, const Replacements::Child &child);
   /// `P = v`, as `P = (compared, v)`.
   void before(clang::BinaryOperator &assign, clang::Expr &compared);
   /// RFC 0043 amendment 136: marks each element of an array of owners that

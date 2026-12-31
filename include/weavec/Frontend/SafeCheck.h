@@ -782,6 +782,11 @@ struct SafeUnit {
     bool compared = false;
     /// Amendment 117: the local, as written, whose block is released with it.
     std::string released;
+    /// Amendment 280: compared only where one of the links at these offsets is
+    /// not null.
+    // NOLINTNEXTLINE(readability-redundant-member-init): designated-init
+    // default
+    std::vector<std::uint64_t> with = {};
     /// RFC 0064 §2: the bytes of the member, if it counts the owners of the
     /// block that is released, and is compared with one.
     unsigned count = 0;
@@ -790,6 +795,18 @@ struct SafeUnit {
   std::vector<const clang::Expr *> starts;
   std::vector<std::pair<const clang::CallExpr *, const clang::FieldDecl *>>
       dropped;
+  /// Amendment 280: `call` releases a node of which the function gave one of
+  /// the links `link` and `with` away: they are not both there. Not `needed`:
+  /// a path on which one of them is null.
+  struct EitherLink {
+    const clang::CallExpr *call = nullptr;
+    const clang::FieldDecl *link = nullptr;
+    const clang::FieldDecl *with = nullptr;
+    bool needed = true;
+
+    bool operator==(const EitherLink &) const = default;
+  };
+  std::vector<EitherLink> either;
   /// Amendment 70: the same for `__weavec.unlinks`: the place and the node, as
   /// written; `unlinks`, the assignments that need the comparison.
   struct Unlinked {

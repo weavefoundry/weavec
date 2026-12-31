@@ -51,7 +51,7 @@ static void read_again(struct object *WEAVEC_OWNED object) {
   struct string *string = (struct string *)object;
   struct string *same = string;
   free(string->chars); // expected-error {{'string->chars' is moved out and still holds the pointer}}
-  printf("%d\n", same->length);
+  printf("%d\n", same->chars[0]);
   free(object);
 }
 

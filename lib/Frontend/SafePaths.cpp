@@ -239,6 +239,9 @@ void PathTests::noteSides(const clang::Expr *side,
 const clang::Expr *PathTests::armTaken(const PathFacts &facts,
                                        const clang::Expr *value) const {
   const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(bare(value));
+  if (const auto ran = facts.picked.find(either); ran != facts.picked.end())
+    return ran->second == bare(either->getTrueExpr()) ? either->getTrueExpr()
+                                                      : either->getFalseExpr();
   if (either == nullptr || facts.choices.contains(either))
     return nullptr;
   const bool first = arms.contains(bare(either->getTrueExpr()));
@@ -246,6 +249,28 @@ const clang::Expr *PathTests::armTaken(const PathFacts &facts,
   if (first == second)
     return nullptr;
   return first ? either->getFalseExpr() : either->getTrueExpr();
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+void PathTests::noteArms(const clang::Expr *value) {
+  const auto *either =
+      llvm::dyn_cast_or_null<clang::ConditionalOperator>(value);
+  if (either == nullptr)
+    return;
+  for (const clang::Expr *arm :
+       {either->getTrueExpr(), either->getFalseExpr()}) {
+    armOf[bare(arm)] = either;
+    noteArms(bare(arm));
+  }
+}
+
+const clang::VarDecl *PathTests::splitBy(const clang::Expr &value) const {
+  const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(bare(&value));
+  const auto *variable =
+      reference == nullptr
+          ? nullptr
+          : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+  return variable != nullptr && split.contains(variable) ? variable : nullptr;
 }
 
 void PathTests::noteChoice(const clang::Expr *value) {
@@ -353,8 +378,11 @@ bool PathTests::find(const clang::CFG &graph) {
       };
       if (const auto *assign =
               llvm::dyn_cast<clang::BinaryOperator>(statement->getStmt());
-          assign != nullptr && assign->getOpcode() == clang::BO_Assign)
+          assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
         gives(flagOf(*assign->getLHS()), assign->getRHS());
+        if (splitBy(*assign->getLHS()) != nullptr)
+          noteArms(bare(assign->getRHS()));
+      }
       // (`rc = 0; done: return rc;`: the caller tests it.)
       if (const auto *ret =
               llvm::dyn_cast<clang::ReturnStmt>(statement->getStmt());
@@ -370,12 +398,16 @@ bool PathTests::find(const clang::CFG &graph) {
       }
       if (const auto *declaration =
               llvm::dyn_cast<clang::DeclStmt>(statement->getStmt()))
-        for (const clang::Decl *decl : declaration->decls())
-          if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
-              variable != nullptr && variable->hasLocalStorage() &&
-              variable->getType()->isIntegralOrEnumerationType() &&
+        for (const clang::Decl *decl : declaration->decls()) {
+          const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
+          if (variable == nullptr || !variable->hasLocalStorage())
+            continue;
+          if (variable->getType()->isIntegralOrEnumerationType() &&
               !addressed(variable))
             gives(variable, variable->getInit());
+          if (split.contains(variable) && variable->getInit() != nullptr)
+            noteArms(bare(variable->getInit()));
+        }
     }
     if (block->succ_size() != 2 || block->getTerminatorStmt() == nullptr ||
         llvm::isa<clang::SwitchStmt>(block->getTerminatorStmt()))
@@ -420,7 +452,7 @@ bool PathTests::find(const clang::CFG &graph) {
     if (assigned.contains(variable))
       flags.insert(variable);
   findAsked(graph);
-  return !flags.empty() || !arms.empty() ||
+  return !flags.empty() || !arms.empty() || !split.empty() ||
          llvm::any_of(known, [](const Test &test) { return test.uses > 1; });
 }
 
@@ -462,8 +494,9 @@ void PathTests::findAsked(const clang::CFG &graph) {
   PathFacts all;
   for (unsigned i = 0; i < known.size(); ++i)
     all.tests.emplace(i, true);
-  for (const clang::VarDecl *flag : flags)
-    all.flags.emplace(flag, 0);
+  for (const auto &locals : {flags, split})
+    for (const clang::VarDecl *local : locals)
+      all.flags.emplace(local, 0);
   std::vector<Block> blocks(graph.getNumBlockIDs());
   asked.assign(graph.getNumBlockIDs(), {});
   DeclSet<const clang::VarDecl *> returned;
@@ -478,7 +511,8 @@ void PathTests::findAsked(const clang::CFG &graph) {
                   llvm::dyn_cast<clang::DeclRefExpr>(statement))
             if (const auto *variable =
                     llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
-                variable != nullptr && flags.contains(variable))
+                variable != nullptr &&
+                (flags.contains(variable) || split.contains(variable)))
               own.uses.flags.insert(variable);
           llvm::for_each(statement->children(), names);
         };
@@ -489,8 +523,13 @@ void PathTests::findAsked(const clang::CFG &graph) {
       // (`failed = 1;` alone does not ask what it was.)
       const auto *assign =
           llvm::dyn_cast<clang::BinaryOperator>(statement->getStmt());
-      if (assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
-          flagOf(*assign->getLHS()) != nullptr)
+      const clang::VarDecl *stores =
+          assign != nullptr && assign->isAssignmentOp()
+              ? flagOf(*assign->getLHS())
+              : nullptr;
+      if (stores == nullptr && assign != nullptr && assign->isAssignmentOp())
+        stores = splitBy(*assign->getLHS());
+      if (stores != nullptr && assign->getOpcode() == clang::BO_Assign)
         names(assign->getRHS());
       else if (!llvm::isa<clang::DeclRefExpr>(statement->getStmt()))
         names(statement->getStmt());
@@ -511,9 +550,6 @@ void PathTests::findAsked(const clang::CFG &graph) {
       std::erase_if(left.tests, [&](const auto &each) {
         return !after.tests.contains(each.first);
       });
-      const auto *stores = assign != nullptr && assign->isAssignmentOp()
-                               ? flagOf(*assign->getLHS())
-                               : nullptr;
       if (stores != nullptr && assign->getOpcode() == clang::BO_Assign)
         left.flags.erase(stores);
     }
@@ -567,6 +603,9 @@ void PathTests::prune(PathFacts &facts, const clang::CFGBlock &block) const {
   std::erase_if(facts.flags, [&](const auto &each) {
     return !from.flags.contains(each.first);
   });
+  std::erase_if(facts.origins, [&](const auto &each) {
+    return !from.flags.contains(each.first);
+  });
 }
 
 bool PathTests::decide(PathFacts &facts, const clang::Expr &condition,
@@ -576,6 +615,9 @@ bool PathTests::decide(PathFacts &facts, const clang::Expr &condition,
       side != sides.end() &&
       truth == (side->second->getOpcode() == clang::BO_LOr))
     facts.choices.insert_or_assign(side->second, truth ? 1 : 0);
+  if (const auto says = told.find(bare(&condition));
+      says != told.end() && says->second.first == truth)
+    facts.origins.insert_or_assign(says->second.second, says->first);
   const Shape shape = shapeOf(condition, ast);
   const bool answer = truth != shape.negated;
   const std::optional<std::int64_t> left = valueOf(facts, shape.left);
@@ -614,6 +656,7 @@ bool PathTests::decide(PathFacts &facts, const clang::Expr &condition,
 
 void PathTests::forget(PathFacts &facts, const clang::VarDecl *variable) const {
   facts.flags.erase(variable);
+  facts.origins.erase(variable);
   std::erase_if(facts.tests, [&](const auto &each) {
     return known[each.first].variables.contains(variable);
   });
@@ -695,6 +738,34 @@ void PathTests::change(PathFacts &facts, const clang::Stmt &statement) const {
   changeOnly(facts, statement);
   for (const auto &[test, answer] : answered)
     facts.tests.insert_or_assign(test, answer);
+  if (split.empty())
+    return;
+  if (const auto *arm = llvm::dyn_cast<clang::Expr>(&statement))
+    if (const auto found = armOf.find(arm);
+        found != armOf.end() && !facts.picked.contains(found->second))
+      facts.picked.emplace(found->second, arm);
+  const auto given = [&](const clang::VarDecl *variable,
+                         const clang::Expr *value) {
+    if (variable == nullptr || value == nullptr)
+      return;
+    value = bare(value);
+    for (auto ran = facts.picked.find(value); ran != facts.picked.end();
+         ran = facts.picked.find(value)) {
+      value = bare(ran->second);
+      facts.picked.erase(ran);
+    }
+    facts.origins.insert_or_assign(variable, value);
+  };
+  if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(&statement);
+      assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+    given(splitBy(*assign->getLHS()), assign->getRHS());
+  } else if (const auto *declaration =
+                 llvm::dyn_cast<clang::DeclStmt>(&statement)) {
+    for (const clang::Decl *decl : declaration->decls())
+      if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl);
+          variable != nullptr && split.contains(variable))
+        given(variable, variable->getInit());
+  }
 }
 
 void PathTests::changeOnly(PathFacts &facts,

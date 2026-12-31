@@ -1601,18 +1601,22 @@ bool Threads::concerned() const {
         return concerns(each->getType());
       }))
     return true;
+  // The declarations that were asked about.
+  llvm::SmallPtrSet<const clang::Decl *, 32> seen;
   const auto walk = [&](const clang::Stmt *statement,
                         const auto &self) -> bool {
     if (statement == nullptr)
       return false;
     if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(statement);
-        name != nullptr && concerns(name->getType()))
+        name != nullptr && seen.insert(name->getDecl()).second &&
+        concerns(name->getType()))
       return true;
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(statement);
         member != nullptr)
       if (const auto *field =
               llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
           field != nullptr && !field->getParent()->isUnion() &&
+          seen.insert(field).second &&
           (kinds.lockOf(*field->getParent()->getDefinition()) != nullptr ||
            kinds.isLoose(*field->getParent()->getDefinition()) ||
            sharedElsewhere(*field)))
@@ -1623,10 +1627,10 @@ bool Threads::concerned() const {
         return true;
       if (const clang::FunctionDecl *callee = call->getDirectCallee();
           callee != nullptr &&
-          llvm::any_of(callee->parameters(),
-                       [&](const clang::ParmVarDecl *each) {
-                         return concerns(each->getType());
-                       }))
+          llvm::any_of(
+              callee->parameters(), [&](const clang::ParmVarDecl *each) {
+                return seen.insert(each).second && concerns(each->getType());
+              }))
         return true;
     }
     return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {

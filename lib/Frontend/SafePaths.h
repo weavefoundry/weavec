@@ -46,6 +46,10 @@ struct PathFacts {
   std::map<unsigned, bool> tests;
   DeclMap<const clang::VarDecl *, std::int64_t> flags;
   std::map<const clang::Expr *, std::int64_t> choices;
+  /// RFC 0043 amendment 279: what a local of `PathTests::keepOrigins` was given
+  /// last, and the arm that ran of a `?:` which one is given next.
+  DeclMap<const clang::VarDecl *, const clang::Expr *> origins;
+  std::map<const clang::Expr *, const clang::Expr *> picked;
   bool operator==(const PathFacts &) const = default;
 };
 
@@ -60,6 +64,21 @@ public:
             std::function<bool(const clang::Expr &)> leavesMemory)
       : ast(ast), addressed(std::move(addressed)),
         leavesMemory(std::move(leavesMemory)) {}
+
+  /// Amendment 279: paths that give one of `locals` different values (`c =
+  /// z->left ? z->left : z->right;`) stay apart while it is used. Before
+  /// `find`.
+  void keepOrigins(llvm::ArrayRef<const clang::VarDecl *> locals) {
+    split.insert(locals.begin(), locals.end());
+  }
+
+  /// Amendment 281: and a path on which `condition`, which tells what `local`
+  /// points to, is `truth` stays apart from the others so.
+  void keepTold(const clang::Expr &condition, bool truth,
+                const clang::VarDecl *local) {
+    split.insert(local);
+    told.try_emplace(&condition, truth, local);
+  }
 
   /// Reads the branches of `graph`; whether two of them may depend on each
   /// other.
@@ -138,6 +157,10 @@ private:
   [[nodiscard]] const clang::VarDecl *flagOf(const clang::Expr &value) const;
   /// `value` is tested, or given to a flag: what tells which arm gave it.
   void noteChoice(const clang::Expr *value);
+  /// The same of a `?:` that a local of `keepOrigins` is given.
+  void noteArms(const clang::Expr *value);
+  /// The local of `keepOrigins` that `value` names.
+  [[nodiscard]] const clang::VarDecl *splitBy(const clang::Expr &value) const;
   void noteSides(const clang::Expr *side, const clang::BinaryOperator &of);
   void stored(PathFacts &facts, const clang::Expr &target,
               const clang::Expr *value) const;
@@ -169,6 +192,10 @@ private:
   /// The tests on the left of a `||` (`&&`) that make it true (false).
   std::map<const clang::Expr *, const clang::BinaryOperator *> sides;
   bool answers = true;
+  llvm::SmallPtrSet<const clang::VarDecl *, 4> split;
+  std::map<const clang::Expr *, std::pair<bool, const clang::VarDecl *>> told;
+  /// The arms of the `?:` that such a local is given, and which it is one of.
+  std::map<const clang::Expr *, const clang::Expr *> armOf;
   /// By the block: the tests and the flags that are asked for from there on,
   /// before what they read may have changed.
   struct Asked {

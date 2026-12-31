@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -538,10 +539,21 @@ public:
          std::optional<unsigned> arguments = std::nullopt) const;
 
 private:
+  /// The rules ask for the row of a call each time that they meet it.
+  struct NameHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view name) const {
+      return std::hash<std::string_view>{}(name);
+    }
+  };
   std::vector<LibraryEntry> rows;
-  std::multimap<std::string, std::size_t, std::less<>> byName;
+  /// The rows of each name, in the order of the table.
+  std::unordered_map<std::string, std::vector<std::size_t>, NameHash,
+                     std::equal_to<>>
+      byName;
   /// Alias name to (row index, index into the row's `chk`).
-  std::map<std::string, std::pair<std::size_t, std::size_t>, std::less<>>
+  std::unordered_map<std::string, std::pair<std::size_t, std::size_t>, NameHash,
+                     std::equal_to<>>
       byAlias;
   /// (class, trait) and (class, clause, member) of the class rows;
   /// (function, trait) of the function rows.

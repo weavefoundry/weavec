@@ -47,7 +47,7 @@ int b1(R *r) {
     return 0;
   T *x = tail(n);
   unlink_(r, x);
-// expected-error@+1 {{'n' may point into what 'x' owned before the call to 'unlink_', which may release or replace it [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'n' points into what 'r->head' owned before it was released by 'unlink_' [weavec-safe:stale-borrow]}}
   return n->v;
 }
 int b2(R *r) {

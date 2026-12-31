@@ -1521,7 +1521,7 @@ bool LibrarySpecParser::parseEntry() {
     return fail("unexpected text after ';'");
   if (!validateEntry(entry))
     return false;
-  spec.byName.emplace(entry.name, spec.rows.size());
+  spec.byName[entry.name].push_back(spec.rows.size());
   spec.rows.push_back(std::move(entry));
   entryName.clear();
   return true;
@@ -1620,7 +1620,7 @@ std::optional<std::string_view> LibrarySpec::type(std::string_view name) const {
 
 const LibraryEntry *LibrarySpec::find(std::string_view name) const {
   const auto found = byName.find(name);
-  return found == byName.end() ? nullptr : &rows[found->second];
+  return found == byName.end() ? nullptr : &rows[found->second.front()];
 }
 
 /// Whether a call of `arguments` arguments fits `entry`.
@@ -1644,14 +1644,14 @@ LibrarySpec::lookup(std::string_view callee,
       return LibraryMatch{.entry = &entry,
                           .alias = &entry.chk[found->second.second]};
     }
-    const auto [first, last] = byName.equal_range(name);
-    if (first == last)
+    const auto named = byName.find(name);
+    if (named == byName.end())
       continue;
     if (arguments)
-      for (auto it = first; it != last; ++it)
-        if (fits(rows[it->second], *arguments))
-          return LibraryMatch{.entry = &rows[it->second]};
-    return LibraryMatch{.entry = &rows[first->second]};
+      for (const std::size_t row : named->second)
+        if (fits(rows[row], *arguments))
+          return LibraryMatch{.entry = &rows[row]};
+    return LibraryMatch{.entry = &rows[named->second.front()]};
   }
   return std::nullopt;
 }

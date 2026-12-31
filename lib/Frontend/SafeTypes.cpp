@@ -2415,6 +2415,18 @@ void TypeMarks::compare(const clang::CallExpr &call,
     unit.startedLinks[at->second].compared = true;
 }
 
+void TypeMarks::compare(const SafeUnit::EitherLink &either) {
+  const auto at = droppedLinks.find({either.call, either.link});
+  if (at == droppedLinks.end())
+    return;
+  SafeUnit::StartedLink &link = unit.startedLinks[at->second];
+  // (Compared always, or not yet.)
+  if (link.compared && link.with.empty())
+    return;
+  link.compared = true;
+  link.with.push_back(linkIn(*either.with, ast).offset);
+}
+
 void TypeMarks::compare(const clang::Expr &member) {
   if (const auto link = links.find(&member); link != links.end())
     unit.startedLinks[link->second].compared = true;
@@ -2496,6 +2508,38 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
                                           link.getExprLoc(), assign.getLHS()),
                       .slot = slot});
   rewrites.back().apply();
+}
+
+void TypeMarks::child(clang::BinaryOperator &equality,
+                      const Replacements::Child &child) {
+  if (child.link->HasSideEffects(ast) || equality.HasSideEffects(ast) ||
+      !unlinked.try_emplace(&equality, unit.unlinked.size()).second)
+    return;
+  const auto written = [&](const clang::Expr &expression) {
+    std::string text;
+    llvm::raw_string_ostream stream(text);
+    expression.printPretty(stream, nullptr, ast.getPrintingPolicy());
+    return text;
+  };
+  const std::uint64_t index = unit.unlinked.size();
+  unit.unlinked.push_back(
+      {.place = written(*child.link),
+       .node = written(*child.named->IgnoreParenImpCasts())});
+  // `y->up == (y->up == z ? mark(y, &z->right) : y, z)`.
+  const clang::SourceLocation at = equality.getExprLoc();
+  const clang::FPOptionsOverride options;
+  auto *holds = clang::BinaryOperator::Create(
+      ast, equality.getLHS(), equality.getRHS(), clang::BO_EQ,
+      equality.getType(), clang::VK_PRValue, clang::OK_Ordinary, at, options);
+  clang::Expr *compared =
+      call(UnlinksMarker, child.named, index, at, child.link);
+  auto *either = new (ast) clang::ConditionalOperator(
+      holds, at, compared, at, child.named, child.named->getType(),
+      clang::VK_PRValue, clang::OK_Ordinary);
+  for (const clang::Expr *made : {static_cast<const clang::Expr *>(holds),
+                                  static_cast<const clang::Expr *>(compared)})
+    rewritten.insert(made);
+  before(equality, *either);
 }
 
 void TypeMarks::keeps(clang::CallExpr &call) {
@@ -2929,6 +2973,9 @@ public:
   }
 
   bool VisitBinaryOperator(clang::BinaryOperator *op) {
+    if (const Replacements::Child child = replaced.childIn(*op);
+        child.link != nullptr)
+      marks.child(*op, child);
     if (op->isAssignmentOp()) {
       writes.insert(op->getLHS()->IgnoreParens());
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)

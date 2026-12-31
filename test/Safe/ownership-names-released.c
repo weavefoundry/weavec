@@ -14,7 +14,6 @@ void a1(struct h *p, struct vs *WEAVEC_OWNED v) {
   for (int i = 0; i < v->n; i++)
 // expected-error@+1 {{'v->a[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
     free(v->a[i]);
-// expected-error@+1 {{'the value' is released by 'free' and is not an owner [weavec-safe:owner-source]}}
   free(p->v ? NULL : NULL);
   struct h k = {v};
 // expected-error@+1 {{the elements of 'k.v->a' may still own blocks when 'k.v->a' is released: 'k.v->a[i]' [weavec-safe:owner-leak]}}

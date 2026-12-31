@@ -504,7 +504,20 @@ private:
       } else {
         llvm::Value *held =
             builder.CreateAlignedLoad(module.ptr, place, llvm::Align(8));
-        linkFail(builder.CreateIsNotNull(held), call, at, held, link.member,
+        llvm::Value *lost = builder.CreateIsNotNull(held);
+        llvm::Value *other = nullptr;
+        for (const std::uint64_t offset : link.with) {
+          llvm::Value *there =
+              builder.CreateIsNotNull(builder.CreateAlignedLoad(
+                  module.ptr,
+                  builder.CreateGEP(module.i8, node,
+                                    llvm::ConstantInt::get(module.i64, offset)),
+                  llvm::Align(8)));
+          other = other == nullptr ? there : builder.CreateOr(other, there);
+        }
+        if (other != nullptr)
+          lost = builder.CreateAnd(lost, other);
+        linkFail(lost, call, at, held, link.member,
                  released ? module.text(link.released) : nullptr,
                  released ? 1 : 0);
       }

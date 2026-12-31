@@ -22,6 +22,7 @@
 #include "SafePositions.h"
 #include "SafeThreads.h"
 #include "SafeTypes.h"
+#include "SafeValues.h"
 #include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/Command.h"
 #include "weavec/Frontend/Definitions.h"
@@ -959,8 +960,8 @@ std::optional<core::LibraryMatch>
 libraryRowOf(const clang::FunctionDecl &callee, unsigned arguments) {
   if (callee.getIdentifier() == nullptr)
     return std::nullopt;
-  std::optional<core::LibraryMatch> match =
-      core::LibrarySpec::shipped().lookup(callee.getName().str(), arguments);
+  std::optional<core::LibraryMatch> match = core::LibrarySpec::shipped().lookup(
+      std::string_view(callee.getName()), arguments);
   // (A template of the C++ library is not the C function of its name:
   // `std::bind`.)
   if (match &&
@@ -1251,6 +1252,8 @@ Replacements::Replacements(const clang::Stmt *body,
       parts.given.insert(parts.given.end(), call->arg_begin(), call->arg_end());
     }
     const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+    if (assign != nullptr && assign->isEqualityOp())
+      parts.equalities.push_back(assign);
     if (assign == nullptr || assign->getOpcode() != clang::BO_Assign)
       continue;
     parts.assigns.push_back(assign);
@@ -1328,6 +1331,8 @@ Replacements::Replacements(const clang::Stmt *body,
     findBefore(*list, parts, ast);
   for (const clang::IfStmt *test : parts.tests)
     findExchange(*test, parts, ast);
+  for (const clang::BinaryOperator *equality : parts.equalities)
+    findChild(*equality, parts, ast);
 }
 
 /// Whether `value` is null, or what `p->head = p->tail = NULL` gives.
@@ -1491,6 +1496,82 @@ void Replacements::findExchange(const clang::IfStmt &test, const Parts &parts,
       for (const clang::BinaryOperator *store : found)
         exchanges.try_emplace(store, back);
   }
+}
+
+void Replacements::findChild(const clang::BinaryOperator &equality,
+                             const Parts &parts, const clang::ASTContext &ast) {
+  const auto look = [&](const clang::Expr &up, const clang::Expr &above) {
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(up.IgnoreParenImpCasts());
+    const clang::VarDecl *parent = variableRead(above);
+    const clang::VarDecl *node = member == nullptr || !member->isArrow()
+                                     ? nullptr
+                                     : variableRead(*member->getBase());
+    const clang::MemberExpr *back =
+        node == nullptr ? nullptr : parts.backs.lookup(node);
+    if (back == nullptr || parent == nullptr || parent == node ||
+        back->getMemberDecl() != member->getMemberDecl() ||
+        !clang::ASTContext::hasSameUnqualifiedType(
+            node->getType()->getPointeeType(),
+            parent->getType()->getPointeeType()))
+      return;
+    // `z->right`, an owner.
+    const auto linkOfParent = [&](const clang::Expr *value) {
+      const auto *link =
+          llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenImpCasts());
+      return link != nullptr && link->isArrow() && ownsPlace(*link, ast) &&
+                     ownerLink(*link->getMemberDecl(), ast) &&
+                     variableRead(*link->getBase()) == parent
+                 ? link
+                 : nullptr;
+    };
+    const clang::Expr *from = nullptr;
+    bool several = llvm::isa<clang::ParmVarDecl>(node);
+    const auto given = [&](const clang::Expr *value) {
+      // (`y = y->left;` goes on below.)
+      const auto *step =
+          llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenImpCasts());
+      if (step != nullptr && step->isArrow() &&
+          variableRead(*step->getBase()) == node &&
+          ownerLink(*step->getMemberDecl(), ast))
+        return;
+      // (`y = z;` before it is no child, whose link back is not `z`.)
+      if (variableRead(*value) == parent)
+        return;
+      several = several || from != nullptr;
+      from = value;
+    };
+    if (node->hasInit())
+      given(node->getInit());
+    for (const clang::BinaryOperator *assign : parts.assigns)
+      if (variableNamed(*assign->getLHS()->IgnoreParens()) == node)
+        given(assign->getRHS());
+    if (several || from == nullptr)
+      return;
+    const clang::MemberExpr *link = linkOfParent(from);
+    const clang::Expr *owned = from;
+    if (const auto *call =
+            llvm::dyn_cast<clang::CallExpr>(from->IgnoreParenImpCasts()))
+      for (const clang::Expr *argument : call->arguments())
+        if (const clang::MemberExpr *each = linkOfParent(argument)) {
+          if (link != nullptr)
+            return;
+          link = each;
+          owned = argument;
+        }
+    if (link != nullptr)
+      children.try_emplace(
+          &equality,
+          // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
+          Child{.named = const_cast<clang::Expr *>(member->getBase()),
+                .link = const_cast<clang::MemberExpr *>(link),
+                .up = const_cast<clang::MemberExpr *>(member),
+                .from = from,
+                .owned = owned});
+    // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
+  };
+  look(*equality.getLHS(), *equality.getRHS());
+  look(*equality.getRHS(), *equality.getLHS());
 }
 
 void Replacements::findBefore(const clang::CompoundStmt &list,
@@ -4617,6 +4698,10 @@ private:
   llvm::DenseMap<const clang::VarDecl *, std::vector<const clang::Expr *>>
       pointerValues;
   llvm::DenseSet<const clang::VarDecl *> measuredPointers;
+  /// The locals whose address the function takes.
+  llvm::DenseSet<const clang::VarDecl *> addressedLocals;
+  /// And those to a block in which it stores a pointer: `v->at = text;`.
+  llvm::DenseSet<const clang::VarDecl *> filledBlocks;
   /// What an integer variable declared with no value is assigned.
   llvm::DenseMap<const clang::VarDecl *, const clang::Expr *> integerValues;
 
@@ -4627,6 +4712,7 @@ private:
         assigned;
     llvm::DenseSet<const clang::VarDecl *> addressed;
     collectAssignments(function.getBody(), assigned, addressed);
+    addressedLocals = addressed;
     collectOrigins(function.getBody());
     for (auto &[variable, values] : assigned)
       localBounded[variable] = true;
@@ -4835,6 +4921,8 @@ private:
     for (const auto &[block, value, assigned] : inBlocks) {
       llvm::SmallPtrSet<const clang::VarDecl *, 4> names;
       sameBlock(*block, names);
+      filledBlocks.insert(block);
+      filledBlocks.insert(names.begin(), names.end());
       // (`struct node **link = find(t, key); *link = n;`: in what others have,
       // where `escape` looks at what is stored.)
       for (const clang::VarDecl *name : names)
@@ -5964,6 +6052,33 @@ private:
     return (llvm::isa<clang::ParmVarDecl>(variable) ? "parameter '"
                                                     : "local '") +
            variable->getNameAsString() + "'";
+  }
+
+  /// RFC 0043 amendment 281: the same where `value` is evaluated: `struct node
+  /// *y = z; … y = least(z->right); … y->right->up = y;` stores no `z`.
+  [[nodiscard]] Origins originsNow(const clang::Expr *value) const {
+    const auto *read =
+        llvm::dyn_cast<clang::DeclRefExpr>(value->IgnoreParenCasts());
+    const auto *local = read == nullptr || cxx
+                            ? nullptr
+                            : llvm::dyn_cast<clang::VarDecl>(read->getDecl());
+    Origins origins = originsOf(value);
+    if (origins.empty() || local == nullptr || !local->hasLocalStorage() ||
+        llvm::isa<clang::ParmVarDecl>(local) ||
+        !local->getType()->isPointerType() || addressedLocals.contains(local) ||
+        filledBlocks.contains(local))
+      return origins;
+    const std::optional<ValueSet> values =
+        valuesAt(*local, *read, *function.getBody());
+    if (!values)
+      return origins;
+    Origins now;
+    for (const clang::Expr *each : *values)
+      addOrigins(each, now);
+    // (`p = text; p = p + 1;`: as before.)
+    origins.remove_if(
+        [&](const clang::NamedDecl *origin) { return !now.contains(origin); });
+    return origins;
   }
 
   /// The borrowed parameters `expression` may derive from (§5).
@@ -8964,7 +9079,7 @@ private:
   void storesBorrowed(const clang::Expr *value, clang::SourceLocation at,
                       const clang::FieldDecl *keeper = nullptr,
                       const clang::Expr *into = nullptr) {
-    Origins origins = originsOf(value);
+    Origins origins = originsNow(value);
     llvm::SmallPtrSet<const clang::VarDecl *, 4> read;
     const bool isText = !cxx && !origins.empty() && onlyStrings(*value, read);
     origins.remove_if([&](const clang::NamedDecl *origin) {
@@ -11148,6 +11263,9 @@ private:
     for (const auto &[call, field] : out->dropped)
       typeMarks->compare(*call, *field);
     out->dropped.clear();
+    for (const SafeUnit::EitherLink &pair : out->either)
+      typeMarks->compare(pair);
+    out->either.clear();
     for (const clang::BinaryOperator *assign : out->unlinks)
       typeMarks->compare(*assign);
     out->unlinks.clear();

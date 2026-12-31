@@ -656,6 +656,23 @@ public:
     return exchanges.lookup(&assign);
   }
 
+  /// Amendment 281: `y->up == z`, or `!=`, where `y` was found below a link of
+  /// `z`, `y = least(z->right);`: if it holds, that link owns `y`.
+  struct Child {
+    /// `y`, as `y->up` reads it.
+    clang::Expr *named = nullptr;
+    clang::MemberExpr *link = nullptr;
+    clang::MemberExpr *up = nullptr;
+    /// What `y` was given: `z->right`, or the call that was given that; and
+    /// the value of `z->right` there.
+    const clang::Expr *from = nullptr;
+    const clang::Expr *owned = nullptr;
+  };
+  /// With no link, for a comparison that is no such.
+  [[nodiscard]] Child childIn(const clang::BinaryOperator &equality) const {
+    return children.lookup(&equality);
+  }
+
   /// Whether an assignment takes `node` out as the last of its list.
   [[nodiscard]] bool wasLast(const clang::VarDecl &node) const {
     return ends.contains(&node);
@@ -675,6 +692,7 @@ private:
     std::vector<const clang::IfStmt *> tests;
     /// `n->prev`, of a local or a parameter `n`: no owner.
     llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 4> backs;
+    std::vector<const clang::BinaryOperator *> equalities;
   };
   void findLast(const Parts &parts, const clang::ASTContext &ast);
   void findFirst(const Parts &parts, const clang::ASTContext &ast);
@@ -682,7 +700,10 @@ private:
                   const clang::ASTContext &ast);
   void findExchange(const clang::IfStmt &test, const Parts &parts,
                     const clang::ASTContext &ast);
+  void findChild(const clang::BinaryOperator &equality, const Parts &parts,
+                 const clang::ASTContext &ast);
 
+  llvm::SmallDenseMap<const clang::BinaryOperator *, Child, 2> children;
   llvm::SmallDenseMap<const clang::BinaryOperator *, Before, 4> inserted;
   llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 4>
       exchanges;
@@ -807,6 +828,9 @@ struct OwnerSummary {
     std::optional<unsigned> with = std::nullopt;
   };
   std::map<unsigned, Unlink> unlinks;
+  /// Amendment 279: the parameters whose block it may release by another name,
+  /// a local that it gave the pointer.
+  std::set<unsigned> releasesAlso;
   /// Amendment 243: that of the owners in the block of a parameter that it took
   /// out of its place, where it gives the block up.
   std::map<unsigned, std::map<std::vector<std::uintptr_t>, unsigned>>
@@ -878,6 +902,13 @@ struct OwnerSummary {
   /// `astray`, on some path it is not known to be (RFC 0043 amendment 102).
   std::optional<unsigned> within;
   bool astray = false;
+  /// Amendment 281: the parameters that are owners, with a parameter that
+  /// their block is only kept below by a link that owns nothing:
+  /// `u->up->left = v;`.
+  std::set<std::pair<unsigned, unsigned>> keptAcross;
+  /// And those that it stores, while it moves nothing else: what their blocks
+  /// own is there still.
+  std::set<unsigned> keptWhole;
   [[nodiscard]] std::optional<unsigned> inside() const {
     return settled && !astray ? within : std::nullopt;
   }
@@ -1085,6 +1116,9 @@ struct OwnerSummaries {
   DeclMap<const clang::FunctionDecl *,
           std::optional<std::map<unsigned, OwnerMembers>>>
       returned;
+  /// The members by which a function of the file finds the place of a node,
+  /// found when first asked for (amendment 281).
+  std::optional<DeclSet<const clang::ValueDecl *>> backs;
   /// The members of what a parameter points to that the function names, and
   /// those that it gives it to do; null, it does more with it (amendment
   /// 103).

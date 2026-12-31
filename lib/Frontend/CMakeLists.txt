@@ -78,6 +78,7 @@ weavec_add_library(
           SafeTags.cpp
           SafeThreads.cpp
           SafeTypes.cpp
+          SafeValues.cpp
           SafeZeros.cpp
           GuardTypes.cpp
           GuardVectors.cpp

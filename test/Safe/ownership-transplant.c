@@ -338,7 +338,6 @@ void b2(struct t *t, struct n *z) {
     z->up->left = c;
   else
     z->up->right = c;
-// expected-error@+1 {{'z->right' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
   free(z);
 }
 void b3(struct t *t, struct n *z) {

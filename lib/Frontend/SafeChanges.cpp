@@ -244,10 +244,10 @@ void eachGiven(const clang::Stmt &statement, const clang::ASTContext &ast,
     llvm::SmallVector<const clang::Expr *, 2> arms = {value};
     while (!arms.empty()) {
       const clang::Expr *arm = arms.pop_back_val();
-      const auto *choice = arm == nullptr
-                               ? nullptr
-                               : llvm::dyn_cast<clang::ConditionalOperator>(
-                                     arm->IgnoreParenCasts());
+      if (arm == nullptr)
+        continue;
+      const auto *choice =
+          llvm::dyn_cast<clang::ConditionalOperator>(arm->IgnoreParenCasts());
       if (choice != nullptr)
         arms.append({choice->getFalseExpr(), choice->getTrueExpr()});
       else if (placeRead(arm) != nullptr)
