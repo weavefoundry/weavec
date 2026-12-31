@@ -258,6 +258,11 @@ struct Loan {
   /// Amendment 107: a local through which it is reached: what the local, an
   /// object the borrow's holder refers to, borrows itself.
   const clang::VarDecl *via = nullptr;
+  /// Amendment 259: the variable of a loop, an element of what the loop walks,
+  /// from which it was taken; and how many of the loops around, from that one
+  /// outwards, are in a later turn since (`CxxFlow::turnsOf`).
+  const clang::VarDecl *turn = nullptr;
+  unsigned past = 0;
   static constexpr unsigned Deepest = 6;
   /// From an object to its member `field`.
   void select(const clang::FieldDecl &field) {
@@ -670,9 +675,15 @@ struct CalleeFacts {
   /// an object of what it is given: `std::make_unique<Row>(name, count)`,
   /// `rows.emplace_back(name, count)`.
   struct Making {
+    /// Null for a struct whose members are given (`std::make_unique<Pair>(name,
+    /// 1)`).
     const clang::CXXConstructorDecl *constructor = nullptr;
-    /// What each of its parameters is given there, but for default arguments.
+    const clang::CXXRecordDecl *made = nullptr;
+    /// What each of its parameters, or members, is given there, but for default
+    /// arguments.
     std::vector<const clang::Expr *> given;
+    /// The parameters that a temporary of a default argument is for.
+    std::vector<unsigned> defaulted;
   };
   DeclMap<const clang::FunctionDecl *, std::optional<Making>> making;
   /// Amendment 85: what the callables in the locals of a function hold, for
@@ -1166,10 +1177,129 @@ public:
     observed = nullptr;
     if (!found.known)
       return {};
+    // (Amendment 259: the turns of its loops are none of its callers', nor of
+    // its own where it calls itself.)
+    for (std::optional<Value> *of :
+         {&found.returns, &found.returnsPart, &found.returnsReached})
+      if (of->has_value())
+        forgetTurns((*of)->loans);
+    for (llvm::SmallVector<Loan, 2> *of :
+         {&found.storedOwn, &found.leaves, &found.given, &found.result.loans})
+      forgetTurns(*of);
+    for (auto &[field, loan] : found.joined)
+      forgetTurn(loan);
+    for (MemberFacts::Change &change : found.changes)
+      forgetTurn(change.object);
+    for (auto *of : {&found.captured, &found.globals})
+      for (auto &[variable, change] : *of)
+        forgetTurn(change.object);
     return found;
   }
 
 private:
+  static void forgetTurn(Loan &loan) {
+    loan.turn = nullptr;
+    loan.past = 0;
+  }
+  static void forgetTurns(Loans &loans) {
+    for (Loan &loan : loans)
+      forgetTurn(loan);
+  }
+  /// Amendment 259: the turns of the loop whose variable `variable` is, if it
+  /// is one, as `turnsOf` has them.
+  [[nodiscard]] const llvm::SmallVector<const clang::VarDecl *, 1> &
+  turnsOfVariable(const clang::VarDecl &variable) {
+    const auto [found, first] =
+        turnsOfLoops.try_emplace(variable.getCanonicalDecl());
+    if (first) {
+      auto turns = turnsFrom(&variable, nullptr);
+      if (turns.empty() || turns.front() != variable.getCanonicalDecl())
+        turns.clear();
+      turnsOfLoops[variable.getCanonicalDecl()] = std::move(turns);
+      return turnsOfLoops[variable.getCanonicalDecl()];
+    }
+    return found->second;
+  }
+  std::map<const clang::VarDecl *, llvm::SmallVector<const clang::VarDecl *, 1>>
+      turnsOfLoops;
+  /// Amendment 259: the two are of different elements of what a loop walks: the
+  /// one of this turn, and that of one before.
+  [[nodiscard]] bool inOtherTurns(const Loan &one, const Loan &other) {
+    if (one.turn == nullptr || other.turn == nullptr || one.past == other.past)
+      return false;
+    const auto &mine = turnsOfVariable(*one.turn);
+    const auto &theirs = turnsOfVariable(*other.turn);
+    for (const auto &[at, turn] : llvm::enumerate(mine))
+      if (const auto *const same = llvm::find(theirs, turn);
+          same != theirs.end() &&
+          (one.past > at) !=
+              (std::cmp_greater(other.past, same - theirs.begin())))
+        return true;
+    return false;
+  }
+  /// Of the elements that both are of, each is of another turn.
+  [[nodiscard]] bool onlyOtherTurns(const Loans &some, const Loans &others) {
+    bool found = false;
+    for (const Loan &one : some)
+      for (const Loan &other : others) {
+        if (one.root.beyond || !one.root.overlaps(other.root))
+          continue;
+        if (!inOtherTurns(one, other))
+          return false;
+        found = true;
+      }
+    return found;
+  }
+  /// `variable` is declared, or is a counter that is stepped: the next turn of
+  /// a loop, or its first.
+  void turnLoans(Flow &flow, const clang::VarDecl &variable) {
+    const clang::CXXForRangeStmt *loop = loopOf(variable);
+    const clang::VarDecl *each =
+        loop == nullptr ? nullptr : loop->getLoopVariable();
+    const auto step = [&](Loan &loan) {
+      if (loan.turn == nullptr)
+        return;
+      const auto &turns = turnsOfVariable(*loan.turn);
+      // (Of a loop of the function around a lambda, or of one that ended.)
+      if (turns.empty() ||
+          counterOf(*turns.back()) == variable.getCanonicalDecl()) {
+        forgetTurn(loan);
+        return;
+      }
+      const clang::VarDecl *now = each == nullptr ? variable.getCanonicalDecl()
+                                                  : each->getCanonicalDecl();
+      const auto *const found = llvm::find(turns, now);
+      if (found == turns.end())
+        return;
+      const auto at = static_cast<unsigned>(found - turns.begin());
+      if (each == nullptr || each == &variable)
+        loan.past = std::max(loan.past, at + 1);
+      else if (loop->getRangeStmt()->getSingleDecl() == &variable &&
+               loan.past < at + 2)
+        forgetTurn(loan);
+    };
+    for (auto &[holder, borrow] : flow.borrows)
+      for (Loan &loan : borrow.loans)
+        step(loan);
+    for (auto &[place, borrow] : flow.kept)
+      for (Loan &loan : borrow.loans)
+        step(loan);
+  }
+  /// `variable`, a reference to an element of what a loop walks, was declared.
+  void markTurn(Flow &flow, const clang::VarDecl &variable) {
+    const auto found = flow.borrows.find(variable.getCanonicalDecl());
+    if (found == flow.borrows.end() || turnsOfVariable(variable).empty() ||
+        CxxKinds::shared(
+            variable.getType().getNonReferenceType()->getAsCXXRecordDecl()))
+      return;
+    for (Loan &loan : found->second.loans)
+      if (loan.depth != 0 && !loan.root.beyond &&
+          (loan.root.kind == RootKind::Var ||
+           loan.root.kind == RootKind::This)) {
+        loan.turn = variable.getCanonicalDecl();
+        loan.past = 0;
+      }
+  }
   [[nodiscard]] static bool ofCoroutine(const clang::FunctionDecl &function,
                                         const clang::Stmt &body) {
     const auto *coroutine = llvm::dyn_cast_or_null<clang::CoroutineBodyStmt>(
@@ -2762,7 +2892,7 @@ private:
   [[nodiscard]] std::optional<std::pair<Making, unsigned>>
   makingOf(const Call &call) {
     if (call.callee == nullptr || !isLibrary(*call.callee) ||
-        call.callee->getPrimaryTemplate() == nullptr || call.arguments.empty())
+        call.callee->getPrimaryTemplate() == nullptr)
       return std::nullopt;
     if (kinds.callees == nullptr)
       kinds.callees = std::make_shared<CalleeFacts>();
@@ -2774,17 +2904,26 @@ private:
         known->second->given.size() > call.arguments.size())
       return std::nullopt;
     const Making &made = *known->second;
-    const auto skipped =
-        static_cast<unsigned>(call.arguments.size() - made.given.size());
-    // (What it is given is what the call was, in the same order.)
-    for (std::size_t i = 0; i < made.given.size(); ++i)
-      if (!clang::ASTContext::hasSameUnqualifiedType(
-              writtenThere(made.given[i])->getType().getNonReferenceType(),
-              call.arguments[skipped + i]
-                  .expression->getType()
-                  .getNonReferenceType()))
+    // (What it is given is what the call was, in the same order: the last of
+    // them, or, for an element of a `std::tuple`, some before.)
+    const auto fits = [&](unsigned skipped) {
+      for (std::size_t i = 0; i < made.given.size(); ++i)
+        if (!clang::ASTContext::hasSameUnqualifiedType(
+                writtenThere(made.given[i])->getType().getNonReferenceType(),
+                call.arguments[skipped + i]
+                    .expression->getType()
+                    .getNonReferenceType()))
+          return false;
+      return true;
+    };
+    for (auto skipped =
+             static_cast<unsigned>(call.arguments.size() - made.given.size());
+         ; --skipped) {
+      if (fits(skipped))
+        return std::pair(made, skipped);
+      if (skipped == 0)
         return std::nullopt;
-    return std::pair(made, skipped);
+    }
   }
   /// `expression` without what converts it, and without `std::forward`.
   [[nodiscard]] static const clang::Expr *
@@ -2849,10 +2988,36 @@ private:
             construct->getNumArgs() != 0 &&
             !constructor->isCopyOrMoveConstructor()) {
           one = !found.has_value() || found->constructor == constructor;
-          Making made{.constructor = constructor, .given = {}};
-          for (const clang::Expr *each : construct->arguments())
-            if (!llvm::isa<clang::CXXDefaultArgExpr>(each))
+          Making made{.constructor = constructor,
+                      .made = constructor->getParent(),
+                      .given = {},
+                      .defaulted = {}};
+          for (const auto &[index, each] :
+               llvm::enumerate(construct->arguments())) {
+            const auto *byDefault =
+                llvm::dyn_cast<clang::CXXDefaultArgExpr>(each);
+            if (byDefault == nullptr)
               made.given.push_back(each);
+            else if (llvm::isa<clang::MaterializeTemporaryExpr>(
+                         strip(byDefault->getExpr())->IgnoreParens()))
+              made.defaulted.push_back(static_cast<unsigned>(index));
+          }
+          found = std::move(made);
+        }
+      } else if (const auto *whole =
+                     llvm::dyn_cast<clang::CXXParenListInitExpr>(statement)) {
+        // (`std::make_unique<Pair>(name, 1)`, a struct with no constructor.)
+        const clang::CXXRecordDecl *record =
+            whole->getType()->getAsCXXRecordDecl();
+        if (record != nullptr && !isLibrary(*record)) {
+          one = !found.has_value() ||
+                (found->constructor == nullptr && found->made == record);
+          Making made{.constructor = nullptr,
+                      .made = record,
+                      .given = {},
+                      .defaulted = {}};
+          for (const clang::Expr *each : whole->getUserSpecifiedInitExprs())
+            made.given.push_back(each);
           found = std::move(made);
         }
       }
@@ -2993,20 +3158,88 @@ private:
     const clang::ParmVarDecl &parameter = *definition->getParamDecl(index);
     const auto mentions = [&](const clang::Stmt *statement,
                               const auto &self) -> bool {
-      const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(statement);
-      return statement != nullptr &&
-             ((named != nullptr && named->getDecl() == &parameter) ||
-              llvm::isa<clang::LambdaExpr>(statement) ||
-              llvm::any_of(
-                  statement->children(),
-                  [&](const clang::Stmt *child) { return self(child, self); }));
+      if (statement == nullptr)
+        return false;
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement))
+        return named->getDecl() == &parameter;
+      // (`[name] { … }` has a copy of the name.)
+      if (const auto *lambda = llvm::dyn_cast<clang::LambdaExpr>(statement))
+        return llvm::any_of(
+            lambda->captures(), [&](const clang::LambdaCapture &each) {
+              const auto *variable =
+                  each.capturesVariable()
+                      ? llvm::dyn_cast<clang::VarDecl>(each.getCapturedVar())
+                      : nullptr;
+              if (variable == nullptr)
+                return false;
+              const bool copies =
+                  each.getCaptureKind() == clang::LCK_ByCopy &&
+                  holdsNone(variable->getType().getNonReferenceType());
+              return variable == &parameter
+                         ? !copies
+                         : variable->isInitCapture() && !copies &&
+                               self(variable->getInit(), self);
+            });
+      // (`kind_(kindOf(name))`, a view of a table.)
+      if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(statement);
+          plain != nullptr && plain->getDirectCallee() != nullptr &&
+          !isLibrary(*plain->getDirectCallee()))
+        if (const Call call = describe(*plain); call.callee != nullptr)
+          if (const std::optional<Value> gives =
+                  resultOf(call, /*anywhere=*/true))
+            return (call.object != nullptr && self(call.object, self)) ||
+                   llvm::any_of(call.arguments, [&](const auto &each) {
+                     return (each.parameter == nullptr ||
+                             says(*call.callee,
+                                  each.parameter->getFunctionScopeIndex(),
+                                  EscapesAnnotation) ||
+                             comesFrom(*gives, call, each)) &&
+                            self(each.expression, self);
+                   });
+      return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+        return self(child, self);
+      });
     };
-    const auto holdsNone = [&](clang::QualType type) {
-      return !mayBorrowFrom(type) && !kinds.holdsErased(type) &&
-             !kinds.polymorphicHolder(type) && !leadsToHolders(type) &&
-             !CxxKinds::anyCallable(type);
+    // (`name_ = name;`, `names_.push_back(name);`, `if (name.empty()) …`)
+    const auto onlyCopied = [&](const clang::Stmt *statement,
+                                const auto &self) -> bool {
+      if (!mentions(statement, mentions))
+        return true;
+      if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(statement))
+        return llvm::all_of(block->body(), [&](const clang::Stmt *each) {
+          return self(each, self);
+        });
+      if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(statement))
+        return branch->getInit() == nullptr &&
+               branch->getConditionVariable() == nullptr &&
+               self(branch->getThen(), self) &&
+               (branch->getElse() == nullptr || self(branch->getElse(), self));
+      const auto *e = llvm::dyn_cast<clang::Expr>(statement);
+      if (e == nullptr)
+        return false;
+      e = strip(e)->IgnoreParenImpCasts();
+      const clang::Expr *into = nullptr;
+      if (const auto *gives = llvm::dyn_cast<clang::BinaryOperator>(e);
+          gives != nullptr && gives->isAssignmentOp())
+        into = gives->getLHS();
+      else if (const auto *assigns =
+                   llvm::dyn_cast<clang::CXXOperatorCallExpr>(e);
+               assigns != nullptr && assigns->isAssignmentOp())
+        into = assigns->getArg(0);
+      else if (const auto *method = llvm::dyn_cast<clang::CXXMemberCallExpr>(e);
+               method != nullptr && method->getMethodDecl() != nullptr &&
+               isLibrary(*method->getMethodDecl()))
+        into = method->getImplicitObjectArgument();
+      const auto *member =
+          into == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::MemberExpr>(into->IgnoreParenImpCasts());
+      return member != nullptr &&
+             llvm::isa<clang::CXXThisExpr>(
+                 member->getBase()->IgnoreParenImpCasts()) &&
+             holdsNone(member->getType());
     };
-    return !mentions(definition->getBody(), mentions) &&
+    return onlyCopied(definition->getBody(), onlyCopied) &&
            llvm::all_of(
                llvm::cast<clang::CXXConstructorDecl>(definition)->inits(),
                [&](const clang::CXXCtorInitializer *each) {
@@ -3029,8 +3262,32 @@ private:
       return !constructor->isCopyOrMoveConstructor() &&
              holdsNoneOf(*constructor, index);
     const auto made = makingOf(call);
-    return made.has_value() && index >= made->second &&
-           holdsNoneOf(*made->first.constructor, index - made->second);
+    if (!made.has_value() || index < made->second ||
+        index - made->second >= made->first.given.size())
+      return false;
+    if (made->first.constructor != nullptr)
+      return holdsNoneOf(*made->first.constructor, index - made->second);
+    const auto members = made->first.made->fields();
+    const auto member = std::next(members.begin(), index - made->second);
+    return made->first.made->getNumBases() == 0 && holdsNone(member->getType());
+  }
+  /// A member of type `type` holds no borrow.
+  [[nodiscard]] bool holdsNone(clang::QualType type) {
+    return !mayBorrowFrom(type) && !kinds.holdsErased(type) &&
+           !kinds.polymorphicHolder(type) && !leadsToHolders(type) &&
+           !CxxKinds::anyCallable(type);
+  }
+  /// What `made` holds may refer to the temporary that its parameter `index`
+  /// is given: the constructor says so, or nothing says that it does not.
+  [[nodiscard]] bool mayBind(const Making &made, unsigned index,
+                             clang::QualType temporary) {
+    if (made.constructor == nullptr)
+      return true;
+    return index < made.constructor->getNumParams() &&
+           !lentForCall(*made.constructor->getParamDecl(index)) &&
+           (bindsGiven(*made.constructor, index) ||
+            (kinds.mayBorrow(made.made, temporary) &&
+             !holdsNoneOf(*made.constructor, index)));
   }
   /// Amendment 257: the library makes an object of what `call` is given, and to
   /// give it a reference to another type it makes a temporary that is gone when
@@ -3041,26 +3298,52 @@ private:
     if (!made.has_value())
       return false;
     const auto &[of, skipped] = *made;
+    const auto refers = [&](clang::SourceLocation at, unsigned index,
+                            clang::QualType temporary,
+                            clang::SourceLocation parameter,
+                            llvm::StringRef makes) {
+      // (By the types alone, it may.)
+      const bool known =
+          of.constructor == nullptr || bindsGiven(*of.constructor, index);
+      const std::string type =
+          "'" +
+          temporary.getUnqualifiedType().getAsString(ast.getPrintingPolicy()) +
+          "'";
+      error(at, rule::Escape,
+            "the new '" + of.made->getNameAsString() +
+                (known ? "' would refer to a temporary "
+                       : "' may refer to a temporary ") +
+                type + " that " + called(call.callee) + " makes" + makes.str() +
+                ", which is gone when the call returns",
+            parameter,
+            "make the " + type +
+                " first, in a local that outlives the object, and give that; "
+                "or keep a copy in a member" +
+                (known ? ""
+                       : "; a constructor that keeps nothing of it says so "
+                         "with WEAVEC_BORROWED on the parameter"));
+    };
     for (unsigned i = 0; i < of.given.size(); ++i) {
       const auto *temporary = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(
           of.given[i]->IgnoreParens());
-      if (temporary == nullptr || !bindsGiven(*of.constructor, i))
+      if (temporary == nullptr || !mayBind(of, i, temporary->getType()))
         continue;
-      const std::string type =
-          "'" +
-          temporary->getType().getUnqualifiedType().getAsString(
-              ast.getPrintingPolicy()) +
-          "'";
-      const clang::Expr *given = call.arguments[skipped + i].expression;
-      error(given->getExprLoc(), rule::Escape,
-            "the new '" + of.constructor->getParent()->getNameAsString() +
-                "' would refer to a temporary " + type + " that " +
-                called(call.callee) +
-                " makes of this, which is gone when the call returns",
-            of.constructor->getParamDecl(i)->getLocation(),
-            "make the " + type +
-                " first, in a local that outlives the object, and give that; "
-                "or keep a copy in a member");
+      const clang::SourceLocation at =
+          call.arguments[skipped + i].expression->getExprLoc();
+      refers(at, i, temporary->getType(),
+             of.constructor != nullptr
+                 ? of.constructor->getParamDecl(i)->getLocation()
+                 : at,
+             " of this");
+      return true;
+    }
+    for (const unsigned index : of.defaulted) {
+      const clang::ParmVarDecl *parameter = of.constructor->getParamDecl(index);
+      const clang::QualType type = parameter->getType().getNonReferenceType();
+      if (!mayBind(of, index, type))
+        continue;
+      refers(call.at, index, type, parameter->getLocation(),
+             " of a default argument");
       return true;
     }
     return false;
@@ -5543,8 +5826,9 @@ private:
   // Effects
   //===--------------------------------------------------------------------===//
 
-  [[nodiscard]] static bool ended(const Loan &loan, const Loan &object,
-                                  Ends ends) {
+  [[nodiscard]] bool ended(const Loan &loan, const Loan &object, Ends ends) {
+    if (inOtherTurns(loan, object))
+      return false;
     // (What a guard says of a locked member ends with the lock; a change of
     // one ends what points into the member.)
     if (ends != Ends::All && object.root.kind == RootKind::Guard &&
@@ -6619,6 +6903,7 @@ private:
           refersOn(typeOf(*variable)))
         onlyWhole(names);
       const Loans of = change ? withJoined(names.loans) : names.loans;
+      const bool turned = change && onlyOtherTurns(objects.loans, of);
       for (const Loan &loan : of) {
         if ((ofOwn && isApartFromViews(loan, typeOf(*variable))) ||
             returnedByIt(loan) || (stays && loan.whole) ||
@@ -6660,6 +6945,9 @@ private:
         // at it or beside it.
         const auto *hit = llvm::find_if(objects.loans, [&](const Loan &object) {
           return loan.root.overlaps(object.root) &&
+                 !inOtherTurns(loan, object) &&
+                 !(turned && loan.root.beyond &&
+                   loan.root.kind == RootKind::Var) &&
                  (object.via == nullptr || object.via != variable) &&
                  (!named || object.root.field == nullptr) &&
                  (ended(loan, object, ends) ||
@@ -17260,6 +17548,11 @@ private:
               return true;
       }
 
+    // Amendment 259: elements of different turns of a loop.
+    const auto later = [&](const Loan &mine, const Loan &theirs) {
+      return !starts && inOtherTurns(mine, theirs);
+    };
+
     // Amendment 165: what the views in an argument lead to.
     const auto ledTo = [&](const Passed &each) {
       if (each.place.isNull())
@@ -17290,6 +17583,11 @@ private:
               !both && kinds.changesSame(placeType(call, *writer.expression),
                                          other.expression->getType());
           Value led = other.value;
+          // (Amendment 259: `for (auto &kid : kids) kid->collect(out);`: what
+          // the one of before refers to, and what this one does, whoever gives
+          // the function its elements keeps apart.)
+          const bool turned =
+              !starts && onlyOtherTurns(changes.loans, other.value.loans);
           if (same && !other.place.isNull())
             led.loans.append(ledTo(other).loans);
           for (const Loan &mine : changes.loans)
@@ -17301,7 +17599,9 @@ private:
                    (theirs.root.field != nullptr && theirs.root.beyond &&
                     theirs.depth != 0) ||
                    (!both && leadsToOwners(borrowed(other.expression)))) &&
-                  mine.root.overlaps(theirs.root) &&
+                  mine.root.overlaps(theirs.root) && !later(mine, theirs) &&
+                  !(turned && mine.root.beyond && theirs.root.beyond &&
+                    mine.root.kind == RootKind::Var) &&
                   (kinds.endsThrough(placeType(call, *writer.expression),
                                      borrowed(other.expression),
                                      mine.root.beyond) ||
@@ -17524,7 +17824,7 @@ private:
                   (changer.expression != call.object ||
                    (!theirs.deeper && !putsBack(other, theirs))) &&
                   theirs.depth > mine.depth &&
-                  mine.root.overlaps(theirs.root) &&
+                  mine.root.overlaps(theirs.root) && !later(mine, theirs) &&
                   !leavesMember(call, changer.parameter, changer.place, mine,
                                 theirs) &&
                   !standsWithin(call,
@@ -17596,7 +17896,7 @@ private:
             // A borrow below what the callee may change, the same object
             // passed twice, or an object and a part of it that owns
             // something (not two members under one guard).
-            if (mine.root.kind != RootKind::Guard &&
+            if (mine.root.kind != RootKind::Guard && !later(mine, theirs) &&
                 (!reference ||
                  (mine.root.same(theirs.root) && mine.depth == theirs.depth &&
                   // (Two that a function found somewhere in one owner are two:
@@ -17657,7 +17957,7 @@ private:
       if (library || changer.place.isNull() || other.place.isNull() ||
           mine.depth == 0 || mine.depth < theirs.depth || theirs.deeper ||
           mine.deeper || !mine.root.overlaps(theirs.root) ||
-          CxxKinds::anyCallable(changer.place) ||
+          later(mine, theirs) || CxxKinds::anyCallable(changer.place) ||
           CxxKinds::anyCallable(other.place) ||
           !kinds.lendsParts(changer.place))
         return false;
@@ -17679,7 +17979,7 @@ private:
     const auto beside = [&](const Passed &changer, const Loan &mine,
                             const Loan &theirs) {
       return mine.depth != 0 && mine.depth >= theirs.depth && !mine.deeper &&
-             mine.root.overlaps(theirs.root) &&
+             mine.root.overlaps(theirs.root) && !later(mine, theirs) &&
              mine.root.kind != RootKind::Guard &&
              !CxxKinds::anyCallable(changer.place) &&
              kinds.lendsParts(changer.place);
@@ -21447,19 +21747,26 @@ private:
   /// `for (Item &each : items) threads.emplace_back([&each] { … });`.
   [[nodiscard]] llvm::SmallVector<const clang::VarDecl *, 1>
   turnsOf(const clang::Expr *element) {
+    return turnsFrom(nullptr, element);
+  }
+  /// Of `first`, a variable, or else of `element`.
+  [[nodiscard]] llvm::SmallVector<const clang::VarDecl *, 1>
+  turnsFrom(const clang::VarDecl *first, const clang::Expr *element) {
     llvm::SmallVector<const clang::VarDecl *, 1> turns;
-    while (element != nullptr) {
-      element = element->IgnoreParenImpCasts();
-      if (const auto *part = llvm::dyn_cast<clang::MemberExpr>(element);
-          part != nullptr && !part->isArrow() &&
-          llvm::isa<clang::FieldDecl>(part->getMemberDecl()) &&
-          !part->getMemberDecl()->getType()->isReferenceType()) {
-        element = part->getBase();
-        continue;
+    while (first != nullptr || element != nullptr) {
+      const clang::VarDecl *variable = std::exchange(first, nullptr);
+      if (variable == nullptr) {
+        element = element->IgnoreParenImpCasts();
+        if (const auto *part = llvm::dyn_cast<clang::MemberExpr>(element);
+            part != nullptr && !part->isArrow() &&
+            llvm::isa<clang::FieldDecl>(part->getMemberDecl()) &&
+            !part->getMemberDecl()->getType()->isReferenceType()) {
+          element = part->getBase();
+          continue;
+        }
+        const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(element);
+        variable = named == nullptr ? nullptr : variableOf(*named);
       }
-      const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(element);
-      const clang::VarDecl *variable =
-          named == nullptr ? nullptr : variableOf(*named);
       if (variable != nullptr)
         variable = elementNamed(*variable);
       if (variable == nullptr || !variable->getType()->isLValueReferenceType())
@@ -32092,28 +32399,39 @@ private:
   keeperOf(const Flow &flow, const Call &call, const Value &target) {
     if (call.method != nullptr && call.method->isStatic())
       return nullptr;
-    if (const clang::VarDecl *own = ownObject(call.object)) {
-      // (One that has no place for a callable puts it in what it refers to:
-      // `struct Registrar { Bus &bus; void on(Callback f); }`.)
-      const clang::QualType type = typeOf(*own);
+    // (One that has no place for a callable puts it in what it refers to:
+    // `struct Registrar { Bus &bus; void on(Callback f); }`.)
+    const auto registers = [&](clang::QualType type) {
       llvm::SmallVector<clang::QualType, 4> others;
-      if (kinds.tracked(type) && !kinds.holdsErased(type) &&
-          kinds.pointees(type, others, /*all=*/true) &&
-          llvm::any_of(others, [&](clang::QualType to) {
-            return !to.isConstQualified() && !to->isFunctionType() &&
-                   kinds.holdsErased(to);
-          })) {
-        // (Nor in what it was given before.)
-        Value places = viewOf(flow, target);
-        llvm::erase_if(places.loans, [&](const Loan &loan) {
-          return localRoot(loan.root) &&
-                 (loan.root.variable() == nullptr ||
-                  !kinds.holdsErased(typeOf(*loan.root.variable())));
-        });
-        return localKeeper(flow, places);
-      }
-      return own;
-    }
+      return kinds.tracked(type) && !kinds.holdsErased(type) &&
+             kinds.pointees(type, others, /*all=*/true) &&
+             llvm::any_of(others, [&](clang::QualType to) {
+               return !to.isConstQualified() && !to->isFunctionType() &&
+                      kinds.holdsErased(to);
+             });
+    };
+    const auto referred = [&] {
+      // (Nor in what it was given before.)
+      Value places = viewOf(flow, target);
+      llvm::erase_if(places.loans, [&](const Loan &loan) {
+        return localRoot(loan.root) &&
+               (loan.root.variable() == nullptr ||
+                !kinds.holdsErased(typeOf(*loan.root.variable())));
+      });
+      return localKeeper(flow, places);
+    };
+    if (const clang::VarDecl *own = ownObject(call.object))
+      return registers(typeOf(*own)) ? referred() : own;
+    // (Amendment 258: `builder.rule("a").from("b").by(f)`, a temporary one.)
+    if (call.object != nullptr && !call.object->getType()->isPointerType() &&
+        !target.loans.empty() &&
+        llvm::all_of(target.loans,
+                     [](const Loan &loan) {
+                       return loan.root.kind == RootKind::Temp &&
+                              !loan.root.beyond;
+                     }) &&
+        registers(objectType(call)))
+      return referred();
     if (call.object != nullptr && loadsPointers(objectType(call)))
       if (const clang::VarDecl *owner = ownedBy(call.object))
         return owner;
@@ -33350,9 +33668,23 @@ private:
                  });
     const clang::FieldDecl *field = initializer.getMember();
     // Amendment 157: what a base, or another constructor, is given.
-    if (field == nullptr && initializer.getInit() != nullptr)
-      checkLent(points(flow, initializer.getInit()),
-                initializer.getSourceLocation());
+    if (field == nullptr && initializer.getInit() != nullptr) {
+      const Value given = points(flow, initializer.getInit());
+      checkLent(given, initializer.getSourceLocation());
+      // Amendment 257: `Label() : View("text") {}`.
+      const clang::QualType base = initializer.getInit()->getType();
+      const auto gone = llvm::find_if(given.loans, [](const Loan &loan) {
+        return loan.root.kind == RootKind::Temp && !loan.root.beyond;
+      });
+      if (gone != given.loans.end() && kinds.tracked(base))
+        error(initializer.getSourceLocation(), rule::Escape,
+              "the '" + base.getAsString(ast.getPrintingPolicy()) +
+                  "' would keep a borrow of " + nameOf(gone->root) +
+                  ", which ends before it",
+              initializer.getSourceLocation(),
+              "give it an object that outlives this one, or let it keep a "
+              "copy");
+    }
     if (field == nullptr || initializer.getInit() == nullptr)
       return;
     if (!makesEmpty(initializer.getInit()))
@@ -34482,7 +34814,9 @@ private:
       for (const clang::Decl *declared : declaration->decls())
         if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(declared)) {
           turnParts(flow, *variable, /*stepped=*/false);
+          turnLoans(flow, *variable);
           declare(flow, *variable);
+          markTurn(flow, *variable);
         }
       // RFC 0046 §5: a loop that only joins each thread of a container
       // ends them all before anything else runs.
@@ -34881,10 +35215,11 @@ private:
       if (leftEmpty(place) && !closedBy.contains(where.getRawEncoding()))
         continue;
       std::string name = "*this";
-      if (place.second != nullptr)
-        name = place.second->getNameAsString();
-      else if (place.first != nullptr)
+      if (place.first != nullptr)
         name = place.first->getNameAsString();
+      if (place.second != nullptr)
+        name = (place.first == nullptr ? "" : name + ".") +
+               place.second->getNameAsString();
       if (const auto closed = closedBy.find(where.getRawEncoding());
           closed != closedBy.end()) {
         if (emit && reportedMoves.emplace(place, where.getRawEncoding()).second)

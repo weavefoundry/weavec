@@ -3687,14 +3687,52 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      argument: `the new 'View' would refer to a temporary 'std::string' that
      'make_unique' makes of this, which is gone when the call returns`. In a
      template of the program that passes its arguments on, the error stands in
-     the template and says which call made it. (c) A template that keeps what it
+     the template and says which call made it. Where the constructor's body does
+     something else with the parameter than to copy it (it gives it to a
+     function of the program that may keep it, or makes a view of it), the types
+     decide, as for a direct call: the object may refer to the temporary if a
+     member could, and a constructor that keeps nothing says `WEAVEC_BORROWED`.
+     The same holds for the members of a struct that the library makes with
+     parentheses (`std::make_unique<Pair>("a text", 1)`), for a temporary of a
+     default argument, for an element of a `std::tuple` or a `std::pair`, and
+     for what a constructor gives a base (`Label() : View("text")`), which was
+     accepted too. (c) A template that keeps what it
      is given says so on its pack (`template <class D, class... A> D &attach(A
      &&WEAVEC_ESCAPES ...args)`). A call of it is then no error for an argument
      that the constructor takes by value: a number, a value of the parameter's
      own type, or a lambda that a `std::function` holds a copy of; of a pointer,
      what it points to is kept. What a value borrows, the flow follows as
      before. Tests: `test/Safe/cxx-made-by-the-library.cpp`,
-     `cxx-factories-that-keep.cpp`.
+     `cxx-made-from-temporaries.cpp`, `cxx-factories-that-keep.cpp`.
+258. **Callables that go through a temporary (§3, amendments 90 and 91).**
+     `builder.rule("app").from("a.o").by([&count] { … });`, where `rule` returns
+     an object by value that refers to a rule of `builder`: each call returns a
+     reference to the temporary, which has no place for a callable, and so the
+     last one puts it in what the temporary refers to. The local that owns that
+     holds the callable's borrows, as it does for `Registrar on(bus);
+     on.add(f);`. Before, it was an error that a callable which captures by
+     reference is kept. Test `test/Safe/cxx-callables-through-temporaries.cpp`.
+259. **Elements of different turns (§1, amendment 109).** `for (auto &child :
+     children_) child->collect(out);`, `for (Node &n : nodes) { grow(n); if
+     (n.name.size() > best.size()) best = n.name; }`, `if (previous)
+     link(*previous, n); previous = &n;`: a change of the element of this turn
+     ends no borrow of the element of one before, and the two may be given to
+     one function. A loan that comes from the variable of a loop, a reference to
+     an element of what the loop walks (a container of the library or an array,
+     or `items[i]` for a counter `i`, as RFC 0046 amendment 61 says for
+     threads), keeps which loop, and whether that, or one around it, began
+     another turn since. Two loans of which one is of this turn, and the other
+     of one before, are apart. That ends where the loop is entered again within
+     one turn of the loops around it, where what was borrowed is moved elsewhere
+     (it is another object's then), and at the end of the function: the facts of
+     a body name no turns, since a call of it, by itself too, walks from the
+     start. What the polymorphic elements of a parameter refer to, whoever made
+     them keeps apart, as is so of a member. A change by an index, or through a
+     pointer that is not of the loop, ends all, as before. Elements that are
+     shared pointers have no turns. In the same amendment: the error for an
+     object whose member is left moved names both (`'spawn.body' is left
+     moved`). Tests `test/Safe/cxx-turns-of-loops.cpp`,
+     `test/Guards/turns-of-loops.cpp`.
 
 ## Measured gates
 
