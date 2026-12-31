@@ -1367,6 +1367,10 @@ They override the body.
     with labels or inline assembly, is read as before. A store into a block that
     the function made still makes the block hold what each of the block's names
     was given. Test `test/Safe/escape-assigned-since.c`.
+47. **A `void *` that is compared (§3, `pointer-bytes`).** `return arg == t;`,
+    with a `void *arg`, converts `t` to `void *`, which was called writing the
+    struct as bytes. A comparison looks at no byte. Test:
+    `test/Safe/ownership-realloc-chosen.c`.
 
 ## Measured gates
 

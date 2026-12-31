@@ -312,6 +312,9 @@ struct Want {
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::string replacement = {};
+  // Names that stand for something else once the rest is written.
+  // NOLINTNEXTLINE(readability-redundant-member-init)
+  std::vector<std::pair<clang::SourceLocation, std::string>> renames = {};
   /// Write: what goes where; whether the text spells WeaveC's macros.
   // NOLINTBEGIN(readability-redundant-member-init)
   std::vector<std::pair<clang::SourceLocation, std::string>> insertions = {};
@@ -1246,6 +1249,9 @@ struct OwnerSummaries {
   struct Beneath {
     bool fine = false;
     unsigned open = 0;
+    /// What the rules say of its body then.
+    clang::SourceLocation at;
+    std::string message;
   };
   using Paths = std::vector<std::vector<std::uintptr_t>>;
   std::map<std::tuple<const clang::FunctionDecl *, unsigned, unsigned, Paths>,

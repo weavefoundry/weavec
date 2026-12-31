@@ -10304,10 +10304,12 @@ private:
       const auto *next = above[0].get<clang::Expr>();
       if (next == nullptr)
         return false;
+      // (`arg == t`, which looks at no byte.)
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(next))
-        return assign->getOpcode() == clang::BO_Assign &&
-               assign->getRHS() == current &&
-               plain(assign->getLHS()->IgnoreParens()->getType());
+        return assign->isComparisonOp() ||
+               (assign->getOpcode() == clang::BO_Assign &&
+                assign->getRHS() == current &&
+                plain(assign->getLHS()->IgnoreParens()->getType()));
       if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(next)) {
         const clang::RecordDecl *record = list->getType()->getAsRecordDecl();
         if (record == nullptr || record->isUnion())

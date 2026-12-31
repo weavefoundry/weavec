@@ -288,3 +288,18 @@ the table says of the library's functions only.
    and `weavec fix` writes the condition where the body shows it, on each
    declaration. Tests: `test/Safe/ownership-result-structs.c`,
    `test/Driver/safe-fix-owned-if-struct.c`.
+10. **A destructor that may refuse, and an initializer with inputs (amendment
+    1).** Two shapes of C libraries could not be said. `stream_end(&s)`, which
+    releases what `s` owns or returns an error and leaves it, says both: `int
+    stream_end(struct stream WEAVEC_OWNED_IF(return != 0) *WEAVEC_DROPS s);`.
+    With `WEAVEC_DROPS` the other results leave every owner null, also one that
+    held a block before: the body is an error where one is as it was, and a
+    caller whose test says so has nothing to release. Without it, the condition
+    is of what the function puts there, as before. And `stream_init(&s)` with
+    `WEAVEC_OWNED_IF(return == 0)`, whose struct has inputs that the caller
+    sets, could only assign the whole struct: `s->state = NULL;` was said to
+    lose a block. The struct holds nothing until the function succeeds, so an
+    owner in it that the function has not read yet is set without a question, as
+    in a function that sets every member (RFC 0043, amendment 25); a caller in
+    another file that gives it a full one leaks that. Test:
+    `test/Safe/ownership-result-destructor.c`.

@@ -226,6 +226,26 @@ functions: a C++ program has containers.
    (the context of a callback) and a pointer to a struct that is only named are
    trusted to lead elsewhere, as calls of the program's callbacks are. Test
    `test/Safe/ownership-preserves-calls.c`.
+8. **Two arguments that overlap (§2, §3).** `route_add(st, n)`, with an
+   interface `n` that `st` owns, was a `call-alias` also where the declaration
+   says `WEAVEC_PRESERVES` for both: the note asked for `const`, which a
+   function that adds something cannot have. A caller may now give what overlaps
+   to two parameters if one says `WEAVEC_PRESERVES`, and the other says it too,
+   points to `const`, or points to what owns nothing. In turn the function's
+   body is read once more as if they overlapped (as amendments 233 and 261 of
+   RFC 0043 read one that the caller sees), and what is wrong there then is
+   `owner-path` in the body. Where only one of the two says it, the note, and
+   the fixer by the fact that its body does, name the other. Test:
+   `test/Safe/ownership-preserves-both.c`.
+9. **What the function takes over (§3).** `dev_send(d, p)`, which preserves `d`,
+   may release the packet `p` that it owns if the queue is full. A call of
+   another file's function that takes `p` was said to possibly release what `d`
+   owns. It does not if nothing was stored below `p` before the call: before it
+   in the source, and with no loop or label by which the call could run again.
+   And the other way round, a function that preserves `d` and takes `p` over may
+   release `p`, which was not counted: `p->next = d->txq; d->txq = NULL;
+   pkt_drop(d, p);` was accepted in a function that preserves `d`. Test:
+   `test/Safe/ownership-preserves-taken.c`.
 
 ## Measured gates
 

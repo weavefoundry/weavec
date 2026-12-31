@@ -215,6 +215,11 @@
  *
  *   int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p);
  *
+ * With WEAVEC_DROPS after the `*`, a destructor that may refuse: it releases
+ * what the struct owns, but not if the condition holds.
+ *
+ *   int stream_end(struct stream WEAVEC_OWNED_IF(return != 0) *WEAVEC_DROPS s);
+ *
  * On a struct that is passed by value: the function takes what it owns if the
  * condition holds, and leaves that to the caller if not.
  *

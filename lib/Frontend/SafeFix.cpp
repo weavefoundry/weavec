@@ -5311,6 +5311,21 @@ struct FixPlanner::Impl {
                                                   ast.getLangOpts())
               : range.getEnd()));
     }
+    std::vector<FixEdit> renamed;
+    for (const auto &[at, name] : want.renames) {
+      if (at.isInvalid() || at.isMacroID())
+        return std::nullopt;
+      const clang::CharSourceRange token = clang::CharSourceRange::getCharRange(
+          at,
+          clang::Lexer::getLocForEndOfToken(at, 0, sources, ast.getLangOpts()));
+      renamed.push_back(
+          {.file = path(at),
+           .offset = sources.getFileOffset(at),
+           .text = name,
+           .removed = sourceText(token, sources, ast.getLangOpts()).str(),
+           .needsInclude = false});
+      planned.removals.push_back(token);
+    }
     if (planned.insertions.empty() && planned.removals.empty())
       return std::nullopt;
     planned.at = !planned.insertions.empty()
@@ -5334,7 +5349,7 @@ struct FixPlanner::Impl {
       if (each != nullptr)
         planned.fix.because.push_back(key(each));
     planned.fix.rests = want.rests;
-    if (!planned.removals.empty()) {
+    if (!removed.empty()) {
       const clang::SourceLocation begin = planned.removals.front().getBegin();
       planned.fix.edits.push_back({.file = path(begin),
                                    .offset = sources.getFileOffset(begin),
@@ -5359,6 +5374,9 @@ struct FixPlanner::Impl {
       }
       planned.fix.edits.push_back(edit);
     }
+    for (const auto &[at, name] : want.renames)
+      planned.insertions.emplace_back(at, name);
+    llvm::append_range(planned.fix.edits, renamed);
     // (Edits in offset order, as the fixer writes them.)
     llvm::stable_sort(
         planned.fix.edits, [](const FixEdit &a, const FixEdit &b) {

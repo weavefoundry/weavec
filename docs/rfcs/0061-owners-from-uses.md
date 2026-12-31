@@ -779,6 +779,16 @@ written by hand.
     returns it (`c->refs++; return c;`) returns a share, not a view of the
     parameter: no `WEAVEC_LIFETIMEBOUND` is written. Test:
     `test/Convert/copy-on-write.c`.
+66. **A parameter that goes on as a cursor.** `q->head = p; while (p->next) p =
+    p->next; q->tail = p;` uses an owner after its block was stored. The first
+    error had no fix, and the second one, that `p->next` is moved out, had a
+    certain one: to clear each link that the walk passes, which cut the list
+    after its first node. If nothing after the store takes the block (it is not
+    released, returned, or stored in an owner), the fix is now a second local
+    that is taken before the store, and that the function goes on with: `struct
+    node *last = p;`. It is likely. A step that it renames gets no other fix.
+    And an owner that is released in a loop which its block leaves at once is
+    released once, not in each turn. Test: `test/Driver/safe-fix-walker.c`.
 
 ## Measured gates
 

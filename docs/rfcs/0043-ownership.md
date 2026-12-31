@@ -3664,6 +3664,24 @@ conversion agents reported (S7). They override the body.
      itself gives what the first call gave (`fixedSummary`,
      `OwnerSummary::never`, `relied`). Test:
      `test/Safe/ownership-recursive-fills.c`.
+298. **What a function does with the node that another returned (amendments 246
+     and 257).** `finish(f)` calls `own = detach(f);`, where `detach` takes `f`
+     out of its list and returns it, and then `free(own);`. Its callers were
+     told that it returns the node, as `detach` does, so that `finish(f);` was
+     an `owner-leak` of `f`, and `finish(f); free(f);`, which that error asked
+     for, was accepted and released the block twice. A function returns the node
+     only if each value that it returns is what that call returned, or null. If
+     not, the node is gone: it was released, or is in another place. And one
+     that does not reach the call on every path (`if (!b) return NULL; return
+     detach(f);`) may leave the node where it is, so a caller that drops the
+     result does not own it. Test: `test/Safe/ownership-unlink-wrapped.c`.
+299. **`realloc` as one arm of `?:` (§4).** `int *items = cap < max ?
+     realloc(t->items, n) : NULL;` was an `owner-moved` and an `owner-leak`,
+     because the block was tied to the result only where a local is given
+     `realloc`'s own. Whichever arm ran, `t->items` owns its block still if
+     `items` is null, and does not if it is not. Both hold in the arm that is
+     null, so the test of `items` says it for both. The other arm has to be a
+     null constant. Test: `test/Safe/ownership-realloc-chosen.c`.
 
 ## Measured gates
 
