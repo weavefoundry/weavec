@@ -1924,12 +1924,17 @@ linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast) {
     return links;
   const clang::RecordDecl *record =
       local->getType()->getPointeeType()->getAsRecordDecl();
-  if (record != nullptr && record->getDefinition() != nullptr &&
-      !record->isUnion())
-    eachLink(*record->getDefinition(), *record->getDefinition(), 0, "", ast,
-             LinkDepth,
+  // (And the links of the struct that it begins with: `base.next`.)
+  while (record != nullptr && record->getDefinition() != nullptr &&
+         !record->isUnion()) {
+    record = record->getDefinition();
+    eachLink(*record, *record, 0, "", ast, LinkDepth,
              [&](const clang::FieldDecl &field, std::uint64_t,
                  const std::string &) { links.push_back(&field); });
+    record = record->field_empty()
+                 ? nullptr
+                 : (*record->field_begin())->getType()->getAsRecordDecl();
+  }
   return links;
 }
 

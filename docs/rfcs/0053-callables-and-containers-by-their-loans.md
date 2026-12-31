@@ -3649,6 +3649,21 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      frozen (RFC 0046), so no `const` object of it is shared without a lock.
      Tests: `test/Safe/cxx-mutable-members.cpp`,
      `test/Guards/mutable-members.cpp`.
+256. **Lambdas that take themselves (§3, amendments 211 to 213).** (2026-12-31)
+     A recursive lambda is given itself: `[&](this const auto &self, const Node
+     &n)`, `[&](const auto &self, const Node &n)`, or a `std::function` it
+     captures. The first was not read as a call of a lambda at all, since its
+     object is an argument: what it stored in `Out &c` was lost where the caller
+     changed what that pointed into, which is an error now, and what it captured
+     was taken to go into every argument (`a borrow of 'done' is stored in
+     'c'`). It is described as each other call is (`runsOnItself`), and one that
+     takes itself by value or as `const` changes nothing of itself.
+
+     In its own body, a call of itself stores what the body does: of what it was
+     given by a parameter, whoever calls the lambda is asked, as for
+     `found.push_back(n.name)`, so that a walk over a tree may collect names. Of
+     a local or a temporary of the body it is an error there. Test:
+     `test/Safe/cxx-lambda-takes-itself.cpp`.
 
 ## Measured gates
 

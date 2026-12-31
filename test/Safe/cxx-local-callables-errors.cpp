@@ -87,11 +87,11 @@ std::size_t no2() {
     last = path;
     if (n > 0) {
       const std::string p = path + "x";
-      self(self, p, n - 1); // expected-error {{a borrow of 'p' is stored in 'last', which outlives it [weavec-safe:escape]}} expected-error {{the lambda keeps what 'self' gives it in 'last', and 'self' may end it before it returns [weavec-safe:escape]}}
+      self(self, p, n - 1); // expected-error {{a borrow of 'p' is stored in 'last', which outlives it [weavec-safe:escape]}}
     }
   };
   const std::string s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-  walk(walk, s, 2); // expected-error {{the lambda keeps what 'walk' gives it in 'last', and 'walk' may end it before it returns [weavec-safe:escape]}}
+  walk(walk, s, 2);
   return last.size();
 }
 int no3() {
@@ -142,7 +142,7 @@ int no9(Node &root) {
   std::function<void(Node &)> go = [&](Node &n) {
     order.push_back(&n); // expected-error {{the address of 'n' is kept by 'push_back', and 'no9' only borrows it [weavec-safe:escape]}}
     for (auto &k : n.kids)
-      go(*k); // expected-error {{'go' was taken from 'n.kids' before the call to the lambda, which may change what 'n.kids' owns [weavec-safe:stale-borrow]}} expected-error {{'go' points into 'n.kids', which the lambda may change through '*k' [weavec-safe:call-alias]}}
+      go(*k);
   };
   go(root);
   return static_cast<int>(order.size()); // expected-error {{'order' was taken from 'root' before the call to the lambda, which may change what 'root' owns [weavec-safe:stale-borrow]}}

@@ -2382,10 +2382,30 @@ void TypeMarks::drops(clang::CallExpr &call) {
           ->getDecl()
           ->getNameAsString();
   clang::Expr *compared = expression;
+  // (`base.next`: a link of the struct that the released one begins with.)
+  const auto named = [&](const clang::FieldDecl &link) {
+    std::string path;
+    const clang::RecordDecl *node =
+        link.getType()->getPointeeType()->getAsRecordDecl();
+    const clang::RecordDecl *record = expression->IgnoreParenImpCasts()
+                                          ->getType()
+                                          ->getPointeeType()
+                                          ->getAsRecordDecl();
+    while (record != nullptr && record->getDefinition() != nullptr &&
+           record->getCanonicalDecl() != node->getCanonicalDecl()) {
+      record = record->getDefinition();
+      if (record->field_empty())
+        break;
+      path += record->field_begin()->getName();
+      path += ".";
+      record = record->field_begin()->getType()->getAsRecordDecl();
+    }
+    return path + linkIn(link, ast).name;
+  };
   for (const clang::FieldDecl *field : released) {
     const std::uint64_t index = unit.startedLinks.size();
     droppedLinks.emplace(std::pair(&call, field), index);
-    unit.startedLinks.push_back({.member = linkIn(*field, ast).name,
+    unit.startedLinks.push_back({.member = named(*field),
                                  .offset = linkIn(*field, ast).offset,
                                  .released = name});
     compared = this->call(StartsMarker, compared, index, call.getExprLoc());

@@ -3362,11 +3362,22 @@ private:
 
   /// `asWritten`: a call of `std::invoke` as one of that. `erased`: one of a
   /// `std::function` as one of that, which owns what its lambda captured.
+  /// `call` is one of a lambda whose body takes it as a parameter: `[](this
+  /// const auto &self, Node &node) { … }`, which is called as any other is.
+  [[nodiscard]] static bool runsOnItself(const clang::CallExpr &call) {
+    const auto *method =
+        llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call.getDirectCallee());
+    return llvm::isa<clang::CXXOperatorCallExpr>(call) && method != nullptr &&
+           method->isExplicitObjectMemberFunction() &&
+           method->getParent()->isLambda() && call.getNumArgs() != 0;
+  }
+
   [[nodiscard]] Call describe(const clang::Expr &expression,
                               bool asWritten = false, bool erased = false) {
     Call call;
     call.at = expression.getExprLoc();
     llvm::ArrayRef<const clang::Expr *> arguments;
+    unsigned first = 0;
     if (const auto *construct =
             llvm::dyn_cast<clang::CXXConstructExpr>(&expression)) {
       call.callee = construct->getConstructor();
@@ -3377,8 +3388,13 @@ private:
       arguments = {plain.getArgs(), plain.getNumArgs()};
       const auto *method =
           llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call.callee);
-      if (const auto *member =
-              llvm::dyn_cast<clang::CXXMemberCallExpr>(&plain)) {
+      if (runsOnItself(plain)) {
+        call.method = method;
+        call.object = arguments.front();
+        arguments = arguments.drop_front();
+        first = 1;
+      } else if (const auto *member =
+                     llvm::dyn_cast<clang::CXXMemberCallExpr>(&plain)) {
         call.method = member->getMethodDecl();
         call.object = member->getImplicitObjectArgument();
         // (`(object.*&Items::clear)(...)`.)
@@ -3398,8 +3414,8 @@ private:
       call.arguments.push_back(
           {.expression = arguments[i],
            .parameter =
-               call.callee != nullptr && i < call.callee->getNumParams()
-                   ? call.callee->getParamDecl(i)
+               call.callee != nullptr && first + i < call.callee->getNumParams()
+                   ? call.callee->getParamDecl(first + i)
                    : nullptr});
     if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(&expression);
         plain != nullptr && call.callee == nullptr)
@@ -8563,9 +8579,20 @@ private:
            CxxKinds::tableIs(type, "shareable");
   }
 
+  /// `method` is a lambda's, which takes the lambda by value or to read:
+  /// `[](this const auto &self)`.
+  [[nodiscard]] static bool readsItself(const clang::CXXMethodDecl &method) {
+    if (!method.isExplicitObjectMemberFunction() ||
+        !method.getParent()->isLambda())
+      return false;
+    const clang::QualType type = method.getParamDecl(0)->getType();
+    return !type->isReferenceType() ||
+           type->getPointeeType().isConstQualified();
+  }
+
   [[nodiscard]] bool changing(const Call &call) {
     return call.method != nullptr && !call.method->isConst() &&
-           !call.method->isStatic() &&
+           !readsItself(*call.method) && !call.method->isStatic() &&
            !llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(
                call.method) &&
            !kinds.accessor(*call.method);
@@ -9941,7 +9968,7 @@ private:
              !kinds.keepsSomewhere(into, other.parameter->getType());
     };
     for (const Call::Argument &other : call.arguments)
-      if (&other != &argument && !noPlace(other) &&
+      if (&other != &argument && !noPlace(other) && !givesItself(call, other) &&
           !(passesOn && receivedCallable(other.expression)) && !place(other) &&
           !comparedValue(call, other) && !(plain && saysKept(call, other)) &&
           !(kept && CxxKinds::anyCallable(other.expression->getType())) &&
@@ -24320,6 +24347,29 @@ private:
            !keepsOne(type);
   }
 
+  /// The lambda whose body `expression` stands in, which it was given itself
+  /// or runs on (`self` of `self(self, n)`, `this auto self`).
+  [[nodiscard]] const clang::LambdaExpr *
+  runningIn(const clang::Expr *expression) {
+    const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(
+        expression == nullptr ? nullptr
+                              : strip(expression)->IgnoreParenImpCasts());
+    const auto *parameter =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::ParmVarDecl>(named->getDecl());
+    const auto *method =
+        parameter == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::CXXMethodDecl>(parameter->getDeclContext());
+    if (method == nullptr || !CxxKinds::anyLambda(parameter->getType()) ||
+        method->getParent()->getCanonicalDecl() != parameter->getType()
+                                                       .getNonReferenceType()
+                                                       ->getAsCXXRecordDecl()
+                                                       ->getCanonicalDecl())
+      return nullptr;
+    return closureGiven(parameter->getType());
+  }
+
   void viewsStored(const clang::Stmt *statement,
                    llvm::SmallVectorImpl<ViewStored> &found,
                    const llvm::SmallPtrSetImpl<const clang::Stmt *> &always,
@@ -24440,9 +24490,12 @@ private:
       const Call call = describe(*expression);
       llvm::SmallVector<const clang::Expr *, 4> given;
       llvm::SmallVector<const clang::Expr *, 4> kept;
+      // (A lambda that calls itself stores what its body does, below.)
+      const clang::LambdaExpr *again = runningIn(call.object);
       for (const Call::Argument &argument : call.arguments) {
         given.push_back(argument.expression);
-        if (!keptNowhere(call, argument) && !numberFor(call, argument))
+        if (!keptNowhere(call, argument) && !numberFor(call, argument) &&
+            (again == nullptr || runningIn(argument.expression) != again))
           kept.push_back(argument.expression);
       }
       // (`value = text` leaves a copy of a `std::string` in a `std::any`.)
@@ -24477,8 +24530,8 @@ private:
       if (call.object != nullptr) {
         given.push_back(call.object);
         const std::optional<MemberFacts> facts = factsOf(call);
-        if (!facts.has_value() || facts->storedViews ||
-            !facts->storedOwn.empty())
+        if (again == nullptr && (!facts.has_value() || facts->storedViews ||
+                                 !facts->storedOwn.empty()))
           kept.push_back(call.object);
       }
       for (const Call::Argument &argument : call.arguments)
@@ -24496,6 +24549,8 @@ private:
       // A lambda the body calls, or passes on to be called.
       for (const clang::Expr *callable : given) {
         const clang::LambdaExpr *inner = lambdaOf(callable);
+        if (inner == nullptr && callable == call.object)
+          inner = again;
         if (inner == nullptr)
           continue;
         llvm::SmallVector<ViewStored, 2> nested;
@@ -24691,8 +24746,12 @@ private:
     };
     if (callable == nullptr ||
         (callable == call.object && CxxKinds::anyCallable(objectType(call)))) {
-      const unsigned index =
-          llvm::cast<clang::ParmVarDecl>(out).getFunctionScopeIndex();
+      const auto &of = llvm::cast<clang::ParmVarDecl>(out);
+      const auto *method =
+          llvm::dyn_cast<clang::CXXMethodDecl>(of.getDeclContext());
+      const unsigned first =
+          method != nullptr && method->isExplicitObjectMemberFunction() ? 1 : 0;
+      const unsigned index = of.getFunctionScopeIndex() - first;
       if (index >= call.arguments.size())
         return;
       const clang::Expr *given = call.arguments[index].expression;
@@ -24843,8 +24902,14 @@ private:
     llvm::SmallPtrSet<const clang::Stmt *, 4> always;
     const auto bodies = bodiesOf(lambda);
     // (`emitter.run()`, whose member the lambda is, is no call of it.)
-    const bool itself = callable != nullptr && callable == call.object &&
-                        CxxKinds::anyCallable(objectType(call));
+    // (`walk(walk, root)`: nor is it passed to anything else.)
+    const bool itself =
+        callable != nullptr && call.object != nullptr &&
+        CxxKinds::anyCallable(objectType(call)) &&
+        (callable == call.object || lambdaOf(call.object) == &lambda);
+    // Amendment 256: a call of itself in its own body. What it was given, and
+    // stores, whoever calls it sees.
+    const bool again = itself && &lambda == writtenAs;
     if (bodies.size() == 1 && itself)
       assignsAlways(bodies.front(), always);
     for (const clang::Stmt *instance : bodies)
@@ -24852,10 +24917,14 @@ private:
     if (all.empty())
       return;
     llvm::SmallVector<const clang::Expr *, 4> given;
+    const auto gives = [&](const clang::Expr *each) {
+      return each != nullptr && each != callable &&
+             !(itself && lambdaOf(each) == &lambda);
+    };
     for (const Call::Argument &argument : call.arguments)
-      if (argument.expression != callable)
+      if (gives(argument.expression))
         given.push_back(argument.expression);
-    if (call.object != nullptr && call.object != callable)
+    if (gives(call.object))
       given.push_back(call.object);
     // A function of the program the lambda is passed to may give it a view of
     // a local of its own; one of the library gives it what it was given.
@@ -24975,6 +25044,13 @@ private:
             value.add(inside);
           }
         }
+      if (again && !each.out)
+        llvm::erase_if(value.loans, [&](const Loan &loan) {
+          const auto *parameter =
+              llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
+          return parameter != nullptr && ownLocal(*parameter) &&
+                 !localRoot(loan.root);
+        });
       if (each.into == nullptr && !each.self) {
         // (`use(access)` stores nothing of `use`, a callable: what copies it
         // is seen by `noteLambda`.)

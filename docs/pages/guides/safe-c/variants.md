@@ -198,6 +198,21 @@ size_t length_of(struct object *o) {
 
 Going from `struct string` to its header needs no check. Going back asks the runtime whether a `struct string` is really there. If not, the program stops with `bad-cast`.
 
+A function that releases one kind of object converts first, and frees what that kind owns:
+
+```c accepted
+struct shape { struct shape *WEAVEC_OWNED next; };
+struct label { struct shape base; char *WEAVEC_OWNED text; };
+
+void label_free(struct shape *WEAVEC_OWNED s) {
+  struct label *l = (struct label *)s;
+  free(l->text);
+  free(l);
+}
+```
+
+The program checks at `free(l)` that `l->base.next` owns nothing, so take an object out of its list before you release it.
+
 ## void pointers
 
 A callback often receives its context as `void *`. Convert it as you always have:

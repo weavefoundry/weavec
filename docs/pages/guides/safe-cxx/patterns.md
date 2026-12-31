@@ -338,6 +338,8 @@ int total_weight(const Item &root) {
 }
 ```
 
+A lambda that is given itself needs no `std::function`: `[&](this const auto &self, const Item &item) { … self(part); … }` in C++23, or a parameter `const auto &self` that you pass as `visit(visit, root)`.
+
 If a kept callback needs the object it belongs to, capture `this` and delete the copy operations of the class (see [A table of commands](#a-table-of-commands)), or pass the object as an argument, as in `std::function<void(Panel &)>`. For a class that lives in a `std::shared_ptr`, capture `[weak = weak_from_this()]` and lock it.
 
 A callback that captures a `std::shared_ptr` holds whatever the object refers to. If the class has a reference member, that borrow is kept too, which is [`escape`](/reference/rules/escape/):

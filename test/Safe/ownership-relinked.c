@@ -61,7 +61,7 @@ void push_front(struct list *l, struct node *WEAVEC_OWNED n) {
 }
 
 #ifndef ACCEPT
-void kept(struct node *at, struct node *n, struct node **out) {
+void kept(struct node *at, struct node *n, struct node *WEAVEC_OWNED *out) {
   at->next = n->next;
   *out = n->next;
   // CHECK: ownership-relinked.c:[[#@LINE-1]]:10: error: 'n->next' is used after it was moved into 'at->next' [weavec-safe:owner-moved]

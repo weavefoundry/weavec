@@ -3477,6 +3477,35 @@ conversion agents reported (S7). They override the body.
      `WEAVEC_KEPT_BY(p)` that it wrote before it saw that the function takes the
      block. Tests: `ownership-taken-and-set.c`, `test/Guards/taken-and-set.c`,
      `test/Convert/sequence-treap.c`.
+283. **A link that is read once more.** (2026-12-31) `if (s->prev) s->prev->next
+     = s->next; else l->head = s->next; if (l->cursor == s) l->cursor = s->next;
+     struct node *next = s->next; free(s);`: the link gave its block away, so
+     that the last two reads were `owner-moved`, and a program had to read
+     `next` first. Nothing has happened to any owner since: the link still holds
+     the pointer, and the block is where it was stored. Such a link may be read
+     (amendment 60 lets it be compared) into a pointer that owns nothing: a
+     local, a member or a global that is no owner, a result, an arm of a `?:`
+     that goes to one. What it is given is a borrow of the place in which the
+     block was stored; where paths stored it in different places, of each. A
+     walk that takes nodes out with the node before in a local goes on from
+     there (amendment 174). A second owner that is given the link is
+     `owner-moved`, as is a read after a call or a change of any owner. Tests:
+     `ownership-link-read-after.c`, `test/Guards/link-read-after.c`,
+     `test/Convert/playlist.c`.
+284. **Links of the struct that an object begins with.** (2026-12-31) `struct
+     poly { struct shape base; char *WEAVEC_OWNED label; }` with `struct shape {
+     …; struct shape *WEAVEC_OWNED next; }` is how C makes objects of several
+     kinds in one list, and the function that destroys one, `struct poly *p =
+     (struct poly *)s; free(p->label); free(p);`, was an `owner-leak` for
+     `p->base.next`, though `free(s)` was accepted: the link of a parameter's
+     node is compared with null when the program runs (amendments 26 and 149).
+     `free` of a pointer to a struct now compares the links of the struct that
+     it begins with too, at any depth, for a parameter and for a local that is a
+     cast of one and is assigned nowhere else. A member that is not first, or
+     that owns another kind of block, stays an error. The report names the path:
+     `'p' is released while 'p->base.next' owns a block`. Tests:
+     `ownership-derived-released.c`, `test/Guards/derived-released.c`,
+     `test/Convert/shapes.c`.
 
 ## Measured gates
 
