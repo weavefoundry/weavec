@@ -1438,6 +1438,7 @@ private:
               variable.getLocation(), gone->getLocation())) {
         message = owner + " is destroyed before " + name +
                   ", whose destructor may use it";
+        wantEarlier(at, *gone, variable);
         note = "the locals of a scope are destroyed here, the last declared "
                "first; declare " +
                owner + " before " + name;
@@ -1639,6 +1640,89 @@ private:
            note + heldBy(variable.getType(), rootType(end.root),
                          end.why == End::Why::Destroyed &&
                              end.root.kind == RootKind::Temp));
+  }
+
+  /// RFC 0049 amendment 35: the declaration of `gone`, which a destructor of
+  /// `user` may use, in front of that of `user`, if it reads nothing that is
+  /// declared in between.
+  void wantEarlier(clang::SourceLocation at, const clang::VarDecl &gone,
+                   const clang::VarDecl &user) {
+    if (!emit)
+      return;
+    const clang::CompoundStmt *scope = nullptr;
+    const auto declares = [](const clang::Stmt *statement,
+                             const clang::VarDecl &variable) {
+      const auto *declared = llvm::dyn_cast_or_null<clang::DeclStmt>(statement);
+      return declared != nullptr &&
+             llvm::is_contained(declared->decls(), &variable);
+    };
+    const clang::Stmt *first = nullptr;
+    const clang::Stmt *later = nullptr;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const auto *list = llvm::dyn_cast<clang::CompoundStmt>(each);
+      if (list == nullptr)
+        return;
+      for (const clang::Stmt *statement : list->body()) {
+        if (declares(statement, user)) {
+          scope = list;
+          first = statement;
+        } else if (scope == list && declares(statement, gone)) {
+          later = statement;
+        }
+      }
+    });
+    const auto *moved = llvm::dyn_cast_or_null<clang::DeclStmt>(later);
+    if (moved == nullptr || !moved->isSingleDecl() || gone.isStaticLocal())
+      return;
+    const clang::SourceManager &sources = ast.getSourceManager();
+    bool free = true;
+    forEachStatement(moved, [&](const clang::Stmt *each) {
+      if (llvm::isa<clang::LambdaExpr>(each))
+        free = false;
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        free =
+            free && (!sources.isBeforeInTranslationUnit(
+                         user.getLocation(), named->getDecl()->getLocation()) &&
+                     named->getDecl() != &user);
+    });
+    const clang::SourceLocation from = moved->getBeginLoc();
+    const clang::SourceLocation before = first->getBeginLoc();
+    const clang::SourceLocation end = clang::Lexer::getLocForEndOfToken(
+        moved->getEndLoc(), 0, sources, ast.getLangOpts());
+    clang::Token next{};
+    if (!free || !from.isFileID() || !before.isFileID() || !end.isFileID() ||
+        clang::Lexer::getRawToken(end, next, sources, ast.getLangOpts(),
+                                  /*IgnoreWhiteSpace=*/true))
+      return;
+    Want wanted;
+    wanted.kind = Want::Kind::Write;
+    wanted.declaration = &gone;
+    // (What makes it may do more than that, before the others are made.)
+    const clang::Expr *made = gone.getInit();
+    wanted.level = made == nullptr || made->isConstantInitializer(ast, false) ||
+                           isDefaultMade(*made)
+                       ? "certain"
+                       : "likely";
+    wanted.aspect = "order";
+    wanted.fact = "declared before " + user.getNameAsString();
+    wanted.removal =
+        clang::CharSourceRange::getCharRange(from, next.getLocation());
+    wanted.insertions.emplace_back(
+        before,
+        clang::Lexer::getSourceText(wanted.removal, sources, ast.getLangOpts())
+            .str());
+    wanted.description = "declare '" + gone.getNameAsString() + "' before '" +
+                         user.getNameAsString() + "'";
+    kinds.want(at, std::move(wanted));
+  }
+  /// `std::ostringstream log;`, `std::vector<int> all{};`.
+  [[nodiscard]] static bool isDefaultMade(const clang::Expr &made) {
+    const auto *constructed =
+        llvm::dyn_cast<clang::CXXConstructExpr>(strip(&made));
+    return constructed != nullptr &&
+           llvm::all_of(constructed->arguments(), [](const auto *argument) {
+             return llvm::isa<clang::CXXDefaultArgExpr>(argument);
+           });
   }
 
   /// The one member of the object `root`, of a class of the program, through
@@ -12972,7 +13056,7 @@ private:
       for (const clang::FieldDecl *field : fields) {
         Loan through = loan;
         through.root.field = field;
-        loans.push_back(std::move(through));
+        loans.push_back(through);
       }
     }
     reached.loans = std::move(loans);

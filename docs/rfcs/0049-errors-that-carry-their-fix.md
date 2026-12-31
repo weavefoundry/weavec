@@ -1346,6 +1346,13 @@ building it and from what the gates found. They override the body.
     which callers see, nor for a member. Tests:
     `test/Safe/cxx-const-loop-owners.cpp`,
     `test/Driver/safe-fix-hidden-borrows.cpp`.
+35. **A declaration that stands too late.** (2026-12-31) `'log' is destroyed
+    before 'sheet', whose destructor may use it` is an error of the order of two
+    locals. The fix moves the later declaration to before the earlier one. It is
+    certain where the initializer is a constant or a constructor without
+    arguments, and likely where it is anything else that reads nothing which was
+    declared between the two; if it does, or has a lambda, no fix is offered.
+    Test: `test/Driver/safe-fix-declared-earlier.cpp`.
 
 ## Measured gates
 
