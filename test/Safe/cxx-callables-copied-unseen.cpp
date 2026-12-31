@@ -128,7 +128,7 @@ static void v(V &x) { int n = 0; Doc d; d.ls.push_back([&n] { ++n; }); x.go(d); 
 struct VE { virtual ~VE() = default; virtual void go(const Doc &WEAVEC_ESCAPES d) = 0; };
 struct KE : VE { Sink s; void go(const Doc &WEAVEC_ESCAPES d) override { s.ls.push_back(d.ls[0]); } };
 static void ve(VE &x) { int n = 0; Doc d; d.ls.push_back([&n] { ++n; }); x.go(d); } // expected-error {{'d' holds a callable that uses 'n', and 'go' may keep a copy of it [weavec-safe:escape]}}
-static void moves(Doc &d, Sink &s) { s.ls = std::move(d.ls); } // expected-error {{'ls' is left moved when the function returns [weavec-safe:owner-moved]}}
+static void moves(Doc &d, Sink &s) { s.ls = std::move(d.ls); } // expected-error {{'d.ls' is left moved when the function returns [weavec-safe:owner-moved]}}
 static void m(Sink &s) { int n = 0; Doc d; d.ls.push_back([&n] { ++n; }); moves(d, s); } // expected-error {{'d' holds a callable that uses 'n', and 'moves' may keep a copy of it [weavec-safe:escape]}}
 struct KM : V { Sink s; Doc *o; void go(const Doc &d) override { Sink &t = s; for (const Fn &f : d.ls) t.ls.push_back(f); } }; // expected-error {{a callable that 'd' holds is copied here and kept, and 'w126::KM::go', which is virtual, does not say so [weavec-safe:escape]}}
 } // namespace w126

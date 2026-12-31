@@ -44,7 +44,7 @@ void ct(N &a, N &b) { C c{b.v}; c.r.clear(); }
 void ct_b(N &a, N &b) { int &r = b.v[0]; ct(a, b); r = 1; } // expected-error {{'r' was taken from 'b' before the call to 'ct', which may change what 'b' owns [weavec-safe:stale-borrow]}}
 void mv(N &a, N &b) { a = std::move(b); } // expected-error {{'b' is left moved when the function returns [weavec-safe:owner-moved]}}
 void mv_b(N &a, N &b) { int &r = b.v[0]; mv(a, b); r = 1; } // expected-error {{'r' was taken from 'b' before the call to 'mv', which may change what 'b' owns [weavec-safe:stale-borrow]}}
-void mv2(N &a, N &b) { std::vector<int> t = std::move(b.v); a.n = (int)t.size(); } // expected-error {{'v' is left moved when the function returns [weavec-safe:owner-moved]}}
+void mv2(N &a, N &b) { std::vector<int> t = std::move(b.v); a.n = (int)t.size(); } // expected-error {{'b.v' is left moved when the function returns [weavec-safe:owner-moved]}}
 void mv2_b(N &a, N &b) { int &r = b.v[0]; mv2(a, b); r = 1; } // expected-error {{'r' was taken from 'b' before the call to 'mv2', which may change what 'b' owns [weavec-safe:stale-borrow]}}
 void ex(N &a, N &b) { a.v = std::exchange(b.v, {}); }
 void ex_b(N &a, N &b) { int &r = b.v[0]; ex(a, b); r = 1; } // expected-error {{'r' was taken from 'b' before the call to 'ex', which may change what 'b' owns [weavec-safe:stale-borrow]}}
