@@ -3024,21 +3024,25 @@ struct FixPlanner::Impl {
     bool walked = false;
     /// A loop releases every block that it finds along it.
     bool emptied = false;
-    /// The places that are given the same block, both at once.
-    /// The functions that return the block they store here, and the places
-    /// it was in before.
+    /// The functions that return the block they store here, those of them that
+    /// got it from a call, and the places it was in before.
     DeclSet<const clang::FunctionDecl *> returned;
+    DeclSet<const clang::FunctionDecl *> made;
     DeclSet<Slot> before;
+    /// The places that are given the same block, both at once.
     DeclSet<Slot> rivals;
     /// Of an end of a list that is linked both ways: the links by which nodes
     /// come to it and go (`n->next = l->head;`, `l->tail = n->prev;`).
     DeclSet<const clang::FieldDecl *> by;
   };
   std::optional<std::map<Slot, Holder>> holders;
+  /// The places where the unit stores what a function returns.
+  DeclMap<const clang::FunctionDecl *, DeclSet<Slot>> resultsIn;
 
   /// The member, the global or the local (or the elements of one) that
-  /// `lvalue` is.
-  static std::optional<Slot> slotOf(const clang::Expr *lvalue) {
+  /// `lvalue` is; with `given`, a parameter too.
+  static std::optional<Slot> slotOf(const clang::Expr *lvalue,
+                                    bool given = false) {
     for (unsigned depth = 0;;) {
       const clang::Expr *e = lvalue->IgnoreParenCasts();
       if (const auto *subscript =
@@ -3056,7 +3060,8 @@ struct FixPlanner::Impl {
         const auto *variable =
             named == nullptr ? nullptr
                              : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
-        if (variable == nullptr || llvm::isa<clang::ParmVarDecl>(variable))
+        if (variable == nullptr ||
+            (!given && llvm::isa<clang::ParmVarDecl>(variable)))
           return std::nullopt;
         return Slot{pattern(variable), depth};
       }
@@ -3102,7 +3107,7 @@ struct FixPlanner::Impl {
     const bool below =
         address != nullptr && address->getOpcode() == clang::UO_AddrOf;
     const std::optional<Slot> slot =
-        slotOf(below ? address->getSubExpr() : value);
+        slotOf(below ? address->getSubExpr() : value, /*given=*/true);
     if (!slot || slot->second + depth < (below ? 1U : 0U))
       return;
     const unsigned at = slot->second + depth - (below ? 1 : 0);
@@ -3173,11 +3178,20 @@ struct FixPlanner::Impl {
   /// through points to.
   DeclSet<Slot> slotsOf(const clang::Expr *lvalue,
                         const clang::FunctionDecl *function) {
-    const std::optional<Slot> slot = slotOf(lvalue);
+    const std::optional<Slot> slot = slotOf(lvalue, /*given=*/true);
     if (!slot)
       return {};
-    DeclSet<Slot> found = {*slot};
+    // (`*at = node_new(t);`, where the callers give `&t->root`.)
+    DeclSet<Slot> found;
     const auto *local = llvm::dyn_cast<clang::VarDecl>(slot->first);
+    if (const auto *parameter =
+            llvm::dyn_cast<clang::ParmVarDecl>(slot->first)) {
+      DeclSet<const clang::Decl *> seen = {parameter};
+      if (slot->second != 0)
+        placesGiven(*parameter, slot->second, seen, found);
+    } else {
+      found.insert(*slot);
+    }
     if (slot->second == 0 || local == nullptr || !local->hasLocalStorage() ||
         local->getType()->isArrayType())
       return found;
@@ -3474,22 +3488,29 @@ struct FixPlanner::Impl {
         }
         return false;
       };
+      // Every function whose result `value` is; `seen`: the locals between.
+      const auto made = [&](const clang::Expr *value,
+                            DeclSet<const clang::VarDecl *> &seen,
+                            const auto &then) {
+        const std::function<void(const clang::Expr *)> follow =
+            [&](const clang::Expr *at) {
+              if (const auto *call =
+                      llvm::dyn_cast<clang::CallExpr>(at->IgnoreParenCasts());
+                  call != nullptr && call->getDirectCallee() != nullptr)
+                then(call->getDirectCallee()->getCanonicalDecl());
+              const clang::VarDecl *variable = variableOf(at);
+              if (variable != nullptr && seen.insert(variable).second)
+                for (const clang::Expr *each : values[variable])
+                  follow(each);
+            };
+        follow(value);
+      };
       const auto taken = [&](const clang::Expr *value, const clang::Stmt *by) {
         from(value, [&](const Slot &slot) { all[slot].taken = true; });
         DeclSet<const clang::VarDecl *> seen;
-        const std::function<void(const clang::Expr *)> made =
-            [&](const clang::Expr *given) {
-              if (const auto *call = llvm::dyn_cast<clang::CallExpr>(
-                      given->IgnoreParenCasts());
-                  call != nullptr && call->getDirectCallee() != nullptr)
-                takenResults.insert(
-                    call->getDirectCallee()->getCanonicalDecl());
-              const clang::VarDecl *variable = variableOf(given);
-              if (variable != nullptr && seen.insert(variable).second)
-                for (const clang::Expr *each : values[variable])
-                  made(each);
-            };
-        made(value);
+        made(value, seen, [&](const clang::FunctionDecl *callee) {
+          takenResults.insert(callee);
+        });
         if (inEachTurn(by))
           releasedInTurn.insert(seen.begin(), seen.end());
       };
@@ -3526,8 +3547,17 @@ struct FixPlanner::Impl {
       });
       for (const Store &store : stores) {
         if (const clang::VarDecl *variable = variableOf(store.value);
-            variable != nullptr && returned.contains(variable))
+            variable != nullptr && returned.contains(variable)) {
           all[store.to].returned.insert(function->getCanonicalDecl());
+          if (llvm::any_of(values[variable], [](const clang::Expr *value) {
+                return llvm::isa<clang::CallExpr>(value->IgnoreParenCasts());
+              }))
+            all[store.to].made.insert(function->getCanonicalDecl());
+        }
+        DeclSet<const clang::VarDecl *> seen;
+        made(store.value, seen, [&](const clang::FunctionDecl *callee) {
+          resultsIn[callee].insert(store.to);
+        });
         from(store.value, [&](const Slot &slot) {
           const auto *local = llvm::dyn_cast<clang::VarDecl>(slot.first);
           if (local != nullptr && local->isLocalVarDeclOrParm())
@@ -3667,6 +3697,34 @@ struct FixPlanner::Impl {
     return refers(slot) ? std::optional(Standing::Reference) : std::nullopt;
   }
 
+  /// Whether `slot` only refers to blocks: a function stores one there that it
+  /// made and returns, and the unit releases it from where the callers put
+  /// what they are given, and never from here (`n->next = pool->nodes;
+  /// pool->nodes = n; return n;`, RFC 0061 amendment 61).
+  bool besideResult(const Slot &slot) {
+    const std::map<Slot, Holder> &all = holding();
+    DeclSet<Slot> seen;
+    const std::function<bool(const Slot &)> refers = [&](const Slot &each) {
+      const auto found = all.find(each);
+      if (found == all.end() || found->second.taken ||
+          !seen.insert(each).second)
+        return false;
+      return llvm::any_of(
+                 found->second.made,
+                 [&](const clang::FunctionDecl *function) {
+                   const auto places = resultsIn.find(function);
+                   return places != resultsIn.end() &&
+                          llvm::any_of(places->second, [&](const Slot &place) {
+                            const auto holder = all.find(place);
+                            return place != slot && holder != all.end() &&
+                                   holder->second.taken;
+                          });
+                 }) ||
+             llvm::any_of(found->second.before, refers);
+    };
+    return refers(slot);
+  }
+
   /// Of the ends of a list that is linked both ways, of which `slot` is one,
   /// the one that the link `link`, which owns, leads from; none if the unit
   /// does not show which it is.
@@ -3723,6 +3781,8 @@ struct FixPlanner::Impl {
     const auto found = all.find({pattern(owner.declaration), owner.depth});
     if (found == all.end())
       return Standing::Owner;
+    if (besideResult(found->first))
+      return Standing::Reference;
     const auto rank = [&](const Slot &slot, const Holder &holder) {
       const Owner each{.declaration = slot.first, .depth = slot.second};
       return std::tuple(says(each, OwnedAnnotation), holder.taken,

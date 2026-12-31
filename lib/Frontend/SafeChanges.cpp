@@ -240,8 +240,19 @@ static const clang::Expr *placeRead(const clang::Expr *value) {
 void eachGiven(const clang::Stmt &statement, const clang::ASTContext &ast,
                llvm::function_ref<void(const clang::Expr &value)> visit) {
   const auto given = [&](const clang::Expr *value) {
-    if (placeRead(value) != nullptr)
-      visit(*value);
+    // (`c = n->left ? n->left : n->right;`: what each arm reads.)
+    llvm::SmallVector<const clang::Expr *, 2> arms = {value};
+    while (!arms.empty()) {
+      const clang::Expr *arm = arms.pop_back_val();
+      const auto *choice = arm == nullptr
+                               ? nullptr
+                               : llvm::dyn_cast<clang::ConditionalOperator>(
+                                     arm->IgnoreParenCasts());
+      if (choice != nullptr)
+        arms.append({choice->getFalseExpr(), choice->getTrueExpr()});
+      else if (placeRead(arm) != nullptr)
+        visit(*arm);
+    }
   };
   visitAll(&statement, [&](const clang::Stmt &each) {
     if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(&each)) {

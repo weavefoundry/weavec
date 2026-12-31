@@ -648,6 +648,14 @@ public:
     return inserted.lookup(&assign);
   }
 
+  /// Amendment 275: `u->up`, where `assign` puts the owner `v`, a parameter,
+  /// in the place that has `u`, and gives it nothing of `u`: `if (!u->up)
+  /// t->root = v; else if (u == u->up->left) u->up->left = v; else …`.
+  [[nodiscard]] clang::MemberExpr *
+  exchanged(const clang::BinaryOperator &assign) const {
+    return exchanges.lookup(&assign);
+  }
+
   /// Whether an assignment takes `node` out as the last of its list.
   [[nodiscard]] bool wasLast(const clang::VarDecl &node) const {
     return ends.contains(&node);
@@ -664,6 +672,7 @@ private:
     /// What locals and places are given, and calls.
     std::vector<const clang::Expr *> given;
     std::vector<const clang::CompoundStmt *> lists;
+    std::vector<const clang::IfStmt *> tests;
     /// `n->prev`, of a local or a parameter `n`: no owner.
     llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 4> backs;
   };
@@ -671,8 +680,12 @@ private:
   void findFirst(const Parts &parts, const clang::ASTContext &ast);
   void findBefore(const clang::CompoundStmt &list, const Parts &parts,
                   const clang::ASTContext &ast);
+  void findExchange(const clang::IfStmt &test, const Parts &parts,
+                    const clang::ASTContext &ast);
 
   llvm::SmallDenseMap<const clang::BinaryOperator *, Before, 4> inserted;
+  llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 4>
+      exchanges;
 
   llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 2>
       closing;
@@ -788,6 +801,10 @@ struct OwnerSummary {
     /// The state of the owners in a block it leaves, or gives up, by their
     /// path.
     std::map<std::vector<std::uintptr_t>, unsigned> owners;
+    /// Amendment 275: it assigns none of the links of the node, and puts the
+    /// block of another parameter where the node was.
+    bool whole = false;
+    std::optional<unsigned> with = std::nullopt;
   };
   std::map<unsigned, Unlink> unlinks;
   /// Amendment 243: that of the owners in the block of a parameter that it took
@@ -887,8 +904,8 @@ struct OwnerRoot {
   auto operator<=>(const OwnerRoot &) const = default;
 };
 /// RFC 0043 amendment 178: the parameters of a function (by their bits, of the
-/// first 32) that a call gives the constant 0 (SafeZeros.cpp). `given`: those
-/// of `caller`, which makes the call.
+/// first 32) that a call gives the constant 0 or null (SafeZeros.cpp). `given`:
+/// those of `caller`, which makes the call.
 using ZeroArguments = std::uint32_t;
 ZeroArguments zeroArguments(const clang::CallExpr &call,
                             const clang::FunctionDecl &callee,
@@ -936,6 +953,11 @@ void findCollected(const clang::ASTContext &ast,
 /// Those of `zeros` that `function` never changes.
 ZeroArguments keptZeros(const clang::FunctionDecl &function,
                         ZeroArguments zeros, const clang::ASTContext &ast);
+/// Whether `argument` of `call`, in `function`, is a parameter among `zeros`
+/// that the function gives another value only once the call returned: `p =
+/// realloc(p, n);`.
+bool stillZero(const clang::FunctionDecl &function, ZeroArguments zeros,
+               const clang::CallExpr &call, const clang::Expr &argument);
 /// The statements of `function` that do not run where `zeros` are 0.
 std::set<const clang::Stmt *> notRun(const clang::FunctionDecl &function,
                                      ZeroArguments zeros,
@@ -1118,7 +1140,9 @@ struct OwnerSummaries {
   std::set<Taken> asking;
   /// Amendment 113: whether the annotated locals of a function borrow until
   /// the place they were read from is assigned.
-  DeclMap<const clang::FunctionDecl *, bool> borrowing;
+  /// Amendment 275: or any local, until it is given up.
+  enum class Taking : std::uint8_t { AtOnce, Unannotated, Late };
+  DeclMap<const clang::FunctionDecl *, Taking> borrowing;
   /// Amendment 233: what the rules say of a function that is given one object
   /// for both of two parameters: nothing, or its first error.
   struct Alike {

@@ -5787,8 +5787,10 @@ private:
       return std::nullopt;
     Guard guard;
     guard.field = excluded.front().first;
-    const auto *kinds = guard.field->getType()->getAsEnumDecl();
-    if (kinds == nullptr || (kinds = kinds->getDefinition()) == nullptr)
+    const auto *declared = guard.field->getType()->getAsEnumDecl();
+    const auto *kinds =
+        declared == nullptr ? nullptr : declared->getDefinition();
+    if (kinds == nullptr)
       return std::nullopt;
     for (const clang::EnumConstantDecl *each : kinds->enumerators()) {
       const std::uint64_t value = each->getInitVal().getZExtValue();

@@ -11,7 +11,8 @@
 // `resize(pointer, old, 0)`, says with a constant which of them it wants. The
 // summaries of a function's body (what it may change, what it may release,
 // whether it returns null) leave out what does not run for such a call (RFC
-// 0043, amendment 178).
+// 0043, amendment 178). A null pointer is such a constant too: `grow(NULL, n)`
+// releases nothing (amendment 270).
 //
 //===----------------------------------------------------------------------===//
 
@@ -25,6 +26,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
 
+#include <functional>
 #include <optional>
 #include <utility>
 
@@ -50,6 +52,19 @@ parameterIn(const clang::Expr *expression,
 static bool isIn(ZeroArguments zeros, const clang::ParmVarDecl *parameter) {
   return parameter != nullptr && parameter->getFunctionScopeIndex() < 32 &&
          (zeros >> parameter->getFunctionScopeIndex() & 1U) != 0;
+}
+
+/// Whether `expression` is a pointer that is written as null.
+static bool isNull(const clang::Expr *expression,
+                   const clang::ASTContext &ast) {
+  // (`NULL`, converted to the type that is wanted.)
+  return expression->getType()->isPointerType() &&
+         !expression->isValueDependent() &&
+         expression->IgnoreParenCasts()->isNullPointerConstant(
+             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+             const_cast<clang::ASTContext &>(ast),
+             clang::Expr::NPC_ValueDependentIsNotNull) !=
+             clang::Expr::NPCK_NotNull;
 }
 
 namespace {
@@ -171,6 +186,14 @@ private:
 
   [[nodiscard]] std::optional<llvm::APSInt>
   valueOf(const clang::Expr *expression) const {
+    if (expression->getType()->isPointerType())
+      return isIn(zeros, parameterIn(expression, function)) ||
+                     isNull(expression, ast)
+                 ? std::optional(
+                       llvm::APSInt(static_cast<unsigned>(
+                                        ast.getTypeSize(expression->getType())),
+                                    /*isUnsigned=*/true))
+                 : std::nullopt;
     if (isIn(zeros, parameterIn(expression, function)))
       return llvm::APSInt(
           ast.getIntWidth(expression->getType()),
@@ -264,13 +287,15 @@ ZeroArguments zeroArguments(const clang::CallExpr &call,
   for (unsigned i = 0;
        i < call.getNumArgs() && i < callee.getNumParams() && i < 32; ++i) {
     const clang::Expr *argument = call.getArg(i);
-    if (!callee.getParamDecl(i)->getType()->isIntegerType() ||
+    const clang::QualType type = callee.getParamDecl(i)->getType();
+    if ((!type->isIntegerType() && !type->isPointerType()) ||
         argument->isValueDependent())
       continue;
     clang::Expr::EvalResult value;
     if ((caller != nullptr && isIn(given, parameterIn(argument, *caller))) ||
         (argument->getType()->isIntegralOrEnumerationType() &&
-         argument->EvaluateAsInt(value, ast) && value.Val.getInt().isZero()))
+         argument->EvaluateAsInt(value, ast) && value.Val.getInt().isZero()) ||
+        (type->isPointerType() && isNull(argument, ast)))
       zeros |= 1U << i;
   }
   return zeros;
@@ -283,6 +308,45 @@ ZeroArguments keptZeros(const clang::FunctionDecl &function,
   Unrun walker(function, zeros, ast);
   walker.forgetChanged(function.getBody());
   return walker.left();
+}
+
+bool stillZero(const clang::FunctionDecl &function, ZeroArguments zeros,
+               const clang::CallExpr &call, const clang::Expr &argument) {
+  const clang::ParmVarDecl *parameter = parameterIn(&argument, function);
+  if (!isIn(zeros, parameter))
+    return false;
+  if (isIn(keptZeros(function, zeros, function.getASTContext()), parameter))
+    return true;
+  bool still = true;
+  const std::function<bool(const clang::Stmt *)> holds =
+      [&](const clang::Stmt *at) {
+        return at == &call ||
+               llvm::any_of(at->children(), [&](const clang::Stmt *child) {
+                 return child != nullptr && holds(child);
+               });
+      };
+  const std::function<void(const clang::Stmt *)> look =
+      [&](const clang::Stmt *at) {
+        // (What is assigned after the call is so before it in the next turn.)
+        still =
+            still && !llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt,
+                                clang::LabelStmt, clang::AsmStmt>(at);
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(at);
+        const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(at);
+        if (assign != nullptr && assign->isAssignmentOp())
+          still =
+              still && (parameterIn(assign->getLHS(), function) != parameter ||
+                        holds(assign->getRHS()));
+        if (unary != nullptr && (unary->isIncrementDecrementOp() ||
+                                 unary->getOpcode() == clang::UO_AddrOf))
+          still =
+              still && parameterIn(unary->getSubExpr(), function) != parameter;
+        for (const clang::Stmt *child : at->children())
+          if (child != nullptr)
+            look(child);
+      };
+  look(function.getBody());
+  return still;
 }
 
 std::set<const clang::Stmt *> notRun(const clang::FunctionDecl &function,

@@ -3291,6 +3291,94 @@ conversion agents reported (S7). They override the body.
      `a[1]` or a count that was assigned in between stays an error. Tests:
      `ownership-heap-pop.c`, `test/Guards/heap-pop.c`;
      `test/Convert/network-events.c`.
+268. **The address of an owner, beside the object that the owner is in.**
+     `insert(&tree, &tree.root, key)` gives a function an object and the place
+     of an owner in it. Amendment 217 asks the body of the function where two
+     arguments overlap; it did not ask here, because one argument is the address
+     of an owner. It does now: the body is read again with the place somewhere
+     in the object, and it is right if it finds nothing that it does not find
+     where they are apart, and relies on no comparison when the program runs
+     that is not made there. So a recursive `insert` or `erase` compiles, which
+     passes `&(*at)->left` beside the tree on, and a function that releases
+     `*at` and then reads what it took from the object before is `call-alias`.
+     Test: `ownership-place-beside-its-object.c`.
+269. **Each value of a `?:` is what it was in its own arm.** `Value *v = found ?
+     found->value : add(t, key);` was `stale-borrow`: `add` changes the table,
+     and the first value was read as if that had happened before. An owner that
+     is stored was given from its arm already (amendment 114); now what a local
+     borrows is too. What another local borrowed before the `?:` still ends
+     where one arm changes its owner. Test: `ownership-each-arm.c`.
+270. **A null pointer is a constant that decides what runs.** Amendment 178
+     leaves out of a function's summary what does not run for a call that gives
+     it the number 0. It does the same for a null pointer: `reset(t, NULL)` does
+     not run what stands under `if (p)`, and `realloc(p, n)` releases nothing in
+     a function that is given null for `p` and assigns it only the result. So
+     `grow(NULL, size)`, the program's way to allocate, does not end what a
+     caller holds. A parameter that is assigned, or whose address is taken, is
+     no constant. Test: `ownership-null-given.c`.
+271. **A struct that is stored through what a call returns.** `*slot(t, key) =
+     value;` is `s = slot(t, key); *s = value;`, as `slot(t, key)->text = s;`
+     was by amendment 127. It was `owner-path`: nothing said what owns the
+     place. Test: `ownership-stored-through-result.c`.
+272. **The address of either of two owners.** `clear(k ? &a : &b)` may have
+     changed the one or the other. Nothing was taken to change: a borrow of the
+     block of `a` was used after `clear` had released it, and the error was seen
+     only when the program ran. Now the call does to each what it would do to
+     that one alone, and what follows is what both leave. Which of them it was
+     is not known, so that filling one that may hold a block (`for (i = 0; i <
+     2; i++) make(i == 0 ? &a : &b);`) is no leak, unless it surely holds one. A
+     local whose address is given so is an owner without an annotation, as one
+     is that is given alone. Test: `ownership-address-of-either.c`.
+273. **Tests of what a call filled.** A test that a function makes twice tells
+     its paths apart (amendment 123), and an answer about a local whose address
+     was taken anywhere held only until the next store or call. If the address
+     is only given to calls that do not keep it (`open(&file)`), those calls
+     change the local and nothing else does: `if (ok) p->a = n; log(); if (!ok)
+     free(n);` compiles after `look(&ok)`. Test:
+     `ownership-paths-by-out-parameters.c`.
+274. **Functions of the library that the table has no row for.** The table has a
+     row for each function through which a pointer crosses (RFC 0057);
+     `toupper`, `rand` and `floor` have none. A function that called one was
+     taken to change what any function of the program may, but for what it
+     releases. Now a function that a header of the system declares, that is
+     given numbers only and returns a number or nothing, changes, stores and
+     releases nothing. On macOS each test of `<ctype.h>` is an inline function
+     that calls such a one, so that a program with `isspace` in it had an
+     `owner-leak` there that it had not on Linux. Tests:
+     `ownership-library-numbers.c`, `test/Convert/assembler.c`.
+275. **A subtree that takes the place of a node.** A node with a pointer to its
+     parent leaves a tree when what is below it goes where it was: `if
+     (!u->parent) t->root = v; else if (u == u->parent->left) u->parent->left =
+     v; else u->parent->right = v;`. An `if` of which every way has one store of
+     the same `v`, or of null, each to an owner, and of which one test compares
+     the place that a way stores to with the node, takes the node out: the
+     compiler compares each place with the node when the program runs (amendment
+     70), and stops a tree whose pointers to the parent are wrong. The same
+     holds of a helper, `transplant(t, u, v)`, whose caller has the node then,
+     with the links that it had before the call; `v`, if it was borrowed from
+     below the node, is not any more. A link that is given from one node to
+     another that was taken out, `y->left = z->left;`, takes nothing out:
+     `y->left` is compared with null. For all this a local that takes a block
+     out of a place borrows it until the block is given up, if that reading
+     leaves no error (amendments 34 and 38 end the borrow sooner, and their
+     errors are kept otherwise), and an argument that is one of two places (`c =
+     z->left ? z->left : z->right; transplant(t, z, c);`) is each of them.
+     Tests: `ownership-transplant.c`, `test/Guards/transplant.c`.
+276. **A copy has the answer of what it copies.** In `if (z->left && z->right)
+     return; c = z->left; if (!c) c = z->right;` the function tests `z->left`
+     and then `c`, which is the same pointer. A test of a local takes the answer
+     that was known of the place it was assigned from (amendment 123), so that
+     `z->right` is null where `c` was not. A loop over a list which never ran,
+     by the node before that is still null, is known by the same: `prev = NULL,
+     cur = l->head; while (cur && …) { prev = cur; …`, where the program asks
+     for `prev` afterwards. Tests: `ownership-transplant.c`,
+     `ownership-plain.c`.
+277. **A place that is assigned to itself.** `p = r->name; r->name = r->name;`
+     was read as the replacement of what `r->name` held, whose block `p` has
+     then (amendment 31), and where nothing names `r` (an element of a table),
+     `r->tag = p;` made two owners of one block, which stopped the program when
+     it released both. The assignment leaves the block where it is, and `p`
+     borrows it still. Test: `ownership-assigned-to-itself.c`.
 
 ## Measured gates
 

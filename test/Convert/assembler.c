@@ -135,7 +135,8 @@ static void operand(Asm *a, const char *w) {
     put32(b, (uint32_t)v);
     return;
   }
-  if (!isalpha((unsigned char)*w) && *w != '_') {
+  const int first = toupper((unsigned char)*w);
+  if ((first < 'A' || first > 'Z') && *w != '_') {
     fail(a, "bad operand", w);
     return;
   }

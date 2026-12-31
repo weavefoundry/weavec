@@ -1212,9 +1212,11 @@ Replacements::Replacements(const clang::Stmt *body,
               variableNamed(*address->getSubExpr()->IgnoreParens()))
         saved[local] = nullptr;
     if (const auto *test = llvm::dyn_cast<clang::IfStmt>(each);
-        test != nullptr && test->getElse() != nullptr)
+        test != nullptr && test->getElse() != nullptr) {
       parts.ways.emplace_back(assignmentsIn(test->getThen()),
                               assignmentsIn(test->getElse()));
+      parts.tests.push_back(test);
+    }
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each))
       if (const clang::MemberExpr *in = nodeMember(*member);
           in == member && member->getType()->isPointerType() &&
@@ -1324,6 +1326,8 @@ Replacements::Replacements(const clang::Stmt *body,
   findFirst(parts, ast);
   for (const clang::CompoundStmt *list : parts.lists)
     findBefore(*list, parts, ast);
+  for (const clang::IfStmt *test : parts.tests)
+    findExchange(*test, parts, ast);
 }
 
 /// Whether `value` is null, or what `p->head = p->tail = NULL` gives.
@@ -1362,10 +1366,10 @@ enum class Puts : std::uint8_t {
 };
 } // namespace
 
-/// `found`: the stores `P = node` in `statement`, each to an owner that is no
-/// local, and no link of `node` or `next`.
+/// `found`: the stores `P = node` in `statement` (no `node`: of null), each to
+/// an owner that is no local, and no link of `node` or `next`.
 // NOLINTNEXTLINE(misc-no-recursion)
-static Puts putsNode(const clang::Stmt *statement, const clang::VarDecl &node,
+static Puts putsNode(const clang::Stmt *statement, const clang::VarDecl *node,
                      const clang::VarDecl &next, const clang::ASTContext &ast,
                      std::vector<const clang::BinaryOperator *> &found) {
   if (statement == nullptr || llvm::isa<clang::NullStmt>(statement))
@@ -1408,19 +1412,85 @@ static Puts putsNode(const clang::Stmt *statement, const clang::VarDecl &node,
     return Puts::Other;
   const clang::Expr *place = assign->getLHS()->IgnoreParens();
   const clang::VarDecl *local = variableNamed(*place);
-  if (local == &node || local == &next)
+  if (local != nullptr && (local == node || local == &next))
     return Puts::Other;
   if (assign->getOpcode() != clang::BO_Assign ||
-      variableRead(*assign->getRHS()) != &node ||
+      (node == nullptr ? !givesNull(assign->getRHS(), ast)
+                       : variableRead(*assign->getRHS()) != node) ||
       (!llvm::isa<clang::UnaryOperator>(place) && !ownsPlace(*place, ast)))
     return Puts::Nothing;
   if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(place))
-    if (const clang::MemberExpr *in = nodeMember(*member);
-        in != nullptr &&
-        llvm::is_contained({&node, &next}, variableRead(*in->getBase())))
-      return Puts::Other;
+    if (const clang::MemberExpr *in = nodeMember(*member)) {
+      const clang::VarDecl *of = variableRead(*in->getBase());
+      if (of == &next || (of != nullptr && of == node))
+        return Puts::Other;
+    }
   found.push_back(assign);
   return Puts::Once;
+}
+
+void Replacements::findExchange(const clang::IfStmt &test, const Parts &parts,
+                                const clang::ASTContext &ast) {
+  // The nodes that the tests compare with an owner's place, and those places.
+  llvm::SmallVector<std::pair<const clang::VarDecl *, const clang::Expr *>, 2>
+      compared;
+  const clang::VarDecl *with = nullptr;
+  bool withNull = false;
+  std::vector<const clang::Stmt *> left{&test};
+  while (!left.empty()) {
+    const clang::Stmt *each = left.back();
+    left.pop_back();
+    if (each == nullptr)
+      continue;
+    left.insert(left.end(), each->child_begin(), each->child_end());
+    const auto *both = llvm::dyn_cast<clang::BinaryOperator>(each);
+    if (both == nullptr)
+      continue;
+    if (both->isEqualityOp()) {
+      const auto pair = [&](const clang::Expr *node, const clang::Expr *place) {
+        const clang::VarDecl *named = variableRead(*node);
+        if (named != nullptr && named->getType()->isPointerType() &&
+            ownsPlace(*place->IgnoreParenImpCasts(), ast))
+          compared.emplace_back(named, place->IgnoreParenImpCasts());
+      };
+      pair(both->getLHS(), both->getRHS());
+      pair(both->getRHS(), both->getLHS());
+    } else if (both->getOpcode() == clang::BO_Assign &&
+               ownsPlace(*both->getLHS(), ast)) {
+      const clang::VarDecl *given = variableRead(*both->getRHS());
+      if (given != nullptr && given->getType()->isPointerType() &&
+          given->hasLocalStorage() &&
+          (!llvm::isa<clang::ParmVarDecl>(given) ||
+           hasAnnotation(annotationsOf(given->getType(), ast),
+                         OwnedAnnotation)))
+        with = given;
+      withNull = withNull || givesNull(both->getRHS(), ast);
+    }
+  }
+  // (`z->up->left = NULL;`: a leaf.)
+  if (with != nullptr ? withNull || links.contains(with) : !withNull)
+    return;
+  for (const auto &[node, place] : compared) {
+    clang::MemberExpr *back = parts.backs.lookup(node);
+    std::vector<const clang::BinaryOperator *> found;
+    if (back == nullptr || node == with ||
+        !clang::ASTContext::hasSameUnqualifiedType(
+            node->getType()->getPointeeType(),
+            place->getType()->getPointeeType()) ||
+        putsNode(&test, with, *node, ast, found) != Puts::Once)
+      continue;
+    // (One of them is the place that was compared.)
+    llvm::FoldingSetNodeID one;
+    place->Profile(one, ast, /*Canonical=*/true);
+    if (llvm::any_of(found, [&](const clang::BinaryOperator *store) {
+          llvm::FoldingSetNodeID other;
+          store->getLHS()->IgnoreParens()->Profile(other, ast,
+                                                   /*Canonical=*/true);
+          return one == other;
+        }))
+      for (const clang::BinaryOperator *store : found)
+        exchanges.try_emplace(store, back);
+  }
 }
 
 void Replacements::findBefore(const clang::CompoundStmt &list,
@@ -1451,7 +1521,7 @@ void Replacements::findBefore(const clang::CompoundStmt &list,
       for (std::size_t k = i; found == Puts::Nothing;) {
         if (first ? ++k == body.size() : k-- == 0)
           break;
-        found = putsNode(body[k], *node, *next, ast, stores);
+        found = putsNode(body[k], node, *next, ast, stores);
       }
       if (found != Puts::Once)
         return false;
@@ -1635,6 +1705,8 @@ clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
                               const Replacements &replaced,
                               const clang::ASTContext &ast) {
   if (clang::MemberExpr *back = replaced.lastOf(assign))
+    return back;
+  if (clang::MemberExpr *back = replaced.exchanged(assign))
     return back;
   if (replaced.passesOn(assign))
     return nullptr;
@@ -7246,9 +7318,11 @@ private:
     const auto *member = llvm::dyn_cast<clang::MemberExpr>(place);
     const clang::QualType parameter = callee->getParamDecl(index)->getType();
     // (Amendment 46: a local that walks along links, `list = &n->child`: each
-    // field that it may name.)
+    // field that it may name. Amendment 47: or that a `?:` chooses, `put(key <
+    // n->key ? &n->left : &n->right, key)`.)
     if (member == nullptr && !taken && parameter->isPointerType() &&
-        llvm::isa<clang::DeclRefExpr>(place)) {
+        llvm::isa<clang::DeclRefExpr, clang::AbstractConditionalOperator>(
+            place)) {
       Addressed at;
       at.anywhere = true;
       return slotsAt(*place, at) && !at.types.empty() &&
@@ -7528,7 +7602,15 @@ private:
     const clang::QualType place = parameter->getPointeeType();
     if (!place->isPointerType() || !place.isConstQualified())
       return false;
-    const clang::Expr *given = call.getArg(index)->IgnoreParenImpCasts();
+    return onlyReadsField(*call.getArg(index), place);
+  }
+  /// The same of `value`, or each value that a `?:` chooses from, where the
+  /// parameter points to `place`.
+  bool onlyReadsField(const clang::Expr &value, clang::QualType place) const {
+    const clang::Expr *given = value.IgnoreParenImpCasts();
+    if (const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(given))
+      return onlyReadsField(*either->getTrueExpr(), place) &&
+             onlyReadsField(*either->getFalseExpr(), place);
     if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(given);
         address != nullptr && address->getOpcode() == clang::UO_AddrOf)
       given = address->getSubExpr()->IgnoreParens();

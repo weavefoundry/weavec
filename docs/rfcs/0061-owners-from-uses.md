@@ -726,6 +726,17 @@ written by hand.
     something else (`if (e->state != OPEN) return;`): it says nothing where a
     direct test names another field, or where another member's reads name the
     value. Test: `test/Safe/fix-tagged-else.c`.
+61. **A place beside what a function returns.** `node_new(tree)` puts the node
+    that it made into a list of the tree and returns it, and its callers store
+    it in the tree. Two places hold it, both assigned by the program, and
+    nothing said which owns it. If nothing is released from the first, and the
+    one that callers store it in is released, the first is a reference. What a
+    callee stores through a pointer that callers give the address of a place for
+    (`*at = node_new(tree);`, called with `&tree->root`) is in that place. This
+    is said of functions that make the node, or got it from a call:
+    `reverse(h)`, which returns the local `prev` that it stored in `h->next` in
+    the turn before, passes on what it was given. Tests:
+    `test/Convert/color-octree.c`, `test/Convert/stack-queue.c`.
 
 ## Measured gates
 

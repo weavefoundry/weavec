@@ -16,7 +16,8 @@
 // and does nothing else. An answer holds until something that the test reads
 // may have changed: a local that is assigned; a member of that name, of
 // whatever object; anything in memory, at a store that is not to a member, and
-// at a call.
+// at a call. (A local whose address only calls are given, `open(&f)`, is
+// changed by those: amendment 273.)
 //
 //===----------------------------------------------------------------------===//
 
@@ -394,6 +395,11 @@ bool PathTests::find(const clang::CFG &graph) {
               side == nullptr ? nullptr : flagOf(*side))
         tested.insert(flag);
     compares(shape, test);
+    if (const auto *named =
+            shape.right != nullptr
+                ? nullptr
+                : llvm::dyn_cast<clang::DeclRefExpr>(bare(shape.left)))
+      test.pointer = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
     const auto [found, added] =
         indices.try_emplace(identityOf(shape), known.size());
     if (added)
@@ -403,12 +409,48 @@ bool PathTests::find(const clang::CFG &graph) {
   for (const clang::Expr *value : given)
     for (const unsigned test : testsOf(*value))
       ++known[test].uses;
+  for (const clang::CFGBlock *block : graph)
+    for (const clang::CFGElement &element : *block)
+      if (const auto statement = element.getAs<clang::CFGStmt>())
+        for (const Copied &copy : copiesIn(*statement->getStmt())) {
+          ++known[copy.from].uses;
+          ++known[copy.to].uses;
+        }
   for (const clang::VarDecl *variable : tested)
     if (assigned.contains(variable))
       flags.insert(variable);
   findAsked(graph);
   return !flags.empty() || !arms.empty() ||
          llvm::any_of(known, [](const Test &test) { return test.uses > 1; });
+}
+
+std::vector<PathTests::Copied>
+PathTests::copiesIn(const clang::Stmt &statement) const {
+  std::vector<Copied> copies;
+  const auto copy = [&](const clang::VarDecl *into, const clang::Expr *value) {
+    if (into == nullptr || value == nullptr || !into->hasLocalStorage() ||
+        !into->getType()->isPointerType() || addressed(into))
+      return;
+    const auto from = indices.find(identityOf(shapeOf(*value, ast)));
+    if (from == indices.end())
+      return;
+    for (const auto &[index, test] : llvm::enumerate(known))
+      if (test.pointer == into && index != from->second)
+        copies.push_back(
+            {.from = from->second, .to = static_cast<unsigned>(index)});
+  };
+  if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(&statement);
+      assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+            assign->getLHS()->IgnoreParens()))
+      copy(llvm::dyn_cast<clang::VarDecl>(named->getDecl()), assign->getRHS());
+  } else if (const auto *declaration =
+                 llvm::dyn_cast<clang::DeclStmt>(&statement)) {
+    for (const clang::Decl *decl : declaration->decls())
+      if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(decl))
+        copy(variable, variable->getInit());
+  }
+  return copies;
 }
 
 void PathTests::findAsked(const clang::CFG &graph) {
@@ -461,8 +503,11 @@ void PathTests::findAsked(const clang::CFG &graph) {
         for (const unsigned test : testsOf(*value))
           if (left.tests.contains(test))
             own.uses.tests.insert(test);
+      for (const Copied &copy : copiesIn(*statement->getStmt()))
+        if (left.tests.contains(copy.from))
+          own.uses.tests.insert(copy.from);
       PathFacts after = all;
-      change(after, *statement->getStmt());
+      changeOnly(after, *statement->getStmt());
       std::erase_if(left.tests, [&](const auto &each) {
         return !after.tests.contains(each.first);
       });
@@ -615,7 +660,45 @@ void PathTests::stored(PathFacts &facts, const clang::Expr &target,
   });
 }
 
+// NOLINTNEXTLINE(misc-no-recursion)
+void PathTests::forgetGiven(PathFacts &facts,
+                            const clang::Stmt &argument) const {
+  if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(&argument);
+      address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+    const clang::Expr *place = address->getSubExpr()->IgnoreParens();
+    while (true) {
+      if (const auto *part = llvm::dyn_cast<clang::MemberExpr>(place);
+          part != nullptr && !part->isArrow())
+        place = part->getBase()->IgnoreParens();
+      else if (const auto *element =
+                   llvm::dyn_cast<clang::ArraySubscriptExpr>(place))
+        place = element->getBase()->IgnoreParenImpCasts();
+      else
+        break;
+    }
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(place))
+      if (const auto *variable =
+              llvm::dyn_cast<clang::VarDecl>(named->getDecl()))
+        forget(facts, variable);
+  }
+  for (const clang::Stmt *child : argument.children())
+    if (child != nullptr)
+      forgetGiven(facts, *child);
+}
+
 void PathTests::change(PathFacts &facts, const clang::Stmt &statement) const {
+  std::vector<std::pair<unsigned, bool>> answered;
+  for (const Copied &copy : copiesIn(statement))
+    if (const auto answer = facts.tests.find(copy.from);
+        answer != facts.tests.end())
+      answered.emplace_back(copy.to, answer->second);
+  changeOnly(facts, statement);
+  for (const auto &[test, answer] : answered)
+    facts.tests.insert_or_assign(test, answer);
+}
+
+void PathTests::changeOnly(PathFacts &facts,
+                           const clang::Stmt &statement) const {
   if (const auto *arm = llvm::dyn_cast<clang::Expr>(&statement))
     if (const auto found = arms.find(bare(arm)); found != arms.end())
       facts.choices.insert_or_assign(found->second.first, found->second.second);
@@ -646,6 +729,9 @@ void PathTests::change(PathFacts &facts, const clang::Stmt &statement) const {
       }
     return;
   }
+  if (const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement))
+    for (const clang::Expr *argument : call->arguments())
+      forgetGiven(facts, *argument);
   const auto *e = llvm::dyn_cast<clang::Expr>(&statement);
   if (e == nullptr ||
       !llvm::isa<clang::CallExpr, clang::AtomicExpr, clang::StmtExpr>(e) ||

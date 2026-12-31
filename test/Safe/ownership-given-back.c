@@ -160,8 +160,6 @@ static m *WEAVEC_OWNED c4(m *WEAVEC_OWNED f) {
   m *a = f;
   m *b = a->next;
   if (!b)
-// expected-error@+2 {{'f' is given up again after it was moved into 'a' [weavec-safe:owner-moved]}}
-// expected-error@+1 {{returning while 'a' may still own its block [weavec-safe:owner-leak]}}
     return f;
   m *rest = b->next;
   a->next = NULL;

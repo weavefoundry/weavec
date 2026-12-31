@@ -52,7 +52,8 @@ struct PathFacts {
 /// The tests of a function that tell its paths apart.
 class PathTests {
 public:
-  /// `addressed`: whether something else may assign a variable.
+  /// `addressed`: whether something else may assign a variable, but for a call
+  /// that is given its address.
   /// `leavesMemory`: whether a call changes no memory that a test may read.
   PathTests(const clang::ASTContext &ast,
             std::function<bool(const clang::VarDecl *)> addressed,
@@ -80,6 +81,10 @@ public:
 
   /// `statement`, one of the graph's, ran.
   void change(PathFacts &facts, const clang::Stmt &statement) const;
+
+  /// The call that `argument` is given to may assign what it has the address
+  /// of.
+  void forgetGiven(PathFacts &facts, const clang::Stmt &argument) const;
 
   /// `variable` ended, or was given another value.
   void forget(PathFacts &facts, const clang::VarDecl *variable) const;
@@ -115,6 +120,8 @@ private:
     unsigned uses = 0;
     /// `flag <op> number`, for a test of a local.
     const clang::VarDecl *flag = nullptr;
+    /// The variable, for a test of it alone against null.
+    const clang::VarDecl *pointer = nullptr;
     int op = 0;
     std::int64_t number = 0;
   };
@@ -134,6 +141,17 @@ private:
   void noteSides(const clang::Expr *side, const clang::BinaryOperator &of);
   void stored(PathFacts &facts, const clang::Expr &target,
               const clang::Expr *value) const;
+
+  /// RFC 0043 amendment 276: for `c = z->left;`, where the function tests both
+  /// `z->left` and `c`: the one test and the other, which has its answer then.
+  struct Copied {
+    unsigned from = 0;
+    unsigned to = 0;
+  };
+  [[nodiscard]] std::vector<Copied>
+  copiesIn(const clang::Stmt &statement) const;
+  /// `change`, but for the answers that a copy takes along.
+  void changeOnly(PathFacts &facts, const clang::Stmt &statement) const;
 
   /// What the blocks of `graph` still ask for.
   void findAsked(const clang::CFG &graph);

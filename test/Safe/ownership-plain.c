@@ -289,7 +289,7 @@ void behind(struct list *l, int v) {
   if (prev)
     prev->next = cur->next; // expected-error {{weavec-safe:owner-slot}}
   else
-    l->head = cur->next; // expected-error 2 {{weavec-safe:owner-}}
+    l->head = cur->next;
   node_free(cur); // expected-error 1+ {{weavec-safe:}}
 }
 

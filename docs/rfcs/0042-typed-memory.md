@@ -1244,6 +1244,12 @@ bytes at <address>` (the destination is not named); its object line is
     accepted where each of the fields that `at` may name says what the parameter
     says; one that says something else is `field-address`, as before. Test:
     `test/Safe/ownership-pushed-before.c`.
+47. **The address that a `?:` chooses.** `put(key < n->key ? &n->left :
+    &n->right, key)` is what a recursive function on a tree writes, and it was
+    `field-address`, while `put(&n->left, key)` was not (amendments 27 and 31).
+    Each value has to be one that could be given alone. What the call does to
+    either is what RFC 0043, amendment 272 says. Test:
+    `ownership-address-of-either.c`.
 
 ## Measured gates
 

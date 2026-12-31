@@ -366,3 +366,8 @@ These come with the next version. The pages they changed say so. To use them now
 - **A member function that calls a callback, inside a loop over another member**, no longer ends the loop: `for (const auto &each : registry_.all()) step(each);`, where `step` calls `trace_`.
 - **Polymorphic objects from a list in braces**: `rules.add({"a", "b"});` compiles.
 - **Safe C: `post(bank, txn)`**, which releases `txn` or stores it, and lets a table grow, leaves what its caller borrows from `bank`. And `if (h->n == 0) return top;` in the middle of a heap's `pop` compiles.
+- **Safe C: trees by the address of a link.** `insert(&tree, &tree.root, key)`, with `insert(t, key < n->key ? &n->left : &n->right, key)` in its body, compiles where the function is right with a link of the tree that it is given. So do `Value *v = found ? found->value : add(t, key);`, `*slot(t, key) = value;` for a struct with owners, and a flag that a call fills (`look(&ok); if (ok) … if (!ok) …`).
+- **`clear(k ? &a : &b)`** ends what is borrowed from either of them ([`stale-borrow`](/reference/rules/stale-borrow/)). This was accepted in Safe C, and stopped only when the program ran.
+- **`weavec fix` leaves a list of nodes beside a tree alone** where the function that makes a node puts it there and returns it: the pointer that the caller stores is the owner.
+- **Safe C: trees with a pointer to the parent.** Removing a node by `transplant(t, z, z->right);`, by an `if` that finds which link holds it, or as a leaf compiles, and the program tests that the link does hold it.
+- **`weavec fix` moves a declaration** that is destroyed before an object that refers to it: `std::vector<std::string> log;` goes before `Sheet sheet;`.
