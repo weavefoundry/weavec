@@ -215,6 +215,11 @@
  *
  *   int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p);
  *
+ * On a struct that is passed by value: the function takes what it owns if the
+ * condition holds, and leaves that to the caller if not.
+ *
+ *   bool items_push(struct items *v, struct item WEAVEC_OWNED_IF(return) i);
+ *
  * The condition is `return`, `!return`, or `return` compared with 0, NULL,
  * true, false or an enumerator that is zero. The body is checked against it,
  * and each caller tests the result.

@@ -1364,6 +1364,12 @@ building it and from what the gates found. They override the body.
     local, a `std::optional` or a member. Before, only a class whose objects are
     all locals of the file, or plain values, got it, and others were told to
     keep the object by its key. Test `test/Driver/safe-fix-guard.cpp`.
+38. **Structs that are kept in what they borrow from.** `return (struct
+    token){.text = text};` was given `const char *WEAVEC_BORROWED text;`, which
+    is wrong where a token stays in the lexer that owns the text (`l->ahead =
+    next(l);`). A struct that a function of the file stores in a member of an
+    object that it has a pointer to keeps its pointers as references: the fix is
+    `WEAVEC_ESCAPES` on the parameter. Test `test/Convert/include-lexer.c`.
 
 ## Measured gates
 

@@ -654,12 +654,13 @@ int copy(FILE *from, FILE *to) {
 - The condition compares the function's result, `return`, with zero: `return == 0`, `return >= 0`, `return != NULL`, or only `return` or `!return`. An enumerator that is zero, such as `LIST_OK`, works too.
 - On a parameter, the function takes the block with those results and leaves it alone with the others. Behind a parameter's first `*`, as in `*out`, the function leaves a block there with those results and nothing with the others.
 - For a function that fills in a struct, put it before the `*`: `int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p)`. When it fails, it leaves nothing in the struct, so `if (!parser_init(&p)) return 1;` is complete.
+- For a struct that is passed by value, put it before the name: `bool items_push(struct items *v, struct item WEAVEC_OWNED_IF(return) it)`. When it fails, the caller still has what `it` owns: `if (!items_push(&v, it)) free(it.name);`.
 - The caller tests the result before it uses, frees or forgets the block. The function's own body is checked as well, at each `return`.
 - A `static` function needs none of this. The compiler reads it from the body.
 - The same pointer can be filled again after you freed what it had, as in `while (next_item(it, &item) == 0) { use(item); item_free(item); }`. The compiler sets it to null before each call.
 - `realloc` in a table of functions is `void *WEAVEC_OWNED (*grow)(void *WEAVEC_OWNED_IF(return != NULL), size_t)`.
 
-`weavec fix` writes the condition for a parameter, or a struct it points to, when the body shows it.
+`weavec fix` writes the condition for a parameter, a struct it points to, or a struct passed by value, when the body shows it.
 
 ## Blocks with several owners
 

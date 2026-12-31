@@ -777,6 +777,11 @@ linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast);
 struct OwnerSummary {
   /// Its flow settled: the rest is so.
   bool settled = false;
+  /// Amendment 292: while it is made, a call of the function asked for it.
+  bool asked = false;
+  /// And what those calls are to find then: the parameters whose block the
+  /// function takes with these results alone.
+  std::map<unsigned, unsigned> assumed;
   bool returned = false;
   /// Every owner in the block (or the struct) it returns is null.
   bool fresh = false;
@@ -1079,6 +1084,9 @@ struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   DeclMap<const clang::FunctionDecl *, OwnerSummary> of;
+  /// Those that are being made, and those that were, in that order.
+  DeclSet<const clang::FunctionDecl *> making;
+  std::vector<const clang::FunctionDecl *> made;
   /// RFC 0067: the calls that join a thread and get the block that it returns.
   llvm::DenseSet<const clang::CallExpr *> joins;
   /// The functions that give back a lock their caller holds.
@@ -1137,6 +1145,10 @@ struct OwnerSummaries {
   struct Writes {
     llvm::SmallPtrSet<const clang::FieldDecl *, 8> members;
     llvm::SmallPtrSet<const clang::RecordDecl *, 4> records;
+    /// Amendment 291: the arrays of which they write an element, and the types
+    /// of what they write through any other pointer.
+    llvm::SmallPtrSet<const clang::FieldDecl *, 4> arrays;
+    llvm::SmallPtrSet<const clang::Type *, 4> pointees;
     /// One runs what is not seen here.
     bool unseen = false;
   };

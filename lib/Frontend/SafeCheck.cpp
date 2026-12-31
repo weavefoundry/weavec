@@ -2103,19 +2103,18 @@ checkConditions(clang::QualType type, clang::SourceLocation at,
         checkConditions(parameter, at, ast, report, &returned);
       return;
     }
-    // RFC 0063 amendment 1: a struct that a parameter points to.
+    // RFC 0063 amendment 1: a struct that a parameter points to, or is.
     const bool record = type->isRecordType();
     if (!type->isPointerType() && !record)
       return;
     for (const TypeAnnotation &annotation : annotationsOf(type, ast)) {
       if (annotation.name != OwnedAnnotation || annotation.argument.empty())
         continue;
-      if (result == nullptr || depth > 1 || (record && depth == 0))
+      if (result == nullptr || depth > 1)
         report(at, rule::BadAnnotation,
                "WEAVEC_OWNED_IF says when a function takes or leaves a "
                "block, and is for a parameter or what one points to",
-               record ? "a struct is passed with what it owns: say "
-                        "'WEAVEC_BORROWED' if the function only reads it"
+               record ? "a struct is given with what it owns"
                       : "write 'WEAVEC_OWNED' here");
       else if (!(*result)->isScalarType())
         report(at, rule::BadAnnotation,

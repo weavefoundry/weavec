@@ -3553,6 +3553,53 @@ conversion agents reported (S7). They override the body.
      = n;`, where the cursor is stepped by its own place in a loop that also
      takes nodes out. Tests `test/Safe/ownership-last-kept.c`,
      `test/Convert/event-log.c`.
+289. **Cursors over references (amendment 250).** `unhash(t, p);
+     unlink_child(p); free(p);`, where `unlink_child` goes along `struct process
+     **at = &p->parent->children;` and assigns `*at`: every place that such a
+     cursor is given is a member that owns nothing, and so the call leaves the
+     owners in `*p` as they were, `p->hash_next` null among them. It was an
+     error that they may own a block. Test
+     `test/Safe/ownership-through-reference-cursor.c`.
+290. **Structs that are taken by the result (amendments 29 and 219).** `if
+     (!push(v, r)) { free(r.name); return false; }`, where `r` is a struct that
+     owns its name and `push` takes it by value: `push` leaves what `r` owns
+     with the results with which it does not store it, and the caller has that
+     then, as with a pointer that is an owner. The summary keeps what the owners
+     of such a parameter are at each result, `leavesWith` answers for it, and at
+     the call each owner of the caller's struct is given up only with the other
+     results (`givenUnless`, `giveUnless`). A struct that has no place of its
+     own (a call's result, a literal) cannot be left to anyone: that is an error
+     where one of its owners holds a block. An element that a call takes with
+     some results is cleared where it did: `if (push(to, from->at[i]))
+     from->at[i] = NULL;`, or `from->at[i].name = NULL`, or after `if (!push(…))
+     return false;` (`filledWhereTaken`). Tests:
+     `test/Safe/ownership-structs-taken.c`, `ownership-results-dropped.c`,
+     `test/Guards/records-taken.c`, `test/Convert/quadtree.c`.
+291. **Calls that leave an element (amendment 130).** `struct quad *kid =
+     q->kids[i]; put(q, p); quad_free(kid); q->kids[i] = NULL;`: a call that is
+     given `q` may put another block into the element, and `kid` was then taken
+     to own nothing. Where the unit has the body, and those of all that it
+     calls, the writes in them decide (amendment 263): none is to the member
+     `kids`, to an element of it, to a struct that has it, or through a pointer
+     to its type, nor to anything that says which element it is
+     (`leavesElement`). Test: `test/Safe/ownership-element-left.c`.
+292. **Functions that call themselves (amendment 29).** `if (n->left) return
+     insert(n->left, key);`: what a function does with a block by its result was
+     not known while it was asked of its own body, so that every call of itself
+     was taken to take the block with every result. Now the other paths of the
+     body say with which results it leaves the block, the calls of itself are
+     read as if that were so, and the answer stands if the body does the same
+     then: by induction over how deep the calls are nested, it is so for each.
+     If it does not, the results say nothing of the block. What was found of
+     other functions on the way is found again (`assumed`, `mayTakeWith`,
+     `summarized`). This closes a hole too: `insert(n->left, key); return true;`
+     was accepted, and lost the block. Test:
+     `test/Safe/ownership-recursive-results.c`.
+293. **Members of elements in a released block (amendment 239).**
+     `free(n->items[0].name); free(n->items[1].name); free(n);`: as
+     `n->kids[1]`, and only what names the same member of the same element reads
+     what is stale (`Stale::part`). Test:
+     `test/Safe/ownership-released-elements.c`.
 
 ## Measured gates
 

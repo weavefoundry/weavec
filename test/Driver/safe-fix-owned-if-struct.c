@@ -1,115 +1,60 @@
-// RFC 0063 amendment 1: a function that fills in a struct, and leaves nothing
-// in it where it fails, as the file that defines it shows: the fixer writes
-// with which results it does. One that leaves a part of it is not declared so;
-// its caller releases that.
+// RFC 0063 amendment 9: the fixer writes with which results a function takes
+// what a struct that is passed by value owns.
 // RUN: rm -rf %t && split-file %s %t
-// RUN: cd %t && env WEAVEC_CACHE_DIR=%t/cache %weavec fix obj.c main.c -- | FileCheck %s
-// RUN: FileCheck %s --check-prefix=HEADER < %t/obj.h
+// RUN: cd %t && %weavec fix list.c main.c -- | FileCheck %s
+// RUN: FileCheck %s --check-prefix=HEADER < %t/list.h
+// RUN: FileCheck %s --check-prefix=LIST < %t/list.c
 // RUN: FileCheck %s --check-prefix=MAIN < %t/main.c
-// RUN: cd %t && %weavec_cc obj.c main.c -o x && ./x | FileCheck %s --check-prefix=RAN
+// RUN: cd %t && %weavec_cc list.c main.c -o x && ./x | FileCheck %s --check-prefix=RAN
 // CHECK: 0 after
-// HEADER: int obj_init(struct obj WEAVEC_OWNED_IF(return != 0) *o);
-// HEADER: int obj_open(struct obj WEAVEC_OWNED_IF(return >= 0) *o, const char *name);
-// HEADER: int obj_part(struct obj *o);
-// MAIN: if (!obj_init(&o))
-// MAIN-NEXT: return 1;
-// MAIN: if (!obj_part(&o))
-// MAIN-NEXT: { obj_fini(&o); return 1; }
-// RAN: name
+// HEADER: bool list_push(struct list *l, struct item WEAVEC_OWNED_IF(return) it);
+// LIST: bool list_push(struct list *l, struct item WEAVEC_OWNED_IF(return) it) {
+// MAIN: if (!list_push(l, it)) { free(it.name); return false; }
+// RAN: 9 x
 
-// HEADER: int obj_next(struct obj WEAVEC_OWNED_IF(return != 0) *o, int n);
-
-//--- obj.h
-#ifndef OBJ_H
-#define OBJ_H
-struct obj {
-  char *a;
-  char *b;
-};
-int obj_init(struct obj *o);
-int obj_open(struct obj *o, const char *name);
-int obj_part(struct obj *o);
-int obj_next(struct obj *o, int n);
-void obj_fini(struct obj *o);
+//--- list.h
+#ifndef LIST_H
+#define LIST_H
+#include <stdbool.h>
+struct item { int id; char *name; };
+struct list { struct item *items; int count, capacity; };
+bool list_push(struct list *l, struct item it);
+void list_free(struct list *l);
 #endif
-//--- obj.c
-#include "obj.h"
+//--- list.c
+#include "list.h"
 #include <stdlib.h>
-#include <string.h>
-int obj_init(struct obj *o) {
-  memset(o, 0, sizeof *o);
-  o->a = malloc(4);
-  if (!o->a)
-    return 0;
-  o->b = malloc(4);
-  if (!o->b) {
-    free(o->a);
-    o->a = NULL;
-    return 0;
+bool list_push(struct list *l, struct item it) {
+  if (l->count == l->capacity) {
+    int capacity = l->capacity ? l->capacity * 2 : 4;
+    struct item *items = realloc(l->items, (size_t)capacity * sizeof *items);
+    if (!items) return false;
+    l->items = items;
+    l->capacity = capacity;
   }
-  return 1;
+  l->items[l->count++] = it;
+  return true;
 }
-int obj_open(struct obj *o, const char *name) {
-  o->a = NULL;
-  o->b = strdup(name);
-  return o->b ? 0 : -1;
-}
-int obj_next(struct obj *o, int n) {
-  o->a = o->b = NULL;
-  if (n > 3)
-    return 0;
-  o->a = strdup("next");
-  return o->a != NULL;
-}
-int obj_part(struct obj *o) {
-  o->a = malloc(4);
-  o->b = NULL;
-  if (!o->a)
-    return 0;
-  o->b = malloc(4);
-  return o->b != NULL;
-}
-void obj_fini(struct obj *o) {
-  free(o->a);
-  free(o->b);
-  o->a = o->b = NULL;
+void list_free(struct list *l) {
+  for (int i = 0; i < l->count; i++) free(l->items[i].name);
+  free(l->items);
+  *l = (struct list){0};
 }
 //--- main.c
-#include "obj.h"
+#include "list.h"
 #include <stdio.h>
 #include <stdlib.h>
-static int first(void) {
-  struct obj o;
-  if (!obj_init(&o))
-    return 1;
-  obj_fini(&o);
-  return 0;
-}
-static int part(void) {
-  struct obj o;
-  if (!obj_part(&o))
-    return 1;
-  obj_fini(&o);
-  return 0;
-}
-static int each(void) {
-  struct obj o;
-  int failed = 0;
-  int n = 0;
-  while (!failed) {
-    if (!obj_next(&o, n++)) {
-      failed = 1;
-      break;
-    }
-    obj_fini(&o);
-  }
-  return n;
+#include <string.h>
+static bool add(struct list *l, int id, const char *name) {
+  struct item it = {.id = id, .name = strdup(name)};
+  if (!it.name) return false;
+  if (!list_push(l, it)) { free(it.name); return false; }
+  return true;
 }
 int main(void) {
-  struct obj o;
-  if (obj_open(&o, "name") < 0)
-    return 1;
-  puts(o.b);
-  obj_fini(&o);
-  return first() + part() + each() - 5;
+  struct list l = {0};
+  for (int i = 0; i < 9; i++) if (!add(&l, i, "x")) { list_free(&l); return 1; }
+  printf("%d %s\n", l.count, l.items[8].name);
+  list_free(&l);
+  return 0;
 }

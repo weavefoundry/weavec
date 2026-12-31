@@ -73,7 +73,7 @@ int untested(void) {
 
 // Where it may stand.
 // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: WEAVEC_OWNED_IF says when a function takes or leaves a block, and is for a parameter or what one points to [weavec-safe:bad-annotation]
-int by_value(struct object WEAVEC_OWNED_IF(return != 0) o);
+struct object WEAVEC_OWNED_IF(return != 0) by_value(void);
 // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: WEAVEC_OWNED_IF says when a function takes or leaves a block, and is for a parameter or what one points to [weavec-safe:bad-annotation]
 int too_deep(struct object WEAVEC_OWNED_IF(return != 0) **o);
 

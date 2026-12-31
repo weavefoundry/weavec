@@ -275,3 +275,16 @@ the table says of the library's functions only.
    error at a return that has done nothing. A return that stands before the
    first copy of the parameter, outside loops, is asked only for what the
    function did until there. Test `test/Safe/ownership-result-early.c`.
+9. **Structs that are passed by value.** `bool list_push(struct list *l, struct
+   item it);` is how most C programs append to an array, and the function leaves
+   what `it` owns to its caller where the array cannot grow. There was no way to
+   say that: each error had only a release in the callee to offer. Now
+   `WEAVEC_OWNED_IF` may stand on such a parameter, before its name: `struct
+   item WEAVEC_OWNED_IF(return) it`. Each owner of the struct is then as a
+   parameter that is an owner: taken with the results for which the condition
+   holds, and as it was given with the others. The body is checked for each of
+   them at each `return`, a caller has them again after a test (RFC 0043,
+   amendment 290), a function given to a pointer agrees with the pointer's type,
+   and `weavec fix` writes the condition where the body shows it, on each
+   declaration. Tests: `test/Safe/ownership-result-structs.c`,
+   `test/Driver/safe-fix-owned-if-struct.c`.

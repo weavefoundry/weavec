@@ -756,6 +756,18 @@ written by hand.
     of the tag's type. So `weavec fix` writes `WEAVEC_WHEN(E_NUM)` on a member
     that nothing else tells about. Tests: `test/Safe/fix-tagged-made.c`,
     `test/Convert/expression-types.c`.
+64. **The place where all are registered.** A program that has its objects in
+    two structures (a process in the table by its number, and in the list of its
+    parent's children) owns them in one, and the fixer chose the tree, from
+    which something was released once, and found no program. Now: where the
+    function that makes a block stores it in a place and returns it, and a
+    function that is given a block takes it out of that place by comparing (`*at
+    == p`) before it is released (`unhash(t, p); free(p);`), that place and its
+    link own the blocks, and the others hold references; and the parameter that
+    is released there is none (`WEAVEC_OWNED p`), since the table owned it. If
+    the function that looks for the block returns when it is not there, its
+    callers release a block that something else may still own: the fix, likely,
+    is `abort();` at its end. Test `test/Convert/process-table.c`.
 
 ## Measured gates
 
