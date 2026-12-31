@@ -3506,6 +3506,53 @@ conversion agents reported (S7). They override the body.
      `'p' is released while 'p->base.next' owns a block`. Tests:
      `ownership-derived-released.c`, `test/Guards/derived-released.c`,
      `test/Convert/shapes.c`.
+285. **Keys and tables on the frame (§2, amendment 105).** `struct value key =
+     {TEXT, {.text = name}}; row = find(table, &key);`, `struct column columns[]
+     = {{"id", INT}, {"name", TEXT}}; create(db, "people", columns, 2);`. What
+     amendment 105 says of a local struct holds for a member that is a union and
+     for a local array of such structs: its elements' owners are given only what
+     lasts as long as it does, and they are read, given to functions that only
+     read them (`strlen(columns[i].name)`, `&cells[1]`, `columns + 1`) or
+     assigned such a value again. What lasts is null, a literal, a pointer that
+     a parameter was given, and now an array that is declared before the struct
+     (`char name[16]`) and a local that is given one of these once. Tests
+     `test/Safe/ownership-keys.c`, `test/Guards/keys-on-the-frame.c`,
+     `test/Convert/table-store.c`.
+286. **Arrays inside the elements (§4, amendment 34).** `for (i = 0; i <
+     t->count; i++) for (k = 0; k < 3; k++) free(t->rows[i].cells[k].text);
+     free(t->rows);`. The inner loop releases every element of an array that is
+     a member of the outer one's element, which has no block of its own, so the
+     outer loop releases it as it does any other member, and the rows go before
+     anything reads them. So does `free(t->rows[i].cells[0].text);
+     free(t->rows[i].cells[1].text);`. Test `test/Safe/ownership-keys.c`.
+287. **What goes into a block that grew (§4, amendment 78).** `char **items =
+     realloc(o->items, (n + 1) * sizeof *items); if (!items) return -1; items[n]
+     = copy(text); o->items = items; o->count = n + 1;`, where `o` was found in
+     a list or a table. Until it is assigned `o->items` still names the old
+     block, and what stands between must not read it. Places in the new block
+     (`items[n]`, `cells[n].name`) are not `o->items`, whatever their types are,
+     as long as the local that has the block is not assigned again; and a
+     function of the file that is given text and numbers cannot reach it, if
+     neither it nor what it calls names a global that leads anywhere. A function
+     of another file might, and stays an error; its note says the order that
+     works: the larger block is stored first, then what counts it, then the new
+     element. (It said to set `o->items` to null in the next statement, which
+     loses the block where `realloc` fails.) In the same amendment: a member
+     that was moved out and is moved out again before it is assigned (`r->name =
+     r->tag; … r->name = r->tag; r->tag = p;`, for a record of a table) gives
+     the block a second owner, and is an error. Tests
+     `test/Safe/ownership-grown-block.c`, `ownership-moved-twice.c`,
+     `test/Convert/command-options.c`, `map-with-tombstones.c`.
+288. **The last node that was kept (§4, amendments 224 and 245).** `while (*at)
+     { struct node *n = *at; if (n->gone) { *at = n->next; free(n); } else {
+     last = n; at = &n->next; } }`: a local that is a copy of one above the
+     cursor is above it too, on every path until it is assigned; and a block
+     that is released goes below nothing, so that `free(n)` leaves what is known
+     of the others. Before, `last` ended at `*at = n->next`, and lists that keep
+     their last node had to be walked again. Not known: `at = &(*at)->next; last
+     = n;`, where the cursor is stepped by its own place in a loop that also
+     takes nodes out. Tests `test/Safe/ownership-last-kept.c`,
+     `test/Convert/event-log.c`.
 
 ## Measured gates
 

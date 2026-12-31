@@ -4555,6 +4555,13 @@ public:
     llvm::SmallVector<const clang::FieldDecl *, 8> fields;
     if (record != nullptr && !record->isUnion())
       fields.append(record->field_begin(), record->field_end());
+    // (`{TEXT, {.text = name}}`: ownership's rules follow a member that owns.)
+    else if (const clang::FieldDecl *one =
+                 record == nullptr ? nullptr
+                                   : list->getInitializedFieldInUnion();
+             one != nullptr &&
+             hasAnnotation(annotationsOf(one->getType(), ast), OwnedAnnotation))
+      fields.push_back(one);
     for (const clang::Expr *element : list->inits()) {
       const clang::FieldDecl *field =
           index < fields.size() ? fields[index] : nullptr;

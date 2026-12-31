@@ -1068,6 +1068,9 @@ struct OwnerSummaries {
   /// RFC 0043 amendment 253: whether what a function returns is a number that
   /// it computes from the numbers it is given, and from nothing else.
   DeclMap<const clang::FunctionDecl *, bool> computes;
+  /// Amendment 287: whether what a function does reads a global that leads
+  /// anywhere.
+  DeclMap<const clang::FunctionDecl *, bool> unaware;
   /// The results of the function that is checked that the rules of `escape`
   /// found to point into its own storage, by their places.
   std::set<clang::SourceLocation> gone;
