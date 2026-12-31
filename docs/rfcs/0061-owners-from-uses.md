@@ -749,6 +749,13 @@ written by hand.
     all of it (`WEAVEC_DROPS`): every owner has to be null or given up where it
     returns, and the function has to be given what the lost block is in. Tests:
     `fix-untaken.c`, `fix-one-removed.c`, `test/Convert/task-channels.c`.
+63. **The tag that a call is given (evidence E9).** (2026-12-31) `Expr *e =
+    node(p, E_NUM); e->number = v;`: a function that makes a struct is given the
+    value of its tag. A use of a member of a tagged union after such a call says
+    that the member is for that value, if the call is given exactly one constant
+    of the tag's type. So `weavec fix` writes `WEAVEC_WHEN(E_NUM)` on a member
+    that nothing else tells about. Tests: `test/Safe/fix-tagged-made.c`,
+    `test/Convert/expression-types.c`.
 
 ## Measured gates
 

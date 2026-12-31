@@ -10574,13 +10574,42 @@ private:
                        return loan.root.kind == RootKind::This &&
                               !loan.root.beyond;
                      }) &&
-        !constPaths.contains(ast.getSourceManager().getExpansionLineNumber(at)))
+        !constPaths.contains(
+            ast.getSourceManager().getExpansionLineNumber(at)) &&
+        emit) {
+      if (inMutable(objects)) {
+        const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(by);
+        if (const clang::NamedDecl *lender = hiddenLender(
+                method != nullptr && isLibrary(*method) &&
+                llvm::any_of(std::array{"rehashes", "adds"},
+                             [&](llvm::StringRef clause) {
+                               return CxxKinds::memberIs(
+                                   *method, type.getUnqualifiedType(), clause);
+                             })))
+          errorHidden(at, what, *lender);
+        return;
+      }
       error(at, rule::OwnerPath,
             what + " is changed in a member function that is 'const' or "
                    "has a 'const' overload, which only gives access",
             at,
             "change it in a member function that is not 'const' and has no "
             "'const' twin");
+    }
+  }
+  /// Amendment 255: `what`, which a `const` function that overrides another
+  /// changes, and `lender` lets callers borrow from.
+  void errorHidden(clang::SourceLocation at, const std::string &what,
+                   const clang::NamedDecl &lender) {
+    error(at, rule::OwnerPath,
+          what +
+              " may change here, which the class whose 'const' function this "
+              "one overrides does not show",
+          lender.getLocation(),
+          "who has a borrow that '" + lender.getNameAsString() +
+              "' gave does not know that such a call ends it; put what changes "
+              "in a 'weavec::cell<...>' (weavec/cell.h), or make the function "
+              "not 'const' in both classes");
   }
   /// RFC 0046 §6: the place is, or is a member of, a member that is itself
   /// shareable (an object that locks its members): what reaches it, however
@@ -15384,8 +15413,7 @@ private:
 
   /// The smart pointer that `statement` follows only to read: the value of what
   /// it owns, or a `const` function of that.
-  [[nodiscard]] static const clang::Expr *
-  onlyReadHere(const clang::Stmt &statement) {
+  [[nodiscard]] const clang::Expr *followsToRead(const clang::Stmt &statement) {
     const clang::Expr *read = nullptr;
     if (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(&statement);
         cast != nullptr &&
@@ -15395,7 +15423,7 @@ private:
     else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(&statement))
       if (const auto *method =
               llvm::dyn_cast<clang::CXXMethodDecl>(member->getMemberDecl());
-          method != nullptr && method->isConst() && !shallowConst(*method))
+          method != nullptr && readsObject(*method) && !shallowConst(*method))
         read = member->getBase();
     for (unsigned step = 0; read != nullptr && step < 16; ++step) {
       read = read->IgnoreParenImpCasts();
@@ -15453,7 +15481,7 @@ private:
                  field->getCanonicalDecl();
     };
     if (!alsoReads) {
-      if (const clang::Expr *read = onlyReadHere(*statement);
+      if (const clang::Expr *read = followsToRead(*statement);
           read != nullptr && part(read))
         return true;
       const clang::Expr *object = nullptr;
@@ -17459,7 +17487,7 @@ private:
           if (pointer)
             return false;
           if (!calledConstStep(*method, operation, at, pointer))
-            return method->isConst() || method->isStatic();
+            return readsObject(*method) || method->isStatic();
           continue;
         }
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(up)) {
@@ -17879,6 +17907,178 @@ private:
     });
   }
 
+  /// Amendment 255: a `const` member function that changes nothing its object
+  /// owns: one of a class with a `mutable` owner may.
+  [[nodiscard]] bool readsObject(const clang::CXXMethodDecl &method) {
+    return method.isConst() &&
+           (isLibrary(method) ||
+            !kinds.mutableOwners(ast.getCanonicalTagType(method.getParent())));
+  }
+
+  /// Amendment 255: this function is a `const` one that overrides that of a
+  /// class which shows no `mutable` owner: who calls it by that class takes it
+  /// to change nothing.
+  [[nodiscard]] bool overridesConst() const {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    return method != nullptr && method->isConst() &&
+           llvm::any_of(method->overridden_methods(),
+                        [&](const clang::CXXMethodDecl *each) {
+                          return !kinds.mutableOwners(
+                              ast.getCanonicalTagType(each->getParent()));
+                        });
+  }
+  /// `field` is `mutable` or has a part that is, which a borrow can point into.
+  [[nodiscard]] bool mayChange(const clang::FieldDecl &field) {
+    return (field.isMutable() && kinds.lends(field.getType())) ||
+           kinds.mutableOwners(field.getType());
+  }
+  /// What is given to a parameter of `type` may be handed a borrow: it is, or
+  /// refers to, something that is called or that holds borrows. (Not a
+  /// `std::string_view`, which holds its own.)
+  [[nodiscard]] bool takesBorrows(clang::QualType type) {
+    while (CxxKinds::pointerLike(type)) {
+      if (CxxKinds::anyCallable(type))
+        return true;
+      type = type->getPointeeType();
+      if (CxxKinds::pointerLike(type) && !type.isConstQualified())
+        return true;
+    }
+    if (type->isVoidType() || CxxKinds::anyCallable(type))
+      return true;
+    const auto *view =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type->getAsCXXRecordDecl());
+    if (view != nullptr && isLibrary(*view) && kinds.viewClass(view))
+      return llvm::any_of(
+          CxxKinds::typeArguments(*view),
+          [&](clang::QualType each) { return takesBorrows(each); });
+    return kinds.tracked(type);
+  }
+  /// Amendment 255: the member by which a caller may borrow from what is
+  /// `mutable` in an object of `record`, or null: one that is not private, or a
+  /// function that returns, or gives to what it is given, a borrow that may
+  /// point there. `iterators`: only what is an iterator or a view.
+  [[nodiscard]] const clang::NamedDecl *
+  lendsMutable(const clang::CXXRecordDecl &record, bool iterators) {
+    const auto gives = [&](const clang::FunctionDecl &method) {
+      const clang::QualType result = method.getReturnType();
+      const bool names = CxxKinds::pointerLike(result);
+      if (names ? !iterators || kinds.tracked(result->getPointeeType())
+                : kinds.tracked(result)) {
+        const std::optional<MemberFacts> facts = factsOf(method);
+        if (!facts.has_value() || !facts->returns.has_value() ||
+            llvm::any_of(facts->returns->loans, [&](const Loan &loan) {
+              return loan.root.kind != RootKind::This || loan.root.beyond ||
+                     loan.root.field == nullptr || mayChange(*loan.root.field);
+            }))
+          return true;
+      }
+      return llvm::any_of(method.parameters(),
+                          [&](const clang::ParmVarDecl *parameter) {
+                            return takesBorrows(parameter->getType());
+                          });
+    };
+    const clang::NamedDecl *found = nullptr;
+    const auto look = [&](const clang::CXXRecordDecl *each) {
+      if (each == nullptr || isLibrary(*each))
+        return true;
+      for (const clang::Decl *member : each->decls()) {
+        const auto *named = llvm::dyn_cast<clang::NamedDecl>(member);
+        if (const auto *friends = llvm::dyn_cast<clang::FriendDecl>(member)) {
+          named = friends->getFriendDecl();
+          const auto *called =
+              llvm::dyn_cast_or_null<clang::FunctionDecl>(named);
+          if (called == nullptr || gives(*called))
+            found = named != nullptr ? named : each;
+        } else if (named == nullptr || member->isImplicit() ||
+                   member->getAccess() == clang::AS_private) {
+          continue;
+        } else if (const auto *field = llvm::dyn_cast<clang::FieldDecl>(member);
+                   field != nullptr && mayChange(*field)) {
+          found = field;
+        } else if (llvm::isa<clang::FunctionTemplateDecl>(member)) {
+          found = named;
+        } else if (const auto *method =
+                       llvm::dyn_cast<clang::CXXMethodDecl>(member);
+                   method != nullptr &&
+                   !llvm::isa<clang::CXXConstructorDecl,
+                              clang::CXXDestructorDecl>(method) &&
+                   !method->isCopyAssignmentOperator() &&
+                   !method->isMoveAssignmentOperator() && gives(*method)) {
+          found = method;
+        }
+        if (found != nullptr)
+          return false;
+      }
+      return true;
+    };
+    if (look(&record))
+      record.forallBases(look);
+    return found;
+  }
+  /// The same of what this function's object is, if it `overridesConst`.
+  [[nodiscard]] const clang::NamedDecl *hiddenLender(bool iterators) {
+    if (!overridesConst())
+      return nullptr;
+    return lendsMutable(*llvm::cast<clang::CXXMethodDecl>(function).getParent(),
+                        iterators);
+  }
+  /// The place is a `mutable` member of this object, or in one, which this
+  /// `const` function may change: its callers' borrows into the object end.
+  [[nodiscard]] bool inMutable(const Value &place) const {
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    return method != nullptr && method->isConst() &&
+           llvm::all_of(place.loans, [](const Loan &loan) {
+             return loan.root.kind != RootKind::This || loan.root.beyond ||
+                    (loan.root.field != nullptr &&
+                     loan.root.field->isMutable()) ||
+                    (loan.root.inner != nullptr &&
+                     loan.root.inner->isMutable());
+           });
+  }
+  /// Amendment 255: `call` may change what is `mutable` in `place`, an object
+  /// of `type` that it is given as `const`. Who shares that object, or calls
+  /// this function by a class that does not show it, may borrow from it.
+  void changesMutable(const Value &place, const Call &call,
+                      const clang::Expr &given, clang::QualType type,
+                      const clang::ParmVarDecl *parameter) {
+    if (!emit || call.callee == nullptr || isLibrary(*call.callee) ||
+        kinds.shareable(type.getUnqualifiedType()))
+      return;
+    bool iterators = false;
+    if (parameter != nullptr) {
+      if (leavesParameter(call, *parameter))
+        return;
+    } else if (const std::optional<MemberFacts> own = factsOf(call);
+               own.has_value()) {
+      const auto harmless = [](const MemberFacts::Change &change) {
+        return change.ends == Ends::Nothing;
+      };
+      if (llvm::all_of(own->changes, harmless))
+        return;
+      iterators =
+          llvm::all_of(own->changes, [&](const MemberFacts::Change &change) {
+            return harmless(change) || change.ends == Ends::Iterators;
+          });
+    }
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record != nullptr)
+      record = record->getDefinition();
+    if ((place.reference || place.shared || throughShared(place, &given)) &&
+        record != nullptr && !CxxKinds::aliased(record) &&
+        lendsMutable(*record, iterators) != nullptr) {
+      owners(place, given.getExprLoc(), spell(&given, ast), call.callee, &given,
+             type);
+      return;
+    }
+    if (llvm::none_of(place.loans, [](const Loan &loan) {
+          return loan.root.kind == RootKind::This && !loan.root.beyond;
+        }))
+      return;
+    if (const clang::NamedDecl *lender = hiddenLender(iterators))
+      errorHidden(given.getExprLoc(), spell(&given, ast), *lender);
+  }
+
   /// Amendment 93: a `const` member function that lets its caller change what
   /// it returns: what a smart pointer owns (`owner.items->clear()`).
   [[nodiscard]] static bool shallowConst(const clang::CXXMethodDecl &method) {
@@ -17934,6 +18134,8 @@ private:
                                  const clang::Stmt *call, unsigned depth,
                                  bool numbers) {
     const auto *member = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(call);
+    if (method.isConst() && !readsObject(method))
+      return false;
     if (method.isStatic() ||
         (method.isConst() && (member == nullptr || !shallowConst(method))))
       return true;
@@ -21086,7 +21288,7 @@ private:
         const auto *method =
             llvm::dyn_cast<clang::CXXMethodDecl>(member->getMemberDecl());
         const clang::FunctionDecl *defined = nullptr;
-        if (method == nullptr || method->isVirtual() || !method->isConst() ||
+        if (method == nullptr || method->isVirtual() || !readsObject(*method) ||
             !method->hasBody(defined))
           return false;
         return !seen.insert(defined->getCanonicalDecl()).second ||
@@ -21098,7 +21300,7 @@ private:
     };
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&called);
     const clang::FunctionDecl *defined = nullptr;
-    if (method == nullptr || method->isVirtual() || !method->isConst() ||
+    if (method == nullptr || method->isVirtual() || !readsObject(*method) ||
         !method->hasBody(defined))
       return false;
     seen.insert(defined->getCanonicalDecl());
@@ -28610,9 +28812,9 @@ private:
     if (call.object != nullptr && call.method != nullptr &&
         call.method->isConst() && !call.method->isStatic() &&
         kinds.mutableOwners(objectType(call)) && !runsNoElement(call)) {
-      // (What runs callables that captured the object, its body says.)
-      const std::optional<MemberFacts> own =
-          runsOwn(call) ? factsOf(call) : std::nullopt;
+      // (Which of it, the body says.)
+      changesMutable(target, call, *call.object, objectType(call), nullptr);
+      const std::optional<MemberFacts> own = factsOf(call);
       if (own.has_value()) {
         for (const MemberFacts::Change &change : own->changes)
           changeObject(flow, placed(target, change.object), change.ends, call,
@@ -28810,6 +29012,10 @@ private:
                given, argument.parameter->getType()->getPointeeType(),
                onlyMakesView(call) ||
                    returnsIterator(call, constructs, *expression));
+      else
+        changesMutable(objects, call, *given,
+                       argument.parameter->getType()->getPointeeType(),
+                       argument.parameter);
       if (constructs && onlyKeeps(call))
         continue;
       Ends ends = Ends::Into;

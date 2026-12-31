@@ -44,7 +44,7 @@ void Holder::loop() const { for (const Run &r : runs) use(r); }
 void Holder::size() const { const std::vector<int> &w = runs[0].waiting(); use(runs.size(), runs.front(), byId.find(3), byId.at(1)); use(w); }
 void Holder::found() const { const std::vector<int> &w = runs[0].waiting(); for (int x : w) { runs[0].note(1); use(x); } } // expected-error {{the loop over 'w' continues after 'note' may have changed 'runs' [weavec-safe:stale-borrow]}}
 void Holder::again() const { const std::vector<int> &w = byId.at(2).waiting(); for (int x : w) { byId.at(2).note(1); use(x); } } // expected-error {{the loop over 'w' continues after 'note' may have changed 'byId' [weavec-safe:stale-borrow]}}
-void Holder::through() const { const std::vector<int> &w = shared[0]->waiting(); for (int x : w) { shared[0]->note(1); use(x); } } // expected-error {{the loop over 'w' continues after 'note' may have changed 'shared' [weavec-safe:stale-borrow]}}
+void Holder::through() const { const std::vector<int> &w = shared[0]->waiting(); for (int x : w) { shared[0]->note(1); use(x); } } // expected-error {{'this->shared[0]' is reached through a 'std::shared_ptr', and 'note' may change what it owns [weavec-safe:owner-path]}} expected-error {{the loop over 'w' continues after 'note' may have changed 'shared' [weavec-safe:stale-borrow]}}
 // One that compares elements runs their operators, which may change them.
 struct Counting {
   mutable std::vector<int> asked;

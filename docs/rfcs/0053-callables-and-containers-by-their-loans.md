@@ -3621,6 +3621,34 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      library container keeps nothing of a pointer that it makes an element from
      (`rows.emplace_back(name, nullptr)`), if the element has no place for one,
      as for a view (amendment 126). Test: `cxx-made-from-lists.cpp`.
+255. **What is `mutable`, a `const` function changes (§7, D7).** (2026-12-31) A
+     `const` member function that changed a `mutable` member was `owner-path`
+     ("only gives access"), so that a class could not keep a cache, which is
+     what `mutable` is for: `CachingStore::load() const`, a memoized `area()
+     const`, a `render() const` that fills a map. The rule rested on callers who
+     trust `const`. They do not: D7 already ends their borrows at each `const`
+     call of a class with a `mutable` owner. So the function may. What its body
+     changes says which borrows end (`facts`), as for any other member function:
+     `t.render("b")`, which adds to a map, leaves `t.render("a")`.
+
+     A caller that cannot know keeps its error. (1) The object is reached
+     through a `std::shared_ptr` or a pointer kept in memory: others may borrow
+     from it, as for a function that is not `const`. (2) The function overrides
+     a `const` one of a class that shows no `mutable` owner. Either is an error
+     only if somebody can borrow what changes: if the class has a member that is
+     not private, or a member function, a template or a friend, that lends it
+     (it returns a reference, a pointer, a view or something that holds one,
+     which its body does not show to be of a member that never changes; or it is
+     given something that is called, or that can hold a borrow). Adding to a map
+     ends only iterators, and is fine beside functions that return references.
+     The error names the function that lends, and proposes `weavec::cell` or a
+     function that is not `const`. A `std::mutex` and a counter lend nothing, as
+     before.
+
+     Threads are as they were: a class with a plain `mutable` member is not
+     frozen (RFC 0046), so no `const` object of it is shared without a lock.
+     Tests: `test/Safe/cxx-mutable-members.cpp`,
+     `test/Guards/mutable-members.cpp`.
 
 ## Measured gates
 

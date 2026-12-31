@@ -372,7 +372,7 @@ struct Cache {
   mutable std::string last;
   std::vector<int> data;
   int get(std::size_t i) const {
-    last = "hit"; // expected-error {{'this->last' is changed in a member function that is 'const' or has a 'const' overload, which only gives access [weavec-safe:owner-path]}}
+    last = "hit"; // what is `mutable`, a const function may change (RFC 0053, amendment 255)
     return data[i];
   }
   int &slot(std::size_t i) {

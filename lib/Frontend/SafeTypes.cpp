@@ -5956,7 +5956,8 @@ static Evidence gather(const clang::FieldDecl &unionField,
     }
     /// RFC 0061 amendment 51: the uses of members under no test, with their
     /// structs. One that follows an assignment of the tag is for that value
-    /// (`n->kind = ITEM; n->as.list.start = 1;`).
+    /// (`n->kind = ITEM; n->as.list.start = 1;`), and so is one after the call
+    /// that made the struct with it (amendment 63).
     std::vector<std::pair<const clang::MemberExpr *, std::string>> untested;
     void addStored() {
       if (evidence.tag == nullptr)
@@ -5994,6 +5995,45 @@ static Evidence gather(const clang::FieldDecl &unionField,
                    ? assign
                    : nullptr;
       };
+      // (`Expr *e = node(p, NUMBER);`: the call that made the struct was given
+      // one value of the tag's type.)
+      const auto makes = [&](const clang::Stmt *statement)
+          -> std::optional<const clang::Expr *> {
+        const clang::Expr *value = nullptr;
+        const auto *declared =
+            llvm::dyn_cast_or_null<clang::DeclStmt>(statement);
+        const auto *local =
+            declared == nullptr || !declared->isSingleDecl()
+                ? nullptr
+                : llvm::dyn_cast<clang::VarDecl>(declared->getSingleDecl());
+        const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(
+            llvm::dyn_cast_or_null<clang::Expr>(statement));
+        if (local != nullptr && local->getName() == text)
+          value = local->getInit();
+        else if (assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+                 printed(*assign->getLHS(), *ast) == text)
+          value = assign->getRHS();
+        else
+          return std::nullopt;
+        const auto *call =
+            value == nullptr
+                ? nullptr
+                : llvm::dyn_cast<clang::CallExpr>(value->IgnoreParenCasts());
+        const clang::FunctionDecl *callee =
+            call == nullptr ? nullptr : call->getDirectCallee();
+        const clang::EnumDecl *kinds = evidence.tag->getType()->getAsEnumDecl();
+        const clang::Expr *constant = nullptr;
+        for (unsigned i = 0;
+             callee != nullptr && kinds != nullptr &&
+             i < std::min(call->getNumArgs(), callee->getNumParams());
+             ++i)
+          if (callee->getParamDecl(i)->getType()->getAsEnumDecl() == kinds) {
+            if (constant != nullptr)
+              return nullptr;
+            constant = call->getArg(i);
+          }
+        return constant;
+      };
       const clang::Stmt *child = &member;
       for (unsigned depth = 0; depth < 64; ++depth) {
         const auto parents = ast->getParents(*child);
@@ -6008,6 +6048,8 @@ static Evidence gather(const clang::FieldDecl &unionField,
               break;
             if (const clang::BinaryOperator *assign = stores(each))
               last = assign->getRHS();
+            else if (const auto given = makes(each))
+              last = *given;
             else if (last != nullptr && llvm::isa<clang::SwitchCase>(each))
               last = nullptr;
           }

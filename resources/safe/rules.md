@@ -3923,6 +3923,62 @@ public:
 };
 ```
 
+#### Caches
+
+A `const` member function may change what is `mutable`. The callers' [borrows](#stale-borrow) into the object end at the call.
+
+```cpp accepted
+class Report {
+  std::vector<int> rows_;
+  mutable std::map<int, std::string> texts_;
+public:
+  const std::string &text(int row) const {
+    const auto [it, fresh] = texts_.try_emplace(row);
+    if (fresh) it->second = std::to_string(rows_.at(row));
+    return it->second;
+  }
+  void forget() const { texts_.clear(); }
+};
+```
+
+If the function overrides one of a base class, a caller may not know that anything changes. So nothing in the class may lend what it changes:
+
+```cpp rejected
+struct Source {
+  virtual ~Source() = default;
+  virtual int size() const = 0;
+  virtual const std::string &first() const = 0;
+};
+class File : public Source {
+  mutable std::vector<std::string> lines_;
+public:
+  int size() const override { lines_.push_back("x"); return lines_.size(); }
+  const std::string &first() const override { return lines_.front(); }
+};
+```
+
+```cpp accepted
+struct Source {
+  virtual ~Source() = default;
+  virtual int size() const = 0;
+  virtual std::string first() const = 0;  // a copy
+};
+class File : public Source {
+  mutable std::vector<std::string> lines_;
+public:
+  int size() const override { lines_.push_back("x"); return lines_.size(); }
+  std::string first() const override { return lines_.front(); }
+};
+```
+
+Adding to a `std::map`, a `std::unordered_map` or a `std::set` moves none of the others, so a `const` function that remembers its results in one may return references to them.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not accept a change of a `mutable` container or string in a `const` function.
+
+<!-- /since -->
+
 Design: [RFC 0043](/rfcs/0043-ownership/), [RFC 0044](/rfcs/0044-safe-cxx/) and [RFC 0047](/rfcs/0047-conversion-in-place/).
 
 ## owner-slot
