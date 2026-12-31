@@ -1356,6 +1356,14 @@ building it and from what the gates found. They override the body.
 36. **A pack.** An annotation of a parameter that an instance of a template has
     from a pack is written in the pack's declaration: `A &&WEAVEC_ESCAPES
     ...args`. Test: `test/Driver/safe-fix-pack.cpp`.
+37. **Guards that can be moved.** `Lease(Lease &&other) :
+    pool_(std::exchange(other.pool_, nullptr))` beside `~Lease() { if (pool_ !=
+    nullptr) pool_->give(…); }`: the object points to what it gives back to,
+    until it was moved. The member is a borrow, and its fix is `Pool
+    *WEAVEC_BORROWED pool_;` (likely, D5), wherever the objects are kept: in a
+    local, a `std::optional` or a member. Before, only a class whose objects are
+    all locals of the file, or plain values, got it, and others were told to
+    keep the object by its key. Test `test/Driver/safe-fix-guard.cpp`.
 
 ## Measured gates
 

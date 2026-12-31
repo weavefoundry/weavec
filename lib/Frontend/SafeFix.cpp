@@ -2867,12 +2867,42 @@ struct FixPlanner::Impl {
                });
   }
 
+  /// The body or the initializers of `function` name `member`.
+  static bool usesMember(const clang::FunctionDecl *function,
+                         const clang::FieldDecl &member) {
+    const auto names = [&](const clang::Stmt *statement,
+                           const auto &self) -> bool {
+      if (statement == nullptr)
+        return false;
+      const auto *named = llvm::dyn_cast<clang::MemberExpr>(statement);
+      return (named != nullptr &&
+              declaresSameEntity(named->getMemberDecl(), &member)) ||
+             llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+               return self(child, self);
+             });
+    };
+    const clang::FunctionDecl *definition = nullptr;
+    if (!function->isDefined(definition))
+      return false;
+    if (const auto *constructor =
+            llvm::dyn_cast<clang::CXXConstructorDecl>(definition);
+        constructor != nullptr &&
+        llvm::any_of(constructor->inits(),
+                     [&](const clang::CXXCtorInitializer *each) {
+                       return names(each->getInit(), names);
+                     }))
+      return true;
+    return names(definition->getBody(), names);
+  }
+
   /// D5: why a member's class is one of views, or nothing. It has no base and
   /// no virtual function, and either its objects are plain values (its members
   /// are scalars, pointers, references, views and structs of scalars, and it
   /// writes no destructor, copy or move), or each one that this file makes is a
   /// local (a guard, whose destructor uses what it points to; the names of a
-  /// block, `Scope inner(&outer)`, whatever else they hold).
+  /// block, `Scope inner(&outer)`, whatever else they hold), or it is a guard
+  /// that can be moved: its destructor and its move constructor use the
+  /// member.
   std::string viewing(const clang::FieldDecl *member) {
     // (A pointer to a WEAVEC_ALIASED object is a reference already: RFC 0068.)
     if (refersToAliased(member->getType(), ast))
@@ -2927,9 +2957,21 @@ struct FixPlanner::Impl {
                  !field->getType()->isReferenceType() &&
                  mentions(field->getType(), *pointee, 0);
         });
-    if (!own && onlyLocals(*record))
+    if (own)
+      return {};
+    if (onlyLocals(*record))
       return "every '" + record->getNameAsString() +
              "' that this file makes is a local";
+    // (`Lock(Lock &&other) : pool_(std::exchange(other.pool_, nullptr)) {}`
+    // beside `~Lock() { if (pool_) pool_->give(…); }`.)
+    if (const clang::CXXDestructorDecl *ends = record->getDestructor();
+        ends != nullptr && written(ends) && usesMember(ends, *member) &&
+        llvm::any_of(record->ctors(),
+                     [&](const clang::CXXConstructorDecl *each) {
+                       return each->isMoveConstructor() && written(each) &&
+                              usesMember(each, *member);
+                     }))
+      return "a '" + record->getNameAsString() + "' that was moved holds none";
     return {};
   }
 
