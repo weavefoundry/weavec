@@ -1496,6 +1496,17 @@ join(Flow &into, const Flow &from,
             : (!borrow.partly || borrow.elseNull) &&
                   (!mine->second.partly || mine->second.elseNull);
   }
+  // Amendment 296: `if (a) *root = a; x->l = NULL;`: what a null pointer holds
+  // was given to every place, so the other path says whether the block was.
+  DeclSet<const clang::VarDecl *> givenAlso;
+  for (const auto &[variable, borrow] : from.borrows)
+    if (const auto mine = into.borrows.find(variable);
+        mine != into.borrows.end() && mine->second.given != borrow.given) {
+      const Flow &other = borrow.given ? into : from;
+      if (const auto state = other.owners.find(Place{.root = variable});
+          state != other.owners.end() && state->second.bits == StateNull)
+        givenAlso.insert(variable);
+    }
   const auto merge = [&](OwnerState &mine, const OwnerState &theirs) {
     const OwnerState was = mine;
     if (mine.bits == StateNull)
@@ -1728,7 +1739,7 @@ join(Flow &into, const Flow &from,
   joinKnown(into.results, from.results);
   joinKnown(into.verdicts, from.verdicts);
   const auto joinBorrow = [&](BorrowState &mine, const BorrowState &state,
-                              bool inserted) {
+                              bool inserted, bool given = false) {
     const bool loose = mine.isLoose() || state.isLoose();
     changed = changed || loose != mine.isLoose() || (state.gone && !mine.gone);
     mine.loose = loose;
@@ -1809,7 +1820,9 @@ join(Flow &into, const Flow &from,
       behind.join(state.behind);
       if (mine.given != state.given)
         behind = {};
-      mine.given = mine.given && state.given;
+      if (given && !mine.given)
+        changed = true;
+      mine.given = given || (mine.given && state.given);
       if (!(behind == mine.behind)) {
         mine.behind = behind;
         changed = true;
@@ -1941,7 +1954,7 @@ join(Flow &into, const Flow &from,
     }
   for (const auto &[variable, state] : from.borrows) {
     const auto [found, inserted] = into.borrows.try_emplace(variable);
-    joinBorrow(found->second, state, inserted);
+    joinBorrow(found->second, state, inserted, givenAlso.contains(variable));
     if (!found->second.partly && (inserted || state.partly)) {
       found->second.partly = true;
       changed = true;
@@ -8109,9 +8122,11 @@ private:
     Place holder{.root = place.root};
     for (const std::uintptr_t step : place.path) {
       if (step == StepDeref)
+        // (Amendment 296: one that borrows points to a block that is there.)
         if (const auto found = flow.owners.find(holder);
             found != flow.owners.end() && found->second.bits != 0 &&
-            (found->second.bits & (StateHolds | StatePending)) == 0)
+            (found->second.bits & (StateHolds | StatePending)) == 0 &&
+            (found->second.bits == StateNull || found->second.how != How::Lent))
           return true;
       holder.path.push_back(step);
     }
@@ -24953,6 +24968,11 @@ private:
     // (`p = a->s; a->s = b->s; if (p) b->s = p;`: it may have been null.)
     if (held != StateNull && destination.named && !present)
       bits |= stateOf(before, destination.place).bits & StateNull;
+    // (Amendment 296: so may what a node that has no one name had, before
+    // `m->next = NULL;`. One that the function takes out itself is there.)
+    if (held != StateNull && !destination.named && !present &&
+        source != nullptr && !unlinked.contains(taker))
+      bits |= StateNull;
     if (partly)
       bits |= held & StateNull;
     flow.owners[whole] = OwnerState{.bits = bits, .since = by};
@@ -32135,8 +32155,14 @@ private:
         read.place = placeOf(chained->getLHS());
       read.place.owner = true;
     }
+    // (Amendment 296: a local that took the block out of a member is no copy of
+    // what stands there from then on.)
+    const auto taker = flow.owners.find(Place{.root = variable});
+    const bool took = taker != flow.owners.end() && taker->second.from &&
+                      !read.place.place.path.empty() &&
+                      *taker->second.from == read.place.place;
     if (read.kind == Value::Kind::Load && read.place.owner &&
-        read.place.named && read.place.barrier == Barrier::None &&
+        read.place.named && read.place.barrier == Barrier::None && !took &&
         read.place.place.root != nullptr && read.place.place.root != variable &&
         !llvm::is_contained(read.place.place.path, StepIndex))
       flow.copies.insert_or_assign(variable, read.place.place);

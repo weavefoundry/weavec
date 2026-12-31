@@ -3624,6 +3624,25 @@ conversion agents reported (S7). They override the body.
      now where the place is null on them too: `returning while 'b' may still own
      its block, when 'a' is null`, after `while (a && b)`. Test:
      `test/Safe/ownership-released-null.c`.
+296. **Branches where a local is not null** (#91). The dataflow follows no
+     branch that what it knows rules out, and three facts ruled out branches
+     that run. The errors in such a branch, and what it leaves for the code
+     after it, were not seen: `Tree *a = x->l; if (a) y->r = a; x->l = NULL;
+     free(a);` was accepted and frees a block that `y->r` owns (it stopped at
+     the second release). A local that takes the block out of a member (`x->l`,
+     which the function assigns on every way before it reads it) was still noted
+     as a copy of the member (amendment 121): the member was null from then on,
+     and the local with it. It is no copy now. A place in the block that a local
+     *borrows* was read as a place with no memory (`nowhere`), because the local
+     owns nothing: where paths met, such a link was null. And the local of `n =
+     m->next; m->next = NULL;`, where `m` may be one of several nodes, was never
+     null, whatever the walk that found `m` ended at: it may be now, unless a
+     test on the way says that it is there. Where paths meet of which one stored
+     the block of a local elsewhere, and the local is null on the other, the
+     block is stored on both. Found by a comparison of what the dataflow does
+     not reach with what runs: of the functions that the fuzzers generate and
+     the rules accept, compiled with coverage, no line runs that the rules take
+     to be never reached. Test: `test/Safe/ownership-null-branches.c`.
 
 ## Measured gates
 
