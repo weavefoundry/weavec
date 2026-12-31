@@ -6100,12 +6100,37 @@ private:
       type = rootType(object.root);
     if (type.isNull())
       type = rootType(loan.root);
+    return mayEnd(type, rootType(loan.root), borrow, ends);
+  }
+
+  /// Whether an object of `type` can own what `borrow`, a borrow into
+  /// something of type `root`, names: a change of the object ends it then.
+  [[nodiscard]] bool mayEnd(clang::QualType type, clang::QualType root,
+                            clang::QualType borrow, Ends ends) {
     return type.isNull() ||
-           (kinds.holdsOwners(type) && !rootType(loan.root).isNull() &&
-            asBytes(rootType(loan.root), borrow)) ||
+           (kinds.holdsOwners(type) && !root.isNull() &&
+            asBytes(root, borrow)) ||
            kinds.mayOwn(type, borrow,
                         /*near=*/ends == Ends::Elements ||
                             ends == Ends::Itself);
+  }
+
+  /// Amendment 265: `object`, which changes, is of `type`, somewhere below its
+  /// root, and can own nothing that a local of type `borrow`, whose loan is
+  /// `loan`, names: `(*at)->name = ...`, beside a pointer to a link that a loop
+  /// found under `*at`.
+  [[nodiscard]] bool ofAnother(const Loan &loan, const Loan &object, Ends ends,
+                               clang::QualType type, clang::QualType borrow) {
+    // (An object of a class derived from `type` may own more.)
+    const clang::CXXRecordDecl *record =
+        type.isNull() ? nullptr : type->getAsCXXRecordDecl();
+    if (record != nullptr && kinds.mayBeDerived(*record))
+      return false;
+    return !type.isNull() && ends != Ends::All &&
+           object.root.kind != RootKind::Guard &&
+           object.root.except == nullptr &&
+           (loan.deeper || object.depth != 0) &&
+           !mayEnd(type, rootType(loan.root), borrow, ends);
   }
 
   /// RFC 0053, amendment 117: `object`, which changes, is a member, and `loan`,
@@ -7009,9 +7034,10 @@ private:
                       !shareOwner(*variable, loan, object));
             }))
           continue;
-        // (A reference parameter whose member is moved names the object, which
-        // is there: what is moved of it, `usePlace` knows.)
+        // (What a reference or a pointer names that is moved, or a member of
+        // it, is there: what is moved of it, `usePlace` knows.)
         const bool named = why == End::Why::Moved && loan.depth == 0 &&
+                           CxxKinds::pointerLike(variable->getType()) &&
                            loan.root.variable() == variable &&
                            loan.root.field == nullptr && !loan.root.beyond;
         // A change of an object ends what points into it, not what points
@@ -7022,8 +7048,10 @@ private:
                  !(turned && loan.root.beyond &&
                    loan.root.kind == RootKind::Var) &&
                  (object.via == nullptr || object.via != variable) &&
-                 (!named || object.root.field == nullptr) &&
-                 (ended(loan, object, ends) ||
+                 !(named &&
+                   (object.depth == 0 || object.root.field != nullptr)) &&
+                 ((ended(loan, object, ends) &&
+                   !ofAnother(loan, object, ends, type, typeOf(*variable))) ||
                   endsDeeper(loan, object, ends, type, typeOf(*variable)) ||
                   (loan.depth == object.depth && ends != Ends::Nothing &&
                    throughNamed(loan, object, *variable, why))) &&
@@ -31035,9 +31063,8 @@ private:
     if (place.second == nullptr || place.first == nullptr ||
         whole == flow.moved.end())
       return;
-    const clang::QualType type = typeOf(*place.first);
-    const clang::CXXRecordDecl *record =
-        type->isReferenceType() ? nullptr : type->getAsCXXRecordDecl();
+    const clang::QualType type = typeOf(*place.first).getNonReferenceType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
     if (record == nullptr || record->isPolymorphic() || record->isUnion() ||
         !kinds.movesPlainly(type) ||
         llvm::any_of(record->bases(), [](const clang::CXXBaseSpecifier &base) {
@@ -31113,10 +31140,12 @@ private:
       target = operation->getArg(0);
     if (const clang::Expr *filled = refilled(statement))
       refills.insert(filled);
-    // §5: a member function that resets its object is as good.
+    // §5: a member function that resets its object is as good (not of a pointer
+    // to the object, which it uses: `text->clear()`).
     if (const auto *member =
             llvm::dyn_cast<clang::CXXMemberCallExpr>(statement);
         member != nullptr && member->getMethodDecl() != nullptr &&
+        !member->getImplicitObjectArgument()->getType()->isPointerType() &&
         CxxKinds::resets(*member->getMethodDecl(),
                          member->getImplicitObjectArgument()
                              ->IgnoreParenImpCasts()

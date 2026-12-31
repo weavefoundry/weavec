@@ -2981,6 +2981,10 @@ public:
   /// `std::unique_ptr`) owns: whether a move of `given` moves a `target`.
   [[nodiscard]] bool movesInside(clang::QualType given,
                                  clang::QualType target) {
+    // (`T *const *at = list.data();`: at a pointer that the list holds.)
+    if (target->isPointerType() && !target->isFunctionPointerType() &&
+        holdsPointer(given, target))
+      return true;
     if (!reaches(given, target))
       return false;
     target = target.getNonReferenceType();
@@ -2997,6 +3001,13 @@ public:
     const bool answer = search(given, target, seen, 0, {.near = true});
     moving[key] = answer;
     return answer;
+  }
+
+  /// An object that is known as a `record` may be of a class derived from it,
+  /// which may own more: a class with virtual functions, or a `Base<Derived>`.
+  [[nodiscard]] bool mayBeDerived(const clang::CXXRecordDecl &record) const {
+    return derivable(record) ||
+           namedDerived(record, [](clang::QualType) { return true; });
   }
 
   /// The types a borrow of type `borrow` (a reference, a pointer, a view) may

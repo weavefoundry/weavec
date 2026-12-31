@@ -104,7 +104,7 @@ void changesListed(std::vector<std::string> &all) {
   };
   for (std::string &one : all) {
     const std::string_view text = one;
-    visit(one); // expected-error {{'visit' was taken from 'all' before the call to the lambda, which may change what 'all' owns [weavec-safe:stale-borrow]}} expected-error {{'visit' points into 'all', which the lambda may change through 'one' [weavec-safe:call-alias]}}
+    visit(one); // expected-error {{'visit' points into 'all', which the lambda may change through 'one' [weavec-safe:call-alias]}}
     use(text); // expected-error {{'text' was taken from 'all' before the call to the lambda, which may change what 'all' owns [weavec-safe:stale-borrow]}}
   }
 }

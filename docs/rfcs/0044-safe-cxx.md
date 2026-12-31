@@ -1440,6 +1440,18 @@ They override the body.
     said, and has to be assigned. The table's class clause `empties` names the
     three. Tests: `test/Safe/cxx-moved-smart-pointers.cpp`,
     `cxx-coroutine-kept.cpp`.
+29. **A reset is of the object, and a moved reference still names it** (corrects
+    §5). `text->clear()`, with `text` a pointer, was read as an assignment of
+    the pointer: a pointer into an element that had ended (`std::string *text =
+    &rows[0]; rows.clear(); text->clear();`) could be used so. A member function
+    that the table's `resets` names is a use of the pointer, and makes good what
+    it points to. The other way round, `out.push_back(std::move(line));
+    line.clear();` with a reference parameter `line` was a `stale-borrow` at the
+    next use of `line`, though the note of the error asks for just that: a
+    reference names the object, which is there after a move, and what of it is
+    moved is known by the name. Its members may be assigned one by one too, as
+    those of a local are (RFC 0053, amendment 192). Tests:
+    `test/Safe/cxx-reset-through-pointers.cpp`, `cxx-moved-references.cpp`.
 
 ## Measured gates
 

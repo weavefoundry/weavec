@@ -778,11 +778,11 @@ linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast);
 struct OwnerSummary {
   /// Its flow settled: the rest is so.
   bool settled = false;
-  /// Amendment 292: while it is made, a call of the function asked for it.
+  /// Amendment 297: while it is made, a call of the function asked for it.
   bool asked = false;
-  /// And what those calls are to find then: the parameters whose block the
-  /// function takes with these results alone.
-  std::map<unsigned, unsigned> assumed;
+  /// Nothing is known of the calls that the function makes of itself: they are
+  /// taken not to return.
+  bool never = false;
   bool returned = false;
   /// Every owner in the block (or the struct) it returns is null.
   bool fresh = false;
@@ -832,6 +832,7 @@ struct OwnerSummary {
     /// block of another parameter where the node was.
     bool whole = false;
     std::optional<unsigned> with = std::nullopt;
+    bool operator==(const Unlink &) const = default;
   };
   std::map<unsigned, Unlink> unlinks;
   /// Amendment 279: the parameters whose block it may release by another name,
@@ -882,6 +883,7 @@ struct OwnerSummary {
     /// Of those in `kept`, those that are also, on some path, where no owner
     /// that the function knows of leads.
     std::set<unsigned> loose;
+    bool operator==(const Outcome &) const = default;
   };
   std::array<Outcome, 3> outcomes;
   /// The owners below what it gives each function as an owner (a parameter,
@@ -928,6 +930,7 @@ struct OwnerSummary {
   [[nodiscard]] bool givesBeyond(unsigned index) const {
     return settled && !elsewhere && beyond.contains(index);
   }
+  bool operator==(const OwnerSummary &) const = default;
 };
 /// RFC 0043 amendment 91: members of what a parameter points to: null,
 /// anything below it.
@@ -1110,6 +1113,10 @@ struct OwnerSummaries {
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   DeclMap<const clang::FunctionDecl *, OwnerSummary> of;
+  /// How often what a function says of itself was asked again, in the file: no
+  /// more than so many times.
+  unsigned rounds = 0;
+  static constexpr unsigned MaxRounds = 512;
   /// Those that are being made, and those that were, in that order.
   DeclSet<const clang::FunctionDecl *> making;
   std::vector<const clang::FunctionDecl *> made;
@@ -1213,6 +1220,9 @@ struct OwnerSummaries {
   std::map<Taken, const clang::CallExpr *> holding;
   /// Those whose answer is being looked for (amendment 172).
   std::set<Taken> asking;
+  /// Amendment 297: those of them that an answer to another was built on: that
+  /// is one only once they are.
+  std::set<Taken> relied;
   /// Amendment 113: whether the annotated locals of a function borrow until
   /// the place they were read from is assigned.
   /// Amendment 275: or any local, until it is given up.

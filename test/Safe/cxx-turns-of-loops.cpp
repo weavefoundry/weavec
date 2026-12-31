@@ -208,7 +208,6 @@ int b11(std::vector<Node *> &v) {
 }
 int b12(std::vector<std::reference_wrapper<Node>> &v) {
   std::vector<std::string_view> tags;
-  // expected-error@+1 {{the loop over 'v' continues after the call to 'grow', which may change what 'v' owns [weavec-safe:stale-borrow]}}
   for (auto &n : v) {
     grow(n.get());
     tags.push_back(n.get().name);

@@ -12295,11 +12295,18 @@ private:
         .callee = function.getCanonicalDecl(),
         .parameter = parameter->getFunctionScopeIndex(),
         .path = {place.path.begin(), place.path.end()}};
-    // (One that calls itself says nothing of the first call.)
-    if (!summaries.asking.insert(taken).second)
+    // (Amendment 297: one that calls itself gives what the first call gave.)
+    constexpr std::size_t Deepest = 6;
+    if (summaries.asking.contains(taken)) {
+      summaries.relied.insert(taken);
+      return true;
+    }
+    if (summaries.asking.size() >= Deepest)
       return false;
+    summaries.asking.insert(taken);
     const std::optional<const clang::CallExpr *> giver = whoGives(taken);
     summaries.asking.erase(taken);
+    summaries.relied.erase(taken);
     return giver && *giver == nullptr;
   }
 
@@ -12367,6 +12374,11 @@ private:
     if (last) {
       summaries.holding.erase(known);
       return std::nullopt;
+    }
+    if (llvm::any_of(summaries.relied,
+                     [&](const auto &each) { return each != taken; })) {
+      summaries.holding.erase(known);
+      return nullptr;
     }
     return known->second;
   }
@@ -22725,50 +22737,57 @@ private:
     }
     if (summaries.depth >= OwnerSummaries::MaxDepth)
       return Nothing;
-    summaries.of[definition] = {};
     summaries.making.insert(definition);
     ++summaries.depth;
-    const std::size_t before = summaries.made.size();
-    OwnerSummary made = summarized(*definition);
-    // Amendment 292: `if (n->left) return insert(n->left, key);`: a call of
-    // itself takes the block with the results that the rest of it says, if the
-    // whole does so then.
-    // (What was found of others by asking for this one.)
-    const auto forget = [&] {
-      while (summaries.made.size() > before) {
-        summaries.of.erase(summaries.made.back());
-        summaries.made.pop_back();
-      }
-    };
-    if (made.settled && summaries.of[definition].asked)
-      for (std::map<unsigned, unsigned> takes = mayTakeWith(*definition, made);
-           !takes.empty();) {
-        forget();
-        summaries.of[definition].assumed = takes;
-        OwnerSummary again = summarized(*definition);
-        const std::size_t assumed = takes.size();
-        std::erase_if(takes, [&](const auto &each) {
-          const bool wrong = !again.settled || leavesWith(again, each.first) !=
-                                                   (ResultAny & ~each.second);
-          // (Its results say nothing then.)
-          if (wrong)
-            for (OwnerSummary::Outcome &outcome : made.outcomes)
-              outcome.owned.erase(each.first);
-          return wrong;
-        });
-        if (takes.size() != assumed) {
-          forget();
-          continue;
-        }
-        made = std::move(again);
-        break;
-      }
+    OwnerSummary made = fixedSummary(*definition);
     --summaries.depth;
     summaries.making.erase(definition);
     summaries.made.push_back(definition);
     OwnerSummary &kept = summaries.of[definition];
     kept = made.settled ? std::move(made) : OwnerSummary();
     return kept;
+  }
+  /// Amendment 297: what a function that calls itself does is what its body
+  /// says where those calls do that. The first round takes them not to return,
+  /// and each other one to do what the last found, until one finds the same: it
+  /// is so by induction over how deep the calls are nested.
+  [[nodiscard]] OwnerSummary
+  fixedSummary(const clang::FunctionDecl &definition) const {
+    constexpr unsigned MostRounds = 8;
+    // (What was found of others by asking for this one goes with each round.)
+    const std::size_t earlier = summaries.made.size();
+    const auto again = [&](OwnerSummary known) {
+      while (summaries.made.size() > earlier) {
+        summaries.of.erase(summaries.made.back());
+        summaries.made.pop_back();
+      }
+      summaries.of[&definition] = std::move(known);
+      return summarized(definition);
+    };
+    OwnerSummary known;
+    known.settled = known.never = true;
+    for (unsigned round = 0;
+         round < MostRounds && summaries.rounds < OwnerSummaries::MaxRounds;
+         ++round) {
+      OwnerSummary made = again(known);
+      if (!made.settled || !summaries.of[&definition].asked)
+        return made;
+      // (A block that a round may leave with a result, another may not take.)
+      for (const auto &[outcome, last] :
+           llvm::zip_equal(made.outcomes, known.outcomes))
+        for (const auto &[parameter, state] : last.owned)
+          outcome.owned[parameter] |= state;
+      if (made == known)
+        return made;
+      ++summaries.rounds;
+      known = std::move(made);
+    }
+    // (Nothing was found for good. What its results say of a block that it was
+    // given would rest on what they said.)
+    OwnerSummary made = again({});
+    for (OwnerSummary::Outcome &outcome : made.outcomes)
+      outcome.owned.clear();
+    return made;
   }
   [[nodiscard]] OwnerSummary
   summarized(const clang::FunctionDecl &definition) const {
@@ -22781,28 +22800,6 @@ private:
     inner.run();
     return made;
   }
-  /// The parameters whose blocks `made`, which knows nothing of the calls that
-  /// the function makes of itself, leaves with some results, and the others.
-  [[nodiscard]] std::map<unsigned, unsigned>
-  mayTakeWith(const clang::FunctionDecl &definition,
-              const OwnerSummary &made) const {
-    std::map<unsigned, unsigned> takes;
-    for (const clang::ParmVarDecl *parameter : definition.parameters()) {
-      const unsigned index = parameter->getFunctionScopeIndex();
-      if (!uses().givenUpAfter.contains({definition.getCanonicalDecl(), index}))
-        continue;
-      unsigned leaves = 0;
-      for (const auto &[result, outcome] : llvm::enumerate(made.outcomes))
-        if (const auto found = outcome.owned.find(index);
-            outcome.seen && found != outcome.owned.end() &&
-            (found->second & StateHolds) != 0)
-          leaves |= 1U << result;
-      if (leaves != 0 && leaves != ResultAny)
-        takes[index] = ResultAny & ~leaves;
-    }
-    return takes;
-  }
-
   /// Whether what `call` returns is below its argument `index`: its parameter
   /// or its row says so, or, in a summary, its body shows it.
   [[nodiscard]] bool resultBelow(const clang::CallExpr &call,
@@ -27885,12 +27882,6 @@ private:
   /// `taken`: those others.
   [[nodiscard]] static unsigned leavesWith(const OwnerSummary &made, unsigned i,
                                            unsigned *taken = nullptr) {
-    if (const auto assumed = made.assumed.find(i);
-        assumed != made.assumed.end()) {
-      if (taken != nullptr)
-        *taken = assumed->second;
-      return ResultAny & ~assumed->second;
-    }
     unsigned left = 0;
     unsigned took = 0;
     for (const auto &[result, outcome] : llvm::enumerate(made.outcomes)) {
@@ -34227,8 +34218,13 @@ private:
       Flow taken = flow;
       if (tested) {
         infeasible = false;
-        if (const clang::CallExpr *call = resultOf(taken, value))
+        if (const clang::CallExpr *call = resultOf(taken, value)) {
+          // (Amendment 297: one that the function called never returns.)
+          if (const OwnerSummary &callee = summaryOf(*call);
+              callee.settled && !callee.outcomes[i].seen)
+            continue;
           refineResult(taken, *call, 1U << i);
+        }
         // (`ok = error == NULL; return ok;`)
         else if (taken.verdicts.contains(
                      variableOf(value->IgnoreParenImpCasts())))
@@ -36412,6 +36408,14 @@ private:
     for (const clang::CFGElement &element : block) {
       if (const auto statement = element.getAs<clang::CFGStmt>()) {
         transfer(flow, statement->getStmt());
+        // (Amendment 297: a call of the function itself, of which nothing is
+        // known yet.)
+        if (const auto *call =
+                llvm::dyn_cast<clang::CallExpr>(statement->getStmt());
+            call != nullptr && summary != nullptr && summaryOf(*call).never) {
+          flow.reached = false;
+          return;
+        }
         if (paths != nullptr)
           paths->change(flow.facts, *statement->getStmt());
         endValueLocals(flow, *statement->getStmt());
@@ -37078,6 +37082,8 @@ private:
         if (!edge.reached)
           continue;
         transferBlock(block, edge);
+        if (!edge.reached)
+          continue;
         const auto own = beforeReturn.find(ret);
         then(own == beforeReturn.end() ? edge : own->second);
       }

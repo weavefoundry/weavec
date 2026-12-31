@@ -3589,7 +3589,17 @@ struct FixPlanner::Impl {
       DeclSet<const clang::VarDecl *> releasedInTurn;
       const auto inEachTurn = [&](const clang::Stmt *at) {
         for (const clang::Stmt *up = map.getParent(at); up != nullptr;
-             up = map.getParent(up)) {
+             at = std::exchange(up, map.getParent(up))) {
+          // (`free(page); return true;`: it releases one, and is done.)
+          if (llvm::isa<clang::CompoundStmt>(up) &&
+              std::any_of(
+                  std::find(up->child_begin(), up->child_end(), at),
+                  up->child_end(), [](const clang::Stmt *after) {
+                    return llvm::isa_and_nonnull<
+                        clang::ReturnStmt, clang::BreakStmt, clang::GotoStmt>(
+                        after);
+                  }))
+            return false;
           if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(up))
             return true;
           if (!llvm::isa<clang::CompoundStmt, clang::Expr, clang::DeclStmt>(up))

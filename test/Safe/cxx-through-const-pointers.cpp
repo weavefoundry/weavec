@@ -23,11 +23,11 @@ int a8(std::vector<const Object *> &scopes) { const Value *v = look(scopes, "a")
 struct Cached { mutable std::vector<int> cache; std::vector<int> v; const std::vector<int> &all() const; };
 const Cached *pick(const std::vector<const Cached *> &c);
 void uses(std::vector<const Cached *> &c);
-int b1(std::vector<const Cached *> &c) { const Cached *p = pick(c); const int &i = p->all()[0]; uses(c); return i; } // expected-error {{'i' was taken from 'c' before the call to 'uses', which may change what 'c' owns [weavec-safe:stale-borrow]}}
+int b1(std::vector<const Cached *> &c) { const Cached *p = pick(c); const int &i = p->all()[0]; uses(c); return i; } // expected-error {{'i' points into 'c', which the call to 'uses' may reach through 'c' [weavec-safe:stale-borrow]}}
 int b2(std::vector<Value *> &c) { const std::string &s = c[0]->s; void chg(std::vector<Value *> &); chg(c); return (int)s.size(); }
 Value *first(std::vector<Value *> &c);
 void chg2(std::vector<Value *> &c);
-int b3(std::vector<Value *> &c) { const Value &s = first(c)->list[0]; chg2(c); return (int)s.s.size(); } // expected-error {{'s' was taken from 'c' before the call to 'chg2', which may change what 'c' owns [weavec-safe:stale-borrow]}}
+int b3(std::vector<Value *> &c) { const Value &s = first(c)->list[0]; chg2(c); return (int)s.s.size(); } // expected-error {{'s' points into 'c', which the call to 'chg2' may reach through 'c' [weavec-safe:stale-borrow]}}
 struct Cur { const Value *at; const Value *end; };
 void step(Cur &c);
 int b4(Cur &c) { const Value &v = c.at->list[0]; step(c); return (int)v.s.size(); }
@@ -52,7 +52,7 @@ const Memo *pick2(const std::vector<const Memo *> &c);
 const int *spot(const std::vector<const Memo *> &c);
 void uses2(std::vector<const Memo *> &c);
 void uses1(const Memo *c);
-int m1(std::vector<const Memo *> &c) { const Memo *p = pick2(c); const int &i = p->cache[0]; uses2(c); return i; } // expected-error {{'i' was taken from 'c' before the call to 'uses2', which may change what 'c' owns [weavec-safe:stale-borrow]}}
+int m1(std::vector<const Memo *> &c) { const Memo *p = pick2(c); const int &i = p->cache[0]; uses2(c); return i; } // expected-error {{'i' points into 'c', which the call to 'uses2' may reach through 'c' [weavec-safe:stale-borrow]}}
 int m2(std::vector<const Memo *> &c) { const Memo *p = pick2(c); const int &i = p->cache[0]; p->fill(); return i; } // expected-error {{'i' points into 'c', which 'fill' may have changed [weavec-safe:stale-borrow]}}
 int m3(std::vector<const Memo *> &c) { const int *i = spot(c); uses2(c); return *i; } // expected-error {{'i' points into 'c', which the call to 'uses2' may reach through 'c' [weavec-safe:stale-borrow]}}
 int m4(const Memo *c) { const int &i = c->cache[0]; uses1(c); return i; } // expected-error {{'i' was taken from 'c' before the call to 'uses1', which may change what 'c' owns [weavec-safe:stale-borrow]}}

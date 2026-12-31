@@ -3829,6 +3829,16 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      the table says: `j = v.erase(j)` leaves `i` where `j` is after it. Tests:
      `test/Safe/cxx-iterators-in-order.cpp`,
      `test/Guards/iterators-in-order.cpp`.
+265. **A change ends what its object can own** (#91). A borrow is known by its
+     root and by how many objects deep it is. In `while ((*min)->l) min =
+     &(*min)->l; node->value = std::move((*min)->value); *min =
+     std::move((*min)->r);`, the deletion in a binary tree, `min` may be at any
+     depth below the root, and the assignment of a string at a lesser depth
+     ended it. Where the change is of an object below the root whose type is
+     known (`node->value`, `row.notes.clear()`), it ends only a borrow that
+     names something an object of that type can own, by the question that
+     amendment 98 asks of a result: a string owns no link of a tree, a list of
+     nodes owns the text of one. Test: `test/Safe/cxx-changes-by-type.cpp`.
 
 ## Measured gates
 

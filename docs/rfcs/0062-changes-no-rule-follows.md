@@ -350,6 +350,31 @@ its structs that they lead to any type.
    were put in the order in which the calls were found, and the release was
    looked for once more after the code of the call had changed. The releases are
    found before any mark is put. Tests: `test/Guards/changes-two-elements.c`.
+9. **A block that is given (§3).** A call was held for what its arguments lead
+   to beside each other: in `input(host, packet);`, `packet`, an owner, may be
+   released, `host` came from a function and leads to a queue of packets, so the
+   type was held, and the release of each packet went through the quarantine
+   (114 ns for each in the trial that found it, where the C library takes 15). A
+   block that is given has one owner, which is the argument: what `host` owns
+   has others, unless `host` is, or is in, what the packet owns. So the types
+   that an argument owns are held against a block that is given only where that
+   may own the argument's object, by the types.
+10. **What holds more than it needs to (§2, §3).** The same trial's transfer of
+    1 GB sent every one of its 6.5 million releases of a packet, its bytes or a
+    segment through the quarantine, for several reasons. An owner that is given
+    up, or a struct with owners that is, is held for nothing itself: no one else
+    owns it, and the callee borrows it from its own parameter. An owner that was
+    given to a parameter that keeps it does not make every other call of the
+    function a change of what it points to; only what reads it afterwards is
+    held, as amendment 2 says. What an argument that points to an aliased struct
+    (RFC 0068) owns is not held by its caller, for a function that borrows it
+    holds it itself, and neither is the object, which always waits. A pointer
+    into a struct that a file only names may be into an aliased one, so a borrow
+    through it is held by the function that has it. And the bits of numbers, of
+    pointers and of structs are apart now: `struct pbuf` had shared one with
+    `int`, which is in most blocks. The transfer went from 6.46 million releases
+    that a caller might see to 10, and from 344 to 446 MB/s. Tests
+    `test/Guards/changes-given.c`, `changes-kinds.c`.
 
 ## Gates
 

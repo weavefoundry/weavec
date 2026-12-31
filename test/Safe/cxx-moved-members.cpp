@@ -77,5 +77,4 @@ void all(Parts &&parts) {
   Parts own = std::move(parts);
   own.numbers.push_back(static_cast<int>(parts.numbers.size()));
   // expected-error@-1 {{'parts' is used after it was moved}}
-  // expected-error@-2 {{'parts' points into 'parts', which was moved}}
 }

@@ -120,7 +120,7 @@ void e1(std::span<Node> s) { s[0].kids.clear(); }
 void e2(std::span<Node> &s) { s[0].kids.clear(); }
 void e3(std::vector<std::span<Node>> &s) { s[0][0].kids.clear(); }
 void e4(P &s) { s.rows[0][0].kids.clear(); }
-void e5(P &s) { for (auto &r : s.rows) for (Node &n : r) n.kids.clear(); } // expected-error {{the loop over 's.rows' continues after 'clear' may have changed 's.rows' [weavec-safe:stale-borrow]}}
+void e5(P &s) { for (auto &r : s.rows) for (Node &n : r) n.kids.clear(); }
 void e6(P3 &s) { s.rows[0].out.clear(); }
 void e7(P3 &s) { for (Ctx &c : s.rows) c.out.clear(); }
 void e8(P4 &s) { s.in.out.clear(); }
@@ -175,7 +175,7 @@ void Fe(N &k) { (*k.list[0]).v.clear(); } // expected-error {{'(*k.list[0]).v' i
 void e_b(N &m) { int &r = m.v[0]; for (N &k : m.kids) Fe(k); r = 1; } // expected-error {{the loop over 'm.kids' continues after the call to 'Fe', which may reach 'm.kids' [weavec-safe:stale-borrow]}}
 void Ff(N &k) { for (N *p : k.list) p->v.clear(); } // expected-error {{'p->v' is reached through a pointer kept in memory, and 'clear' may change what it owns [weavec-safe:owner-path]}}
 void f_b(N &m) { int &r = m.v[0]; for (N &k : m.kids) Ff(k); r = 1; } // expected-error {{the loop over 'm.kids' continues after the call to 'Ff', which may reach 'm.kids' [weavec-safe:stale-borrow]}}
-void Fg(N &k) { for (auto &p : k.rws) p.get().v.clear(); } // expected-error {{the loop over 'k.rws' continues after 'clear' may have changed 'k.rws' [weavec-safe:stale-borrow]}}
+void Fg(N &k) { for (auto &p : k.rws) p.get().v.clear(); }
 void g_b(N &m) { int &r = m.v[0]; for (N &k : m.kids) Fg(k); r = 1; } // expected-error {{the loop over 'm.kids' continues after the call to 'Fg', which may reach 'm.kids' [weavec-safe:stale-borrow]}}
 void Fh(N &k) { k.sh->v.clear(); } // expected-error {{'k.sh->v' is reached through a 'std::shared_ptr', and 'clear' may change what it owns [weavec-safe:owner-path]}}
 void h_b(N &m) { int &r = m.v[0]; for (N &k : m.kids) Fh(k); r = 1; } // expected-error {{the loop over 'm.kids' continues after the call to 'Fh', which may reach 'm.kids' [weavec-safe:stale-borrow]}}

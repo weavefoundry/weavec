@@ -3647,6 +3647,23 @@ conversion agents reported (S7). They override the body.
      not reach with what runs: of the functions that the fuzzers generate and
      the rules accept, compiled with coverage, no line runs that the rules take
      to be never reached. Test: `test/Safe/ownership-null-branches.c`.
+297. **What a function that calls itself does (amendments 19, 26, 172 and
+     292).** A call that the function makes of itself, or of one that calls it,
+     said nothing: where a recursive `decode(r, out)` returns false, `out->text`
+     was taken to have what it may have where it returns true, and the caller's
+     `if (decode(r, &v)) clear(&v);` was an `owner-leak`. Now all of what a
+     function does (its summary) is found by rounds. The first takes the calls
+     of itself not to return, each other one to do what the last round found,
+     and the answer is the one that a round finds again: it is so by induction
+     over how deep the calls are nested. If eight rounds find none, a call of
+     itself is taken to do anything, and its results say nothing of a block that
+     it was given. This takes the place of the round that amendment 292 made for
+     blocks that are taken. A result that a function of the file never returns
+     is none of a `return` of its call either. Whether each call gives an empty
+     place (amendment 172) is asked in the same way: a call by the function
+     itself gives what the first call gave (`fixedSummary`,
+     `OwnerSummary::never`, `relied`). Test:
+     `test/Safe/ownership-recursive-fills.c`.
 
 ## Measured gates
 

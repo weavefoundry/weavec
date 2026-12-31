@@ -139,6 +139,7 @@ static bool h2(N *n, char *WEAVEC_OWNED k) {
 static bool never(N *n, char *WEAVEC_OWNED k) {
   if (n->l)
     return never(n->l, k);
+// expected-error@+1 {{returning while 'k' may still own its block [weavec-safe:owner-leak]}}
   return false;
 }
 #define T(i, f)                                                                \
@@ -157,12 +158,13 @@ T(5, b2)
 T(6, b3)
 T(7, e1)
 T(8, e2)
-// expected-error@+1 {{'k' is used after it was moved to 'h1' [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'k' is given up again after it was moved to 'h1' [weavec-safe:owner-moved]}}
 T(9, h1)
-// expected-error@+1 {{'k' is used after it was moved to 'h2' [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'k' is given up again after it was moved to 'h2' [weavec-safe:owner-moved]}}
 T(10, h2)
+// expected-error@+1 {{'k' is used after it was moved to 'never' [weavec-safe:owner-moved]}}
 T(11, never)
-// expected-error@+1 {{'k' is used after it was moved to 'b1' [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'k' is given up again after it was moved to 'b1' [weavec-safe:owner-moved]}}
 T(4, b1)
 static void t2(N *n) {
   char *WEAVEC_OWNED k = strdup("a");

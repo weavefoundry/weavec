@@ -115,6 +115,8 @@ struct ChangedAt {
   TypeSet beyond;
   /// The argument's number (-1: none).
   int argument = -1;
+  /// Amendment 9: a block that its one owner gives up, with what it owns.
+  bool given = false;
 };
 
 /// What an operation may do.
@@ -416,6 +418,7 @@ private:
   /// Whether an object of `type`, or a block below it that its owners lead to,
   /// is of an aliased struct.
   [[nodiscard]] bool leadsToAliased(clang::QualType type) const;
+  [[nodiscard]] bool isGiven(clang::QualType type) const;
   /// Whether an object of type `larger` may have what a pointer to a `part`
   /// points to as a part.
   [[nodiscard]] bool widens(clang::QualType part,
@@ -513,7 +516,18 @@ std::uint64_t typeBit(clang::QualType type, const clang::ASTContext &ast) {
     return 0;
   if (type->isVoidType())
     return TypeSet::All;
-  return std::uint64_t{1} << (llvm::xxh3_64bits(bitName(type, ast)) % 63);
+  // (Numbers are in most blocks, and pointers in many. Were their bits those of
+  // structs too, a borrow of one such struct would hold every block.)
+  const std::uint64_t hash = llvm::xxh3_64bits(bitName(type, ast));
+  if (type->isRecordType())
+    return std::uint64_t{1} << (16 + hash % 47);
+  if (type->isAnyPointerType())
+    return std::uint64_t{1} << (8 + hash % 8);
+  if (isCharacter(type.getTypePtr()))
+    return 1;
+  const std::uint64_t size = std::min<std::uint64_t>(ast.getTypeSize(type), 64);
+  return std::uint64_t{1} << (llvm::Log2_64(std::max<std::uint64_t>(size, 8)) -
+                              2 + (type->isRealFloatingType() ? 3 : 0));
 }
 
 TypeSet blockTypes(clang::QualType type, const clang::ASTContext &ast) {
@@ -958,8 +972,12 @@ bool UnfollowedChanges::Impl::leadsToAliased(clang::QualType type) const {
     if (holdsAliased(next, ast))
       return true;
     const clang::RecordDecl *record = next->getAsRecordDecl();
-    if (record == nullptr || record->getDefinition() == nullptr ||
-        !seen.insert(record->getDefinition()).second)
+    // (Amendment 10: the file that defines it may say so; no caller holds what
+    // it owns then.)
+    if (record != nullptr && record->getDefinition() == nullptr &&
+        !isSystems(*record, ast))
+      return true;
+    if (record == nullptr || !seen.insert(record->getDefinition()).second)
       continue;
     for (const clang::FieldDecl *field : record->getDefinition()->fields())
       left.push_back(field->getType());
@@ -1082,6 +1100,14 @@ static clang::QualType parameterOf(const clang::CallExpr &call,
   return call.getArg(index)->getType().getCanonicalType();
 }
 
+/// Whether an argument for a parameter of `type` is given up, with what it
+/// owns: an owner, or a struct that is not lent.
+bool UnfollowedChanges::Impl::isGiven(clang::QualType type) const {
+  return isOwner(type) ||
+         (type->isRecordType() &&
+          !hasAnnotation(annotationsOf(type, ast), BorrowedAnnotation));
+}
+
 Change UnfollowedChanges::Impl::callChange(const Body &body,
                                            const clang::CallExpr &call) {
   Change change;
@@ -1142,7 +1168,8 @@ Change UnfollowedChanges::Impl::callChange(const Body &body,
              .blocks = library ? TypeSet{.bits = typeBit(pointee, ast)}
                                : blocksOf(pointee),
              .beyond = {},
-             .argument = static_cast<int>(i)});
+             .argument = static_cast<int>(i),
+             .given = true});
       continue;
     }
     if (param != nullptr && param->owner) {
@@ -1165,7 +1192,8 @@ Change UnfollowedChanges::Impl::callChange(const Body &body,
                            .types = reach.below,
                            .blocks = reach.owned,
                            .beyond = beyond(reach.beyond),
-                           .argument = static_cast<int>(i)});
+                           .argument = static_cast<int>(i),
+                           .given = isGiven(type)});
       continue;
     }
     if (pointee.isNull() || !type->isPointerType() ||
@@ -1349,7 +1377,9 @@ void UnfollowedChanges::Impl::findEscaped(Body &body) {
   for (const clang::Expr *operation : body.operations)
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(operation))
       for (unsigned i = 0; i < call->getNumArgs(); ++i)
-        if (!givenPointee(call->getArg(i), ast).isNull() && mayKeep(*call, i))
+        // (What reads a block after it was given up: `findShared`.)
+        if (!givenPointee(call->getArg(i), ast).isNull() &&
+            !isOwner(parameterOf(*call, i)) && mayKeep(*call, i))
           escapes(call->getArg(i));
 }
 
@@ -1782,8 +1812,9 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
   const auto hold = [&](std::uint64_t pointed, TypeSet types,
                         const Origin &from, int argument,
                         bool aliased = false) {
+    const TypeSet itself = {.bits = pointed | from.was};
     if (from.block)
-      types.bits |= pointed | from.was;
+      types.bits |= itself.bits;
     if (types.empty())
       return;
     // (Whatever changes what an object of an aliased struct owns may do so
@@ -1796,6 +1827,10 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
       if (followed && !shareRoot(from, at.from))
         continue;
       released(at.beyond);
+      // (Amendment 9: `input(host, packet);`: what the host owns has another
+      // owner than the packet, unless the packet owns the host.)
+      if (at.given && pointed != 0 && !itself.meets(at.types))
+        continue;
       if (!followed || !follows(body, at.from))
         released(at.types);
     }
@@ -1805,8 +1840,12 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
     if (change.globals)
       held.globals.add(types);
   };
+  // (An object of an aliased struct waits whoever borrows it.)
+  const auto bitOf = [&](clang::QualType type) {
+    return holdsAliased(type, ast) ? 0 : typeBit(type, ast);
+  };
   const auto pointed = [&](clang::QualType type) {
-    return type->isPointerType() ? typeBit(type->getPointeeType(), ast) : 0;
+    return type->isPointerType() ? bitOf(type->getPointeeType()) : 0;
   };
   if (const auto live = body.live.find(&call); live != body.live.end())
     for (const clang::VarDecl *variable : live->second) {
@@ -1830,6 +1869,10 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
       const clang::Expr *argument = call.getArg(i);
       const clang::QualType pointee = givenPointee(argument, ast);
+      // (Amendment 9: what is given up has no other owner that could release
+      // it, and the callee borrows it from itself.)
+      if (isGiven(parameterOf(call, i)))
+        continue;
       if (argument->getType()->isRecordType()) {
         hold(0, reachOf(argument->getType().getUnqualifiedType()).owned,
              originOf(body, argument), static_cast<int>(i));
@@ -1839,9 +1882,12 @@ UnfollowedChanges::Impl::heldDuring(const Body &body,
           argument->isNullPointerConstant(
               ast, clang::Expr::NPC_ValueDependentIsNotNull))
         continue;
-      hold(typeBit(pointee, ast), reachOf(pointee.getUnqualifiedType()).owned,
-           originOf(body, argument), static_cast<int>(i),
-           holdsAliased(pointee, ast));
+      // (Amendment 10: what the callee borrows through an object of an aliased
+      // struct, it holds itself.)
+      const bool aliased = holdsAliased(pointee, ast);
+      hold(bitOf(pointee),
+           aliased ? TypeSet{} : reachOf(pointee.getUnqualifiedType()).owned,
+           originOf(body, argument), static_cast<int>(i), aliased);
     }
   // What no caller expects to change is kept from reuse whoever borrows it.
   for (const ChangedAt &at : change.at)
