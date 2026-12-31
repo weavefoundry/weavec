@@ -737,6 +737,18 @@ written by hand.
     `reverse(h)`, which returns the local `prev` that it stored in `h->next` in
     the turn before, passes on what it was given. Tests:
     `test/Convert/color-octree.c`, `test/Convert/stack-queue.c`.
+62. **A result that nobody reads, and a release under a test.** (2026-12-31)
+    `send(c, m.text);`, where `send` takes the block with some results, was an
+    error that said to test the result. It carries the text now (likely): `if
+    (!send(c, m.text)) free(m.text);`, with the comparison that the function's
+    results ask for. `if (t->drop) t->drop(t->data); free(t);` releases
+    `t->data` on one way only; the note proposed `if (t->data) abort();` before
+    `free(t)`, which would stop every program that releases it. The choice is
+    `else if (t->data) abort();` after that `if`. And a function that takes one
+    node out of what a parameter owns is no longer proposed as one that releases
+    all of it (`WEAVEC_DROPS`): every owner has to be null or given up where it
+    returns, and the function has to be given what the lost block is in. Tests:
+    `fix-untaken.c`, `fix-one-removed.c`, `test/Convert/task-channels.c`.
 
 ## Measured gates
 

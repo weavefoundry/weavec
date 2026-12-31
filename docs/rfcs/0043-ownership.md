@@ -3420,6 +3420,63 @@ conversion agents reported (S7). They override the body.
      117): a program that loses a subtree stops with `owner-leak`, at the
      release. A link that the function never read is an error when it compiles,
      as before. Tests: `ownership-picked-child.c`, `test/Guards/picked-child.c`.
+281. **The deletion that textbooks have.** `y = least(z->right); x = y->right;
+     if (y->up != z) { put(t, y, y->right); y->right = z->right; y->right->up =
+     y; } put(t, z, y); y->left = z->left; y->left->up = y; free(z);`, with what
+     the function does next to `x` or to the parent of `y`, compiles as it is
+     written. It needed the following.
+
+     - A local that is found by a walk from a child, `least(z->right)`, is below
+       that child: a test `y->up == z`, or `y == z->right`, says that it is the
+       child itself, for `y` and for every local that has the same pointer.
+
+     - `y = z;` makes `y` a name of the node, until it is given something else
+       (`y = least(z->right)`): whether a use of `y` may still be one of the
+       node is asked of the values it was given last on the ways that lead
+       there. A member that the node gave up may not be read by any name.
+
+     - A call that takes the node out of its place, stores what it was given
+       there and releases nothing (`put(t, z, y)`) leaves no other way to the
+       node: what the function reads through others afterwards, `for (up =
+       y->up; up; up = up->up) pull(up);`, is not of it, and the links that it
+       gave away need no null.
+
+     - What was stored below a node goes along when the node is moved: `y`,
+       whose right child `y->right = z->right` is, takes that child to its new
+       place, and what points into it is held there.
+
+     - `up = y->up == z ? y : y->up;` and the same with an `if` are kept apart
+       by what was picked, and on the path of an arm the local is a copy of that
+       arm.
+
+     - A link back that the function assigns, `x->up = y;`, moves nothing.
+
+     Where the node that a link back names is not the node that has the link,
+     the program stops at the release, as before (amendment 280). Reading the
+     node after its release, a link of it that was given away, or what a release
+     of the tree ended is an error, whichever local it goes through. Tests:
+     `ownership-textbook-deletion.c`, `ownership-textbook-deletion-errors.c`,
+     `test/Guards/textbook-deletion.c`, `test/Convert/tree-with-parents.c`,
+     `account-tree.c`.
+282. **Taken and set again.** (2026-12-31) `split(b, 1, &b, &c);`, as treaps and
+     ropes are cut, was an error: `b` is moved to the call and passed to it
+     again. A place that gave its block up is empty, and a callee that only
+     stores there does not see what it held; the call then leaves the block
+     there that the callee stored. So `call(p, &p)` is accepted where the
+     function only sets what the second argument points to. A function that may
+     read it (one of another file, or one that sets it with some results) finds
+     null, which the compiler stores once the block was read, as for a place
+     that is filled again (amendment 169); arguments are evaluated from left to
+     right, so that this is accepted only where the block comes before the
+     address. One of the file that reads the old value stays an error, and so do
+     two addresses of one place, a place within the block that is given, and a
+     borrow of the block that is used afterwards. And `*root = merge(merge(a,
+     n), b);` was an error where `merge` may take a node out of a list: a local
+     that owns its node has it in no list, so that a call which is given nothing
+     of `b` leaves it alone. The fixer writes `WEAVEC_OWNED` in place of a
+     `WEAVEC_KEPT_BY(p)` that it wrote before it saw that the function takes the
+     block. Tests: `ownership-taken-and-set.c`, `test/Guards/taken-and-set.c`,
+     `test/Convert/sequence-treap.c`.
 
 ## Measured gates
 

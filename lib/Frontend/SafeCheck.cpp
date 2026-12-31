@@ -2553,6 +2553,21 @@ public:
                  "struct and release nothing of it");
           continue;
         }
+        if (name == SendsAnnotation) {
+          report(field->getLocation(), rule::BadAnnotation,
+                 "WEAVEC_SENDS is for a parameter",
+                 "it says that a function may run the callable on another "
+                 "thread; threads that share an object call one that it holds "
+                 "under a 'std::mutex' beside it");
+          continue;
+        }
+        if (name == EscapesAnnotation) {
+          report(field->getLocation(), rule::BadAnnotation,
+                 "WEAVEC_ESCAPES is for a parameter",
+                 "a member that only refers to what it points to needs none; "
+                 "one that borrows it is WEAVEC_BORROWED");
+          continue;
+        }
         if (name == KeptByAnnotation) {
           report(field->getLocation(), rule::BadAnnotation,
                  "WEAVEC_KEPT_BY is for a parameter",

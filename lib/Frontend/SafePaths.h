@@ -157,7 +157,11 @@ private:
   [[nodiscard]] const clang::VarDecl *flagOf(const clang::Expr &value) const;
   /// `value` is tested, or given to a flag: what tells which arm gave it.
   void noteChoice(const clang::Expr *value);
-  /// The same of a `?:` that a local of `keepOrigins` is given.
+  /// Whether `value` is a `?:` on a condition of `keepTold`: `up = y->up == z ?
+  /// y : y->up;`.
+  [[nodiscard]] bool tellsBy(const clang::Expr *value) const;
+  /// The same of a `?:` that a local of `keepOrigins` is given, or of one that
+  /// `tellsBy` finds.
   void noteArms(const clang::Expr *value);
   /// The local of `keepOrigins` that `value` names.
   [[nodiscard]] const clang::VarDecl *splitBy(const clang::Expr &value) const;

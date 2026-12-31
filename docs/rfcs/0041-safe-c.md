@@ -1357,6 +1357,16 @@ They override the body.
     into the struct itself (`p->small`) or at what it borrows is a borrow as
     before. Of a function that another file has, the error says to take the
     annotation out if that is so. Test `test/Safe/lifetime-into-blocks.c`.
+46. **What a parameter's copy was given since** (§5, `escape`). (2026-12-31)
+    `struct node *y = z; … y = least(z->right); … y->right->up = y;`, where `z`
+    is a parameter, was the error that the function keeps `z`: a local was taken
+    for everything that it was given anywhere in the function. What may be
+    stored is what the local was given last on some way that leads to the store,
+    which is found by a walk over the body: an `if` adds what both of its ways
+    leave, a loop what its body does. A local whose address is taken, and a body
+    with labels or inline assembly, is read as before. A store into a block that
+    the function made still makes the block hold what each of the block's names
+    was given. Test `test/Safe/escape-assigned-since.c`.
 
 ## Measured gates
 

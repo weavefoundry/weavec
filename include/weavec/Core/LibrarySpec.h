@@ -541,6 +541,7 @@ public:
 private:
   /// The rules ask for the row of a call each time that they meet it.
   struct NameHash {
+    // NOLINTNEXTLINE(readability-identifier-naming): the standard library's
     using is_transparent = void;
     std::size_t operator()(std::string_view name) const {
       return std::hash<std::string_view>{}(name);

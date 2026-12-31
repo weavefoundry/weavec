@@ -2611,7 +2611,8 @@ struct FixPlanner::Impl {
     return planned;
   }
 
-  /// `WEAVEC_ESCAPES`, and the space before it, where it is written at `at`.
+  /// `WEAVEC_ESCAPES`, and the space before it, where it is written at `at`; or
+  /// one or more of `WEAVEC_KEPT_BY(…)`.
   llvm::StringRef keptAt(clang::SourceLocation at) const {
     bool invalid = false;
     const llvm::StringRef buffer =
@@ -2621,6 +2622,15 @@ struct FixPlanner::Impl {
     const llvm::StringRef rest = buffer.drop_front(sources.getFileOffset(at));
     llvm::StringRef after = rest;
     after.consume_front(" ");
+    constexpr llvm::StringLiteral KeptBy = "WEAVEC_KEPT_BY(";
+    if (after.starts_with(KeptBy)) {
+      llvm::StringRef next = after;
+      while (next.starts_with(KeptBy) && next.contains(')')) {
+        after = next.drop_front(next.find(')') + 1);
+        next = after.ltrim();
+      }
+      return rest.drop_back(after.size());
+    }
     if (!after.consume_front("WEAVEC_ESCAPES") ||
         (!after.empty() && clang::isAsciiIdentifierContinue(
                                static_cast<unsigned char>(after.front()))))

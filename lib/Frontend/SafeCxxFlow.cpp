@@ -20659,14 +20659,51 @@ private:
                               const clang::MemberExpr &member) {
     const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
         member.getBase()->IgnoreParenImpCasts());
-    const clang::VarDecl *variable =
-        named == nullptr || named->refersToEnclosingVariableOrCapture()
-            ? nullptr
-            : variableOf(*named);
-    return variable != nullptr && alone(*variable->getCanonicalDecl()) &&
-           llvm::none_of(flow.lends, [&](const auto &entry) {
-             return entry.second.local == variable->getCanonicalDecl();
-           });
+    return named != nullptr && unshared(flow, *named);
+  }
+  [[nodiscard]] bool unshared(const Flow &flow,
+                              const clang::DeclRefExpr &named) {
+    const clang::VarDecl *variable = variableOf(named);
+    return variable != nullptr &&
+           unshared(flow, *variable->getCanonicalDecl(),
+                    named.refersToEnclosingVariableOrCapture());
+  }
+  [[nodiscard]] bool unshared(const Flow &flow, const clang::VarDecl &variable,
+                              bool captured) {
+    if (llvm::any_of(flow.lends, [&](const auto &entry) {
+          return entry.second.local == &variable;
+        }))
+      return false;
+    if (!captured)
+      return alone(variable);
+    const auto found = kinds.lambdaAlone.find(writtenAs);
+    return found != kinds.lambdaAlone.end() &&
+           llvm::is_contained(found->second, &variable) && runsSeen();
+  }
+  /// Every use of the local that names this lambda is a call of it, or passes
+  /// it to be called.
+  [[nodiscard]] bool runsSeen() const {
+    const auto named = kinds.namedLambdas.find(writtenAs);
+    return named == kinds.namedLambdas.end() ||
+           named->second.run.size() == named->second.uses;
+  }
+
+  /// Amendment 70: the locals with a lock that `lambda` refers to, where it is
+  /// called here, and that no thread has.
+  [[nodiscard]] llvm::SmallVector<const clang::VarDecl *, 2>
+  aloneIn(const Flow &flow, const clang::LambdaExpr &lambda) {
+    llvm::SmallVector<const clang::VarDecl *, 2> all;
+    const auto *init = lambda.capture_init_begin();
+    for (const clang::LambdaCapture &capture : lambda.captures()) {
+      const clang::Expr *given = *init++;
+      if (capture.getCaptureKind() != clang::LCK_ByRef || given == nullptr)
+        continue;
+      if (const auto *named =
+              llvm::dyn_cast<clang::DeclRefExpr>(given->IgnoreParenImpCasts());
+          named != nullptr && unshared(flow, *named))
+        all.push_back(variableOf(*named)->getCanonicalDecl());
+    }
+    return all;
   }
 
   /// Amendment 58: a `std::mutex` among the locals of this function.
@@ -21623,12 +21660,13 @@ private:
 
   /// §6: a lambda a local names runs where it is called, or passed to be
   /// called, with the guards held at each of those; one a new object may
-  /// hold runs anywhere.
+  /// hold runs anywhere. (`onlyHere`: on this thread. A template of the program
+  /// may start others.)
   void runsNamed(const Flow &flow, const clang::Expr *expression,
-                 const clang::Expr &call) {
+                 const clang::Expr &call, bool onlyHere) {
     const auto [lambda, named] = namedLambda(expression);
     if (lambda == nullptr || llvm::isa<clang::CXXConstructExpr>(call) ||
-        (call.isPRValue() &&
+        (call.isPRValue() && !discarded(call) &&
          mayHold(call.getType(), *lambda->getLambdaClass())))
       return;
     const auto [use, first] = kinds.namedLambdas.try_emplace(lambda);
@@ -21637,6 +21675,15 @@ private:
     use->second.run.insert(named);
     const auto [found, inserted] =
         kinds.lambdaGuards.try_emplace(lambda, inherited(flow, *lambda));
+    const llvm::SmallVector<const clang::VarDecl *, 2> alone =
+        onlyHere ? aloneIn(flow, *lambda)
+                 : llvm::SmallVector<const clang::VarDecl *, 2>{};
+    if (const auto [known, isNew] =
+            kinds.lambdaAlone.try_emplace(lambda, alone);
+        !isNew)
+      llvm::erase_if(known->second, [&](const clang::VarDecl *each) {
+        return !llvm::is_contained(alone, each);
+      });
     if (!inserted)
       llvm::erase_if(found->second, [&](const HeldGuard &held) {
         return !llvm::is_contained(flow.guards, held);
@@ -22030,9 +22077,7 @@ private:
     if (writtenAs != nullptr) {
       if (const auto found = kinds.lambdaGuards.find(writtenAs);
           found != kinds.lambdaGuards.end()) {
-        const auto named = kinds.namedLambdas.find(writtenAs);
-        if (named == kinds.namedLambdas.end() ||
-            named->second.run.size() == named->second.uses)
+        if (runsSeen())
           flow.guards = found->second;
       }
       return;
@@ -22168,18 +22213,26 @@ private:
       return;
     if (call.object != nullptr && call.method != nullptr &&
         call.method->getOverloadedOperator() == clang::OO_Call) {
-      if (const clang::LambdaExpr *written = lambdaInPlace(call.object))
+      if (const clang::LambdaExpr *written = lambdaInPlace(call.object)) {
         kinds.lambdaGuards[written] = inherited(flow, *written);
-      else
-        runsNamed(flow, call.object, expression);
+        kinds.lambdaAlone[written] = aloneIn(flow, *written);
+      } else {
+        runsNamed(flow, call.object, expression, /*onlyHere=*/true);
+      }
     }
     for (const Call::Argument &argument : call.arguments) {
       if (keeps(argument.parameter) || sends(argument.parameter))
         continue;
-      if (const clang::LambdaExpr *written = lambdaInPlace(argument.expression))
+      if (const clang::LambdaExpr *written =
+              lambdaInPlace(argument.expression)) {
         kinds.lambdaGuards[written] = inherited(flow, *written);
-      else
-        runsNamed(flow, argument.expression, expression);
+        if (library && !llvm::isa<clang::CXXConstructExpr>(expression) &&
+            (!expression.isPRValue() || discarded(expression) ||
+             !mayHold(expression.getType(), *written->getLambdaClass())))
+          kinds.lambdaAlone[written] = aloneIn(flow, *written);
+      } else {
+        runsNamed(flow, argument.expression, expression, library);
+      }
     }
   }
 

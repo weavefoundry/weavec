@@ -148,6 +148,11 @@ public:
   /// flow of the function that writes it records them.
   llvm::DenseMap<const clang::LambdaExpr *, llvm::SmallVector<HeldGuard, 2>>
       lambdaGuards;
+  /// RFC 0046, amendment 70: and the locals with a lock that it captured and
+  /// that no thread has there.
+  llvm::DenseMap<const clang::LambdaExpr *,
+                 llvm::SmallVector<const clang::VarDecl *, 2>>
+      lambdaAlone;
   /// The same for a lambda a local names: the uses of the local, of which
   /// each must be such an argument or a call of it, and those that are.
   struct NamedLambda {

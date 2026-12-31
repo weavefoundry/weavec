@@ -1894,6 +1894,18 @@ building it and from what the gates found. They override the body.
     the base can call another. A downcast, `dynamic_cast` or `static_cast`, does
     call others: it is asked about as if it were a change. Test:
     `test/Safe/cxx-thread-const-interfaces.cpp`.
+70. **Lambdas and a local with a lock that no thread has.** (2026-12-31) A local
+    `struct { std::mutex mutex; std::map<…> results; } shared;` may be used
+    without its lock while no thread has it (amendment 58), but not in a lambda:
+    `std::erase_if(next, [&](const auto &n) { return shared.results[n].failed;
+    });` after the threads were joined was an error. A lambda that the function
+    calls itself, or gives to a function of the library that calls it and keeps
+    nothing of it, runs where that stands: it may use the local as the function
+    may there. Each place that calls a lambda with a name has to be such a
+    place. A template of the program that is given the lambda may run it on
+    threads of its own, so that the lock is asked for there; and so is it for a
+    lambda that a `std::function` or another object keeps. Test:
+    `cxx-thread-lock-lambdas.cpp`.
 
 ## Measured gates
 

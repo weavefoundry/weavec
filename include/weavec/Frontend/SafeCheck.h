@@ -784,8 +784,7 @@ struct SafeUnit {
     std::string released;
     /// Amendment 280: compared only where one of the links at these offsets is
     /// not null.
-    // NOLINTNEXTLINE(readability-redundant-member-init): designated-init
-    // default
+    // NOLINTNEXTLINE(readability-redundant-member-init): designated init
     std::vector<std::uint64_t> with = {};
     /// RFC 0064 §2: the bytes of the member, if it counts the owners of the
     /// block that is released, and is compared with one.
