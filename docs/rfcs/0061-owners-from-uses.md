@@ -789,6 +789,11 @@ written by hand.
     node *last = p;`. It is likely. A step that it renames gets no other fix.
     And an owner that is released in a loop which its block leaves at once is
     released once, not in each turn. Test: `test/Driver/safe-fix-walker.c`.
+67. **A function that gives an owner back is no destructor (§3).** For a struct
+    that may still own blocks the fix wrote `WEAVEC_DROPS` on the parameter of
+    the last function that was given it, also of `struct node *WEAVEC_OWNED
+    pop(struct queue *q);`. A function of another file whose result is an owner
+    is not asked now. Test: `test/Safe/fix-drops-or-gives.c`.
 
 ## Measured gates
 

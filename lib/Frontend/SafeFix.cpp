@@ -2009,6 +2009,17 @@ struct FixPlanner::Impl {
     if (const auto *parameter = llvm::dyn_cast<clang::ParmVarDecl>(target)) {
       const auto *function =
           llvm::cast<clang::FunctionDecl>(parameter->getDeclContext());
+      // (WEAVEC_ESCAPES in the place of WEAVEC_KEPT_BY is a person's to write.)
+      if (fact.kind == "escapes" && !fact.signature &&
+          llvm::any_of(function->redecls(), [&](const auto *each) {
+            const clang::TypeSourceInfo *written =
+                each->getParamDecl(parameter->getFunctionScopeIndex())
+                    ->getTypeSourceInfo();
+            return written != nullptr &&
+                   hasAnnotation(annotationsOf(written->getType(), ast),
+                                 KeptByAnnotation);
+          }))
+        return false;
       bool any = false;
       DeclSet<const clang::ParmVarDecl *> typedefs;
       for (const clang::FunctionDecl *each : function->redecls()) {

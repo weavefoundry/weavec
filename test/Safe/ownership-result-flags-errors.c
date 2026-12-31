@@ -1,4 +1,5 @@
 // RFC 0063 amendment 6: and a flag that says something else is no such flag.
+// (Of `img->pixels`, which holds nothing when the function starts: amendment 10.)
 // RUN: %weavec_cc -std=gnu17 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <stdbool.h>
 #include <stdio.h>
@@ -24,7 +25,6 @@ bool w2(struct image WEAVEC_OWNED_IF(return) *img, FILE *f, int x) {
 }
 bool w3(struct image WEAVEC_OWNED_IF(return) *img, FILE *f, int x) {
     bool ok = decode(img, f);
-// expected-error@+1 {{'img->pixels' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
     if (!ok) img->pixels = malloc(1);
     if (x) note(2);
 // expected-error@+1 {{returning false while 'img->pixels' may own a block, and with 'WEAVEC_OWNED_IF(return)' the caller does not look for one then [weavec-safe:owner-leak]}}
@@ -38,7 +38,6 @@ bool w4(struct image WEAVEC_OWNED_IF(return) *img, FILE *f) {
 }
 bool w5(struct image WEAVEC_OWNED_IF(return) *img, FILE *f, int x) {
     bool ok = false;
-// expected-error@+1 {{'img->pixels' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
     if (x) ok = decode(img, f); else img->pixels = malloc(1);
 // expected-error@+1 {{returning false while 'img->pixels' may own a block, and with 'WEAVEC_OWNED_IF(return)' the caller does not look for one then [weavec-safe:owner-leak]}}
     return ok;

@@ -1353,6 +1353,7 @@ int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
                       const struct __weavec_rt_global **global);
 /* Changes whenever what the units registered does. */
 uint64_t weavecRtDefinedGeneration(void);
+void weavecRtDefinedChanged(void);
 /* An object the runtime records for the process: the program's arguments
  * and environment. */
 void weavecRtAddExtent(uintptr_t address, uint64_t size);

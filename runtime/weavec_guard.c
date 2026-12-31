@@ -957,6 +957,10 @@ uint64_t weavecRtDefinedGeneration(void) {
   return __atomic_load_n(&definedGeneration, __ATOMIC_ACQUIRE);
 }
 
+void weavecRtDefinedChanged(void) {
+  __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
+}
+
 int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
                       const struct __weavec_rt_global **global) {
   const DefinedIndex *index = definedNow();

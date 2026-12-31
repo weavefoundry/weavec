@@ -600,6 +600,54 @@ static int becomes(const struct weavecRtHeapObject *block,
   return 1;
 }
 
+/* Amendment 57: the global arrays of bytes that code which is not safe divides
+ * among objects, as it may a block. (A program with more has the others as
+ * they were: a conversion in them is an error.) */
+enum { MostDivided = 64 };
+static uintptr_t divided[MostDivided];
+static uint32_t dividedCount;
+
+static int isDivided(uintptr_t global) {
+  const uint32_t count = __atomic_load_n(&dividedCount, __ATOMIC_ACQUIRE);
+  uint32_t i;
+  for (i = 0; i < count && i < MostDivided; ++i)
+    if (__atomic_load_n(&divided[i], __ATOMIC_ACQUIRE) == global)
+      return 1;
+  return 0;
+}
+
+static int plain(const struct __weavec_rt_layout *layout);
+
+/* The layout of a registered global; none if it has none, or is divided. */
+static const struct __weavec_rt_layout *
+layoutOfGlobal(const struct __weavec_rt_global *global) {
+  const struct __weavec_rt_layout *layout =
+      global->layout != 0
+          ? (const struct __weavec_rt_layout *)((const char *)&global->layout +
+                                                global->layout)
+          : NULL;
+  return layout != NULL && plain(layout) && isDivided(global->address)
+             ? NULL
+             : layout;
+}
+
+/* `address` in a global, for __weavec_rt_divides. */
+static void divideGlobal(uintptr_t address) {
+  const struct __weavec_rt_global *global = weavecRtGlobalAt(address);
+  const struct __weavec_rt_layout *layout =
+      global != NULL ? layoutOfGlobal(global) : NULL;
+  uint32_t at;
+  if (layout == NULL || !plain(layout))
+    return;
+  at = __atomic_fetch_add(&dividedCount, 1, __ATOMIC_ACQ_REL);
+  if (at < MostDivided) {
+    __atomic_store_n(&divided[at], global->address, __ATOMIC_RELEASE);
+    weavecRtDefinedChanged();
+  } else {
+    __atomic_store_n(&dividedCount, MostDivided, __ATOMIC_RELEASE);
+  }
+}
+
 static enum Answer answer(uintptr_t address,
                           const struct __weavec_rt_layout *target,
                           uint64_t *run) {
@@ -659,13 +707,16 @@ static enum Answer answer(uintptr_t address,
   {
     const struct __weavec_rt_global *global = weavecRtGlobalAt(address);
     if (global != NULL) {
-      const struct __weavec_rt_layout *object =
-          global->layout != 0
-              ? (const struct __weavec_rt_layout
-                     *)((const char *)&global->layout + global->layout)
-              : NULL;
-      if (object == NULL)
+      const struct __weavec_rt_layout *object = layoutOfGlobal(global);
+      if (object == NULL) {
+        if (target->size != 0) {
+          const uint64_t offset = address - global->address;
+          if (offset + target->size > global->size)
+            return No;
+          *run = (global->size - offset) / target->size * target->size;
+        }
         return Believed;
+      }
       return objectHolds(object, address - global->address, global->size,
                          target, run);
     }
@@ -738,10 +789,7 @@ static struct Holder holderOf(uintptr_t address) {
   {
     const struct __weavec_rt_global *global = weavecRtGlobalAt(address);
     if (global != NULL) {
-      if (global->layout != 0)
-        holder.layout =
-            (const struct __weavec_rt_layout *)((const char *)&global->layout +
-                                                global->layout);
+      holder.layout = layoutOfGlobal(global);
       holder.offset = address - global->address;
       holder.size = global->size;
       return holder;
@@ -840,6 +888,8 @@ void __weavec_rt_divides(const void *address) {
   if (!weavecRtTypedProgram)
     return;
   block = weavecRtHeapObjectAt((uintptr_t)address);
+  if (!block.found)
+    divideGlobal((uintptr_t)address);
   if (!block.found || !block.live || block.type == WEAVEC_RT_DIVIDED)
     return;
   if ((uintptr_t)address != block.base)
@@ -1622,10 +1672,7 @@ boundOf(uintptr_t address, const struct __weavec_rt_layout *element,
       return kept->bounds;
     if (weavecRtDefinedAt(address, &base, &size, &global)) {
       const struct __weavec_rt_layout *object =
-          global != NULL && global->layout != 0
-              ? (const struct __weavec_rt_layout
-                     *)((const char *)&global->layout + global->layout)
-              : NULL;
+          global != NULL ? layoutOfGlobal(global) : NULL;
       run = runIn(object, size, address - base, element);
       bounds.low = base + run.low;
       bounds.high = base + run.high;

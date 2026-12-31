@@ -404,3 +404,5 @@ These come with the next version. The pages they changed say so. To use them now
 - **Safe C: `realloc` as one arm of `?:`**, `items = cap < max ? realloc(t->items, n) : NULL;`, and a `void *` that is compared with a pointer to a struct.
 - **`weavec fix` writes a cursor.** In `q->head = p; while (p->next) p = p->next;` the walk goes on with a second local. Before, the fix cut each link that it passed.
 - **A destructor that may refuse** says so: `int stream_end(struct stream WEAVEC_OWNED_IF(return != 0) *WEAVEC_DROPS s);` releases what `s` owns, or returns an error and leaves it. And an initializer with `WEAVEC_OWNED_IF(return == 0)` on its struct may set each owner in turn.
+- **A count that only shrinks** may be assigned alone where the code shows it: `if (n < s->n) s->n = n;`.
+- **A pool in a static array** of code that is not safe may give out parts of it as objects, as one in a heap block may.

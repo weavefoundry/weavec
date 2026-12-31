@@ -1314,6 +1314,14 @@ building it and from what S0 and the gates found. They override the body.
     callee may convert the pointer to the struct's type, which the runtime would
     be asked for. Tests `test/Safe/tagged-union-lent.c`,
     `test/Guards/union-lent.c`, `test/Convert/dns-messages.c`.
+57. **A pool in a static array (§5, amendment 32).** Code that is not safe may
+    divide a block of the heap among objects, and an array of bytes with static
+    storage it could not: the first conversion of a part stopped a correct
+    program. `__weavec_rt_divides` marks a registered global of bytes too, 64 of
+    them in a program, and what is read from it is then as large as the array
+    allows. An allocator that another compiler compiled marks nothing: a block
+    that it divides takes the type of the first object, as before. Test:
+    `test/Guards/cast-divided-global.c`.
 
 ## Measured gates
 

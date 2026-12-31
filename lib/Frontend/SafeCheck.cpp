@@ -404,10 +404,10 @@ static std::optional<unsigned> keeperNamed(const clang::FunctionDecl &function,
       return i;
   // (The rules found it in the definition, whose names may be others.)
   const clang::FunctionDecl *definition = function.getDefinition();
-  if (function.getFunctionTypeLoc().isNull() && definition != nullptr &&
-      definition != &function)
+  if (definition != nullptr && definition != &function)
     for (const clang::ParmVarDecl *each : definition->parameters())
-      if (each->getName() == keeper)
+      if (each->getName() == keeper &&
+          parameterName(function, each->getFunctionScopeIndex()).empty())
         return each->getFunctionScopeIndex();
   return std::nullopt;
 }
@@ -7237,6 +7237,104 @@ private:
     return !uses(uses, count.getBase());
   }
 
+  /// RFC 0042 amendment 48: whether `test` being `holds` says that `value` is
+  /// not more than `count`: `n <= s->n`, `s->n > n`, and where they are joined.
+  static bool saysNoMore(const clang::Expr &test, bool holds,
+                         const clang::Expr &value, const clang::Expr &count) {
+    const clang::Expr *e = test.IgnoreParenImpCasts();
+    if (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(e);
+        negated != nullptr && negated->getOpcode() == clang::UO_LNot)
+      return saysNoMore(*negated->getSubExpr(), !holds, value, count);
+    const auto *op = llvm::dyn_cast<clang::BinaryOperator>(e);
+    if (op == nullptr)
+      return false;
+    if (op->getOpcode() == (holds ? clang::BO_LAnd : clang::BO_LOr))
+      return saysNoMore(*op->getLHS(), holds, value, count) ||
+             saysNoMore(*op->getRHS(), holds, value, count);
+    if (!op->isRelationalOp() && !op->isEqualityOp())
+      return false;
+    clang::BinaryOperatorKind kind = op->getOpcode();
+    if (!holds)
+      kind = clang::BinaryOperator::negateComparisonOp(kind);
+    if (sameNumber(op->getLHS(), &value) && sameNumber(op->getRHS(), &count))
+      return kind == clang::BO_LT || kind == clang::BO_LE;
+    return sameNumber(op->getLHS(), &count) &&
+           sameNumber(op->getRHS(), &value) &&
+           (kind == clang::BO_GT || kind == clang::BO_GE);
+  }
+
+  /// RFC 0042 amendment 48: whether `assignment` visibly makes `count` no more
+  /// than it was: a step of it (`s->n = s->n - k`, `s->n /= 2`), the smaller of
+  /// two numbers, or what a test around it or before it compared with it. (The
+  /// program compares them, as it does for `s->n -= k;`.)
+  bool onlyShrinks(const clang::MemberExpr &count,
+                   const clang::Expr &assignment) const {
+    const auto *op = llvm::dyn_cast<clang::BinaryOperator>(&assignment);
+    if (op == nullptr || !op->isAssignmentOp())
+      return false;
+    if (op->getOpcode() != clang::BO_Assign)
+      return op->getOpcode() == clang::BO_DivAssign ||
+             op->getOpcode() == clang::BO_ShrAssign ||
+             op->getOpcode() == clang::BO_RemAssign ||
+             op->getOpcode() == clang::BO_AndAssign;
+    const clang::Expr &value = *op->getRHS()->IgnoreParenCasts();
+    if (const auto *of = llvm::dyn_cast<clang::BinaryOperator>(&value))
+      if (sameNumber(of->getLHS(), &count) &&
+          (of->isAdditiveOp() || of->getOpcode() == clang::BO_Div ||
+           of->getOpcode() == clang::BO_Shr ||
+           of->getOpcode() == clang::BO_Rem ||
+           of->getOpcode() == clang::BO_And))
+        return true;
+    if (const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(&value))
+      return (sameNumber(either->getTrueExpr(), &count) &&
+              saysNoMore(*either->getCond(), false, *either->getFalseExpr(),
+                         count)) ||
+             (sameNumber(either->getFalseExpr(), &count) &&
+              saysNoMore(*either->getCond(), true, *either->getTrueExpr(),
+                         count));
+    // The tests that every way to it goes through.
+    const clang::Stmt *inside = &assignment;
+    for (unsigned depth = 0; depth < 16; ++depth) {
+      const auto parents = ast.getParents(*inside);
+      const auto *above =
+          parents.empty() ? nullptr : parents[0].get<clang::Stmt>();
+      if (above == nullptr)
+        return false;
+      if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(above);
+          branch != nullptr &&
+          (inside == branch->getThen() || inside == branch->getElse()) &&
+          saysNoMore(*branch->getCond(), inside == branch->getThen(), value,
+                     count))
+        return true;
+      if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(above))
+        for (const clang::Stmt *each : block->body()) {
+          if (each == inside)
+            break;
+          if (const auto *early = llvm::dyn_cast<clang::IfStmt>(each);
+              early != nullptr && early->getElse() == nullptr &&
+              neverGoesOn(*early->getThen()) &&
+              saysNoMore(*early->getCond(), false, value, count))
+            return true;
+        }
+      inside = above;
+    }
+    return false;
+  }
+  /// Whether nothing after `statement` runs once it did.
+  static bool neverGoesOn(const clang::Stmt &statement) {
+    const clang::Stmt *last = &statement;
+    while (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(last)) {
+      if (block->body_empty())
+        return false;
+      last = block->body_back();
+    }
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(last);
+    return llvm::isa<clang::ReturnStmt, clang::BreakStmt, clang::ContinueStmt,
+                     clang::GotoStmt>(last) ||
+           (call != nullptr && call->getDirectCallee() != nullptr &&
+            call->getDirectCallee()->isNoReturn());
+  }
+
   /// `counted-pair`: a count is assigned in the statement next to its
   /// pointer's, the second of the two calling nothing, or stepped by `++`,
   /// `--`, `+=`, `-=` or set to 0 alone (checked at run time).
@@ -7251,7 +7349,7 @@ private:
     if (field == nullptr || decrease)
       return;
     const auto pointers = countedBy(*field);
-    if (pointers.empty())
+    if (pointers.empty() || onlyShrinks(*member, assignment))
       return;
     const std::string count = field->getName().str();
     const std::string pointer = pointers.front()->getName().str();
@@ -7922,15 +8020,8 @@ private:
         address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
       const clang::Expr *place = address->getSubExpr()->IgnoreParens();
       // (RFC 0072 §2: `&q->items[i]`.)
-      if (const Root root = rootOf(*place); root.blocks != 0) {
-        if (root.pointer != nullptr)
-          return depth > 4 ? nullptr : structAt(*root.pointer, depth + 1);
-        llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
-        return root.local != nullptr && isOwnStruct(*root.local) &&
-                       ownsBlocks(*root.local, seen)
-                   ? root.local
-                   : nullptr;
-      }
+      if (const Root root = rootOf(*place); root.blocks != 0)
+        return holderOf(root, depth);
       while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(place)) {
         if (member->isArrow())
           return depth > 4 ? nullptr : structAt(*member->getBase(), depth + 1);
@@ -7961,9 +8052,26 @@ private:
     const auto values = local == nullptr || !isLocalPointer(*local)
                             ? valuesOf.end()
                             : valuesOf.find(local);
-    return values == valuesOf.end() || values->second.size() != 1 || depth > 4
-               ? nullptr
-               : structAt(*values->second.front(), depth + 1);
+    if (values == valuesOf.end() || values->second.size() != 1 || depth > 4)
+      return nullptr;
+    // (`struct state *st = s->state;`: a block that a struct owns is in it.)
+    const clang::Expr &value = *values->second.front();
+    const clang::Expr *from = stepped(value);
+    if (!cxx && llvm::isa<clang::MemberExpr, clang::ArraySubscriptExpr>(from) &&
+        hasAnnotation(annotationsOf(from->getType(), ast), OwnedAnnotation))
+      return holderOf(rootOf(*from), depth);
+    return structAt(value, depth + 1);
+  }
+
+  /// The struct that a block of `root` is in, as `structAt` finds it.
+  const clang::VarDecl *holderOf(const Root &root, unsigned depth) const {
+    if (root.pointer != nullptr)
+      return depth > 4 ? nullptr : structAt(*root.pointer, depth + 1);
+    llvm::SmallPtrSet<const clang::VarDecl *, 4> seen;
+    return root.local != nullptr && isOwnStruct(*root.local) &&
+                   ownsBlocks(*root.local, seen)
+               ? root.local
+               : nullptr;
   }
 
   /// The object that `place` is in, if it is an element of an array that is a
@@ -9168,6 +9276,9 @@ private:
         return;
       keeper = llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
     }
+    // (`s->in = s->in;`, beside a count that shrinks.)
+    if (into != nullptr && sameBase(value, into))
+      return;
     // RFC 0072 §2: `*p = …`, of what `*p` was.
     if (const clang::ParmVarDecl *parameter =
             into == nullptr ? nullptr : elementOf(*into);
@@ -11875,9 +11986,20 @@ private:
                   ast,
                   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
                   *const_cast<clang::ParmVarDecl *>(each->getParamDecl(index)),
-                  keeper->getName());
+                  // (A declaration may have other names.)
+                  nameFor(*each, *keeper));
         }
     }
+  }
+
+  /// What `declaration` calls the parameter `of`, of the definition.
+  static llvm::StringRef nameFor(const clang::FunctionDecl &declaration,
+                                 const clang::ParmVarDecl &of) {
+    const unsigned index = of.getFunctionScopeIndex();
+    const llvm::StringRef own = index < declaration.getNumParams()
+                                    ? parameterName(declaration, index)
+                                    : llvm::StringRef();
+    return own.empty() ? of.getName() : own;
   }
 
   /// Gives the type of `parameter` WEAVEC_KEPT_BY(`keeper`).

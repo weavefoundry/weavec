@@ -3682,6 +3682,14 @@ conversion agents reported (S7). They override the body.
      `items` is null, and does not if it is not. Both hold in the arm that is
      null, so the test of `items` says it for both. The other arm has to be a
      null constant. Test: `test/Safe/ownership-realloc-chosen.c`.
+300. **A new node given to another file as a `void *` (amendment 49).** `c->fd =
+     watch(listener, c); c->next = server->conns;`: after a call of a function
+     whose body is not here, `c->next` might own a block, so that the assignment
+     was `owner-leak`. If the function takes the node only as a `void *`, a
+     context to give back, the link counts as one of which nothing is known, and
+     the compiler compares it with null when the program runs. A function that
+     takes a `struct conn *` may well link it, and the error stays. Test:
+     `test/Guards/linked-after-context.c`.
 
 ## Measured gates
 

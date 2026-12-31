@@ -3392,7 +3392,9 @@ private:
     const clang::FunctionDecl *definition =
         call->getDirectCallee()->getDefinition();
     if (definition == nullptr) {
-      wanted.expression = call;
+      // (`struct node *WEAVEC_OWNED pop(struct queue *q);` gives one back.)
+      if (!isOwnerType(call->getDirectCallee()->getReturnType()))
+        wanted.expression = call;
       return wanted;
     }
     const OwnerSummary &callee = summaryOf(*call);
@@ -19599,7 +19601,30 @@ private:
     const auto known = flow.owners.find(place);
     return known == flow.owners.end() ||
            (known->second.bits == (StateHolds | StateNull) &&
-            known->second.since == nullptr && known->second.took == nullptr);
+            (known->second.since == nullptr ||
+             givenAsContext(known->second.since, node)) &&
+            known->second.took == nullptr);
+  }
+
+  /// Amendment 300: whether `since` is a call of another file's function that
+  /// is given `node` only as a `void *` (`c->fd = watch(fd, c);`), which has
+  /// no reason to put another node behind it.
+  [[nodiscard]] bool givenAsContext(const clang::Stmt *since,
+                                    const Place &node) const {
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(since);
+    if (call == nullptr || definitionOf(*call) != nullptr || !node.path.empty())
+      return false;
+    bool given = false;
+    for (unsigned i = 0; i < call->getNumArgs(); ++i) {
+      const clang::Expr *argument = call->getArg(i);
+      if (variableOf(stripLoad(stripCasts(argument))) != node.root)
+        continue;
+      const clang::QualType type = parameterType(*call, i);
+      if (type.isNull() || !type->isVoidPointerType())
+        return false;
+      given = true;
+    }
+    return given;
   }
 
   /// Amendment 117: `by` is `free(n)`, where `field` is a link of `n`, a
@@ -29684,7 +29709,7 @@ private:
       return;
     eachBorrow(flow, [&](const clang::VarDecl *variable, const Place *view,
                          BorrowState &borrow) {
-      if (variable == kept)
+      if (variable == kept || keepsAliased(*variable, view, by))
         return;
       // Amendment 150: `next = n->next;` is not in the block of `n`, which has
       // nothing after it now.

@@ -426,6 +426,12 @@ None.
     a container loses after it was taken out. The note of a borrow by a class's
     pointer to its own kind says what to declare: `WEAVEC_ALIASED`. Tests:
     `test/Safe/cxx-aliased-taken.cpp`, `test/Guards/aliased-bplus-tree.cpp`.
+13. **A walk while a function takes nodes out (amendment 1).** `next = c->next;
+    if (…) drop(c); c = next;` was `stale-borrow` where `drop` calls a function
+    of another file after the release, since the function's summary then said
+    only that some node is gone. A local that points to an aliased struct is
+    ended by no function of the program, by that way either. Test:
+    `test/Safe/aliased-walk-release.c`.
 
 ## Measured gates
 

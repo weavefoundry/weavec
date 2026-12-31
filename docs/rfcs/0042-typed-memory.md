@@ -1250,6 +1250,16 @@ bytes at <address>` (the destination is not named); its object line is
     Each value has to be one that could be given alone. What the call does to
     either is what RFC 0043, amendment 272 says. Test:
     `ownership-address-of-either.c`.
+48. **A count that visibly shrinks (`counted-pair`).** `if (n < s->n) s->n = n;`
+    was an error, though `s->n -= k` was none: a count assigned alone is
+    compared with what it was when the program runs, and one that grew against
+    the object (amendment 2), so the rule only has to tell a slip from a
+    decrease. An assignment is one now if its value is made from the count
+    (`s->n = s->n - k`, `s->n /= 2`), if it is the smaller of the two (`k < s->n
+    ? k : s->n`), or if a test that every way to it goes through compared the
+    same value with the count (around it, or before it with a way out). Another
+    struct's count, or a test the other way round, stays an error. Tests:
+    `test/Safe/counted-pair-shrinks.c`, `test/Guards/count-shrinks.c`.
 
 ## Measured gates
 

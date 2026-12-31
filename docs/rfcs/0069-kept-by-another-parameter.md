@@ -307,6 +307,14 @@ calls it and says so itself; the body of the template is then checked with that.
    (next(&lexer)->kind == END)`, `struct token *t = next(&lexer); if (t->kind)
    …`. A result that is copied, passed on or written through still counts. Test:
    `test/Safe/ownership-emptied-together.c`.
+9. **Through a local, and names in declarations (§2, §3).** `struct state *st =
+   s->state; st->head = h;` was an error where `s->state->head = h;` was none,
+   for `h` with `WEAVEC_KEPT_BY(s)`: a local that is given only a block that a
+   struct owns points into that struct. `s->in = s->in;`, beside a count, stores
+   nothing new, however `s` was reached. And the annotation that the compiler
+   infers for a function of one file names the keeper as each declaration does,
+   which may have another name for it, or none. Tests:
+   `test/Safe/kept-by-through-local.c`, `test/Safe/counted-pair-shrinks.c`.
 
 ## Measured gates
 
