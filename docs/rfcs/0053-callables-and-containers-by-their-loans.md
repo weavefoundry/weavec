@@ -3566,6 +3566,61 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      body: the others are declarations that a call was not resolved to. In
      another file, copy the name:
      `std::string(name(status))`. Test `test/Safe/cxx-names-of-states.cpp`.
+251. **What the body of a lambda stores, by the type of the place.** Two
+     corrections to amendment 23 and its successors. A place whose type can keep
+     no view (a `std::string`) was known for one only where it was named as a
+     member: `note.body.append("\n").append(text)` appends to what a call
+     returned, so the lambda with it was taken to leave `text` somewhere in the
+     object that made it, and each later call of that object's functions was an
+     error. The type is asked wherever the place is: what a call returns, or a
+     pointer names. And a place that keeps a view without showing it (a
+     `std::any`, a struct or a container with one) was taken to keep none, so
+     that `edit(entry, [text](Entry &e) { e.value = text; })` was no error
+     though the same assignment outside a lambda is: such a store is now
+     followed as one into a view is, through a member function of the program
+     that returns a reference to a member, too (`entry.value() = text`). What is
+     copied into it from an object that borrows nothing (`e.value =
+     std::string(text)`) leaves no borrow;
+     `value.emplace<std::string_view>(text)` does. Callables have rules of their
+     own. A copy that a function of the program is given by value (`put(node.name,
+     …)`, a `std::string`) is kept nowhere, and a thread is no such value. Tests:
+     `test/Safe/cxx-lambda-stores-erased.cpp`, `cxx-lambda-appends.cpp`,
+     `cxx-lambda-gives-copies.cpp`.
+252. **An object that has a borrow and a callable.** The member functions of a
+     class take its members to be apart: `for (int c : view_) on_(c);` is right,
+     whatever `on_` does, since who made the object answers for it (amendment
+     107). For a constructor nobody did: `Walk w(v, [&v](int c) {
+     v.push_back(c); }); w.run();` was accepted, because a callable that a
+     function keeps was asked about only where it is kept, which allows a
+     capture by reference in an object that is a local. Now it is `call-alias`
+     where a member of the object, other than a callable, may borrow what the
+     callable changes: by its type, as the class is written. A constructor that
+     copies what it is given keeps no borrow, and may be given both. The same
+     holds for a member function that a local is given either by later
+     (`w.on([&v] { … })`, `w.look(v)`), in any order. And a function that keeps
+     a callable is asked whether it may call it at once too (amendment 240 said
+     when): then it is a call beside what the callable changes. Test:
+     `cxx-callables-beside-views.cpp`.
+253. **What the callables of an object change.** A member function that calls
+     another one of its object, which may call a callable that a member holds,
+     was taken to change all that the object refers to: `for (const auto &each :
+     registry_.all()) step(each);`, where `step` calls `trace_`, was
+     `stale-borrow`, and `trace_(each)` in its place was not. It changes what
+     the members that hold callables refer to. From outside, a call of a local
+     object changes what the callables that it was given change, and not what
+     only its views point into: amendment 252 answers for the rest. Tests:
+     `cxx-callables-of-members.cpp`, `cxx-callables-of-an-object.cpp`.
+254. **Objects made from a list in braces.** `rules.add({"a", "b"});`, which
+     makes a polymorphic object from each element, was taken to keep a view of
+     the list, which ends with the statement. Three things said so, and none was
+     right. A `std::initializer_list` parameter is a view given by value: the
+     body of the function says whether it keeps one (amendment 108), and the
+     list was no view there. What a class derived from another adds is hidden,
+     as it is for a pointer, and the function that makes one says it by its
+     body: the types as they are written answer (`mayBorrowThrough`). And a
+     library container keeps nothing of a pointer that it makes an element from
+     (`rows.emplace_back(name, nullptr)`), if the element has no place for one,
+     as for a view (amendment 126). Test: `cxx-made-from-lists.cpp`.
 
 ## Measured gates
 

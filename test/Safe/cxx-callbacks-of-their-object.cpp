@@ -198,7 +198,7 @@ struct Button { std::vector<std::function<void()>> on; std::string label; int n 
 void ok1() { Button b; b.onClick([&] { b.setLabel("x"); }); }
 void ok2() { Button b; b.onClick([&] { b.setLabel("x"); }); b.click(); }
 void ok3() { Button b; int n = 0; b.onClick([&] { ++n; b.setLabel("x" + std::to_string(n)); }); b.click(); b.onClick([&n] { ++n; }); b.click(); }
-void bad1() { Button b; b.now([&] { b.on.clear(); }); } // expected-error {{'[&] { b.on.clear(); }' points into 'b', which 'now' may change [weavec-safe:call-alias]}}
+void bad1() { Button b; b.now([&] { b.on.clear(); }); } // expected-error {{the lambda may change 'b.on', which is passed with it [weavec-safe:call-alias]}}
 void bad2() { Button b; b.onClick([&] { b.on.clear(); }); b.click(); } // expected-error {{a callable that 'b' holds changes 'b.on', which 'click' may use while it runs one [weavec-safe:call-alias]}}
 
 }

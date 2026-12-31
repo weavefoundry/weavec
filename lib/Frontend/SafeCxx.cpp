@@ -2560,22 +2560,21 @@ public:
   ThreadLocals(const clang::ASTContext &ast, CxxKinds &kinds)
       : ast(ast), kinds(kinds) {}
 
-  // NOLINTNEXTLINE(readability-identifier-naming)
+  // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   bool TraverseDecl(clang::Decl *decl) {
     if (decl != nullptr && !llvm::isa<clang::TranslationUnitDecl>(decl) &&
         ast.getSourceManager().isInSystemHeader(decl->getLocation()))
       return true;
     return RecursiveASTVisitor::TraverseDecl(decl);
   }
-  // NOLINTNEXTLINE(readability-identifier-naming)
   [[nodiscard]] static bool shouldVisitTemplateInstantiations() { return true; }
-  // NOLINTNEXTLINE(readability-identifier-naming)
   bool VisitVarDecl(clang::VarDecl *variable) {
     if (variable->getTLSKind() != clang::VarDecl::TLS_None &&
         !variable->getType()->isDependentType())
       kinds.addThreads(variable->getType());
     return true;
   }
+  // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
 
 private:
   const clang::ASTContext &ast;

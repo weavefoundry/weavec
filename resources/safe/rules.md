@@ -4961,6 +4961,46 @@ void announce() {
 }
 ```
 
+An object that has both a view of something and a callback takes the two to be apart: it may call the callback in a loop over the view. So who makes the object, or gives it one of them later, may not give it a callback that changes what it views:
+
+```cpp rejected
+class Walk {
+public:
+  Walk(const std::vector<int> &rows, std::function<void(int)> on) : rows_(rows), on_(std::move(on)) {}
+  void run() {
+    for (int row : rows_)
+      on_(row);
+  }
+private:
+  const std::vector<int> &rows_;
+  std::function<void(int)> on_;
+};
+void twice(std::vector<int> &rows) {
+  Walk walk(rows, [&rows](int row) { rows.push_back(row); });
+  walk.run();
+}
+```
+
+```cpp accepted
+class Walk {
+public:
+  Walk(const std::vector<int> &rows, std::function<void(int)> on) : rows_(rows), on_(std::move(on)) {}
+  void run() {
+    for (int row : rows_)
+      on_(row);
+  }
+private:
+  const std::vector<int> &rows_;
+  std::function<void(int)> on_;
+};
+void twice(std::vector<int> &rows) {
+  std::vector<int> more;
+  Walk walk(rows, [&more](int row) { more.push_back(row); });
+  walk.run();
+  rows.insert(rows.end(), more.begin(), more.end());
+}
+```
+
 #### An object beside what it refers to
 
 An object with a reference in it is a way to change what that names. Do not pass it together with the thing itself:

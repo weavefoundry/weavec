@@ -1603,8 +1603,10 @@ public:
         if (mayBorrow(record, pointee) ||
             (pointee->isPointerType() && !pointee->isFunctionPointerType() &&
              mayBorrow(record, pointee->getPointeeType())) ||
+            // (By the classes as they are written: what a derived class adds
+            // is hidden, as it is for a pointer, and its maker says so.)
             (of != nullptr && borrowing(of) &&
-             reaches(ast.getCanonicalTagType(record), pointee)))
+             reachesWritten(ast.getCanonicalTagType(record), pointee)))
           return true;
         // (Or of what the elements hold: a map makes its own pairs from
         // those of a list.)
