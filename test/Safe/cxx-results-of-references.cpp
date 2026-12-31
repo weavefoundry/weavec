@@ -271,11 +271,13 @@ V lit(int k, const S &x) {
     return "other";
   }
 }
+V unseen(int k, const S &x);
 void side();
 char g4() {
-  V v = lit(1, S("tmp"));
+  V w = lit(1, S("tmp"));
+  V v = unseen(1, S("tmp"));
   side();
-  return v[0]; // expected-error {{'v' points into a temporary 'S', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
+  return w[0] + v[0]; // expected-error {{'v' points into a temporary 'S', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
 }
 static V rec(const S &s, int n) {
   return n == 0 ? V(s) : rec(s, n - 1);

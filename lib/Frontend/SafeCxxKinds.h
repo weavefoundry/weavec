@@ -155,6 +155,34 @@ public:
     llvm::SmallPtrSet<const clang::DeclRefExpr *, 4> run;
   };
   llvm::DenseMap<const clang::LambdaExpr *, NamedLambda> namedLambdas;
+  /// RFC 0053, amendment 249: the classes of which a `thread_local` of the
+  /// unit is, or holds, an object with storage that changes type in place.
+  /// What refers to one may refer to that.
+  llvm::DenseSet<const clang::CXXRecordDecl *> threads;
+  void addThreads(clang::QualType type) {
+    while (const clang::ArrayType *array = ast.getAsArrayType(type))
+      type = array->getElementType();
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition() ||
+        !switchesInPlace(type) ||
+        !threads.insert(record->getCanonicalDecl()).second)
+      return;
+    record = record->getDefinition();
+    if (const auto *specialization =
+            llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
+        specialization != nullptr && isLibrary(*record)) {
+      for (const clang::QualType argument : typeArguments(*specialization))
+        if (argument->isRecordType())
+          addThreads(argument);
+      return;
+    }
+    for (const clang::CXXBaseSpecifier &base : record->bases())
+      addThreads(base.getType());
+    for (const clang::FieldDecl *field : record->fields())
+      if (field->getType()->isRecordType() || field->getType()->isArrayType())
+        addThreads(field->getType());
+  }
+
   /// `-mllvm -weavec-thread-rules=0`: RFC 0046's rules are off.
   bool threadRules = true;
   /// RFC 0053, amendment 51: whether the rules check a function of the
@@ -2274,10 +2302,17 @@ public:
     llvm::SmallPtrSet<const clang::CXXRecordDecl *, 16> seen;
     return switchesAny(type, strings, seen, 0);
   }
+  /// The same, but for what stands in blocks of its own, whose class is not
+  /// known: a block that is released may wait, while an object that lives
+  /// changes at once (RFC 0053, amendment 249).
+  [[nodiscard]] bool switchesInPlace(clang::QualType type) {
+    llvm::SmallPtrSet<const clang::CXXRecordDecl *, 16> seen;
+    return switchesAny(type, /*strings=*/false, seen, 0, /*hidden=*/false);
+  }
   [[nodiscard]] bool
   switchesAny(clang::QualType type, bool strings,
               llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &seen,
-              unsigned depth) {
+              unsigned depth, bool hidden = true) {
     type = type.getNonReferenceType();
     while (const clang::ArrayType *array = ast.getAsArrayType(type))
       type = array->getElementType();
@@ -2300,10 +2335,10 @@ public:
               llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record))
         for (const clang::QualType argument : typeArguments(*specialization)) {
           const clang::CXXRecordDecl *of = argument->getAsCXXRecordDecl();
-          if ((of != nullptr && of->hasDefinition() &&
+          if ((hidden && of != nullptr && of->hasDefinition() &&
                of->getDefinition()->isPolymorphic() && !isLibrary(*of) &&
                !aliased(of)) ||
-              switchesAny(argument, strings, seen, depth + 1))
+              switchesAny(argument, strings, seen, depth + 1, hidden))
             return true;
         }
     }
@@ -2325,10 +2360,11 @@ public:
     return llvm::any_of(record->bases(),
                         [&](const clang::CXXBaseSpecifier &base) {
                           return switchesAny(base.getType(), strings, seen,
-                                             depth + 1);
+                                             depth + 1, hidden);
                         }) ||
            llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
-             return switchesAny(field->getType(), strings, seen, depth + 1);
+             return switchesAny(field->getType(), strings, seen, depth + 1,
+                                hidden);
            });
   }
 

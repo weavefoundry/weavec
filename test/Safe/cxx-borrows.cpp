@@ -343,7 +343,7 @@ struct Tree {
 thread_local std::vector<std::string> registry;
 const std::vector<int> primes = {2, 3, 5};
 void changesGlobal(const std::string &name) {
-  registry.push_back(name); // expected-error {{'registry' is a global, which every function can reach, and 'push_back' may change what it owns [weavec-safe:owner-path]}}
+  registry.push_back(name);
 }
 std::size_t readsGlobal() { return registry.size() + primes.size(); }
 void movesGlobalOutAndBack(const std::string &name) {

@@ -164,7 +164,7 @@ void hole() {
 namespace p28_const_global_mutable {
 struct Box { mutable V v; };
 thread_local const Box gb{std::string(48, 'x')};
-static void flip() { gb.v = K; } // expected-error {{'gb.v' is a global, which every function can reach, and 'operator=' may change what it owns [weavec-safe:owner-path]}}
+static void flip() { gb.v = K; }
 void hole() {
   const std::string &s = std::get<std::string>(gb.v);
   flip();
@@ -230,7 +230,7 @@ void hole() {
   const std::string &s = std::get<std::string>(a.r);
   R b = get();
   b.r = K;
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into a global, which the call to 'get' may change [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'g', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }
 } // namespace p44_global_view_struct_result
 

@@ -58,9 +58,6 @@ void loop(Holder &holder) {
   }
   // CHECK: the loop over 'holder.rows' continues after 'emplace_back' may have changed 'holder.rows'
 }
-thread_local std::vector<int> Scratch;
-void scratch() { Scratch.push_back(1); }
-// CHECK: 'Scratch' is a global
 struct Lines {
   std::vector<std::string> lines;
   std::string name;

@@ -3519,6 +3519,53 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
 
      Tests: `test/Safe/cxx-callables-called-inside.cpp`,
      `cxx-erase-in-own-list.cpp`, `cxx-only-pointers-held.cpp`.
+249. **`thread_local` variables are used in place** (amends §7 and RFC 0047
+     §5.2). A change of a `thread_local` was `owner-path`, unless its type can
+     be shared, and the same change through a function that returns a reference
+     to one was accepted. And a borrow into one could be given to a function
+     that changes it. Now both ways are one, and nothing is asked of the change:
+
+     - The body of a function says which globals it changes (`MemberFacts::`
+       `globals`), or that it runs what may change any (`anyGlobal`): a function
+       whose body the unit has not, a virtual one, a `std::function`. A call
+       ends the borrows into those that its callee changes, and no others. What
+       a function returns that returns its own `static` local is known to be
+       that variable.
+     - A call that is given a borrow into a global which its callee changes, or
+       all of one that owns something, is `call-alias` (`globalChanged`).
+     - Where the callee's body is not known, the types of what it is given wait
+       while the call runs (RFC 0068, amendment 5; `waitsFor`): the borrow reads
+       its own block, live or zeroed. So do those of an object of the thread's
+       that a member function is called on, or that is given by reference.
+     - Storage that changes type in place (a `std::variant`'s, a
+       `std::function`'s, and a string's own characters for a pointer that may
+       write them) cannot wait. A borrow into such storage is not given to a
+       call that may change any global, and a callable is not called where a
+       `thread_local` keeps it: call a copy. The same holds in the functions of
+       a class of which the unit has a `thread_local`, or that is a part of one
+       (`CxxKinds::threads`), for `*this` and for what a reference parameter
+       names. A `thread_local` that another unit defines is not known there.
+     - A parameter that is kept (`std::function<void()> f`, or `WEAVEC_ESCAPES`)
+       may be stored in one; callers answer for it.
+
+     Tests: `test/Safe/cxx-thread-local-uses.cpp`,
+     `cxx-thread-local-callables.cpp`, `cxx-thread-local-hidden-changes.cpp`,
+     `test/Guards/thread-local-borrows.cpp`.
+250. **The name of a state is of no state** (amends 129). `std::string_view
+     name(const Status &status)`, which returns string literals, or a row of a
+     constant table, gave a view of `status` to callers that are not in a
+     header's reach: the body was read only where every file that calls the
+     function has it. Now a caller in the same file reads it whatever others
+     see, for what the result is *not* of; what the declaration has to say of
+     the body (`WEAVEC_LIFETIMEBOUND`) is unchanged. In the body of a lambda
+     that stores what it is given (amendment 211), neither such a call nor a
+     number that was computed carries anything (`leavesOperands`), and a
+     container is not given the address of a number that its elements have no
+     place for (`numberFor`).
+     A generic lambda in an `overloaded{…}` is known by the instances that have a
+     body: the others are declarations that a call was not resolved to. In
+     another file, copy the name:
+     `std::string(name(status))`. Test `test/Safe/cxx-names-of-states.cpp`.
 
 ## Measured gates
 

@@ -579,6 +579,10 @@ struct MemberFacts {
   /// Amendment 184: what a lambda changes of each variable that it captured by
   /// reference, or of what one refers to.
   llvm::SmallVector<std::pair<const clang::VarDecl *, Change>, 2> captured;
+  /// Amendment 249: the globals that it changes, or `anyGlobal`: it runs what
+  /// may change any.
+  llvm::SmallVector<std::pair<const clang::VarDecl *, Change>, 2> globals;
+  bool anyGlobal = false;
   /// The views and pointers among them that, where it returns, point to what
   /// it did not change since (`[&] { text += "x"; at = text.data(); }`).
   llvm::SmallVector<const clang::VarDecl *, 2> leftGood;
@@ -1866,7 +1870,9 @@ private:
         // The library's own (`std::cout`) are the library's to keep.
         Value value;
         // RFC 0053 §7 (D7): a `const` one with a `mutable` owner may change.
-        value.reference = (!variable->getType().isConstQualified() ||
+        // (Nor is a `thread_local` one, which its loan names: amendment 249.)
+        value.reference = !threadLocal(*variable) &&
+                          (!variable->getType().isConstQualified() ||
                            kinds.mutableOwners(variable->getType())) &&
                           !isLibrary(*variable);
         if (value.reference || threadLocal(*variable))
@@ -3467,6 +3473,10 @@ private:
     if (const std::optional<Value> value = coroutineGives(flow, call))
       return *value;
     const std::optional<Value> ofBody = resultOf(call);
+    // (Amendment 250: a body that callers in other files do not see says less
+    // than the declaration does, never more: the declaration is checked.)
+    const std::optional<Value> bodyHere =
+        ofBody.has_value() ? ofBody : resultOf(call, /*anywhere=*/true);
     // RFC 0052 §6: a call of one of the library's function objects
     // (`std::views::all(v)`) is a function's, not a member's.
     if (call.functionObject != nullptr) {
@@ -3592,12 +3602,12 @@ private:
       if (argument.parameter == nullptr || constructs || marked)
         return false;
       // (What a parameter hides, or its views point to, the body cannot name.)
-      if (ofBody.has_value() &&
+      if (bodyHere.has_value() &&
           argument.parameter->getType()->isReferenceType() &&
           !kinds.tracked(argument.expression->getType()) &&
           !kinds.holdsErased(argument.expression->getType()) &&
           !leadsToHolders(argument.expression->getType()) &&
-          !comesFrom(*ofBody, call, argument))
+          !comesFrom(*bodyHere, call, argument))
         return true;
       if (own.has_value() && own->returnsOwn &&
           !llvm::is_contained(own->stored,
@@ -4077,13 +4087,24 @@ private:
         (!ofBody.has_value() || ofBody->loans.empty() ||
          llvm::any_of(ofBody->loans, [](const Loan &loan) {
            return loan.root.kind == RootKind::Global;
-         })))
-      value.add(
-          {.root = {.kind = RootKind::Global,
-                    .perThread = threadsOwn(names ? ast.getLValueReferenceType(
-                                                        expression->getType())
-                                                  : type)},
-           .depth = 0});
+         }))) {
+      // (Its body may say which `thread_local` it is: amendment 249.)
+      bool exact = ofBody.has_value() && !ofBody->loans.empty();
+      if (exact)
+        exact = llvm::all_of(ofBody->loans, [&](const Loan &loan) {
+          return loan.root.base != nullptr && ofThread(loan);
+        });
+      if (exact)
+        for (const Loan &loan : ofBody->loans)
+          value.add(loan);
+      else
+        value.add({.root = {.kind = RootKind::Global,
+                            .perThread =
+                                threadsOwn(names ? ast.getLValueReferenceType(
+                                                       expression->getType())
+                                                 : type)},
+                   .depth = 0});
+    }
     if ((call.object != nullptr && CxxKinds::anyCallable(objectType(call))) ||
         llvm::any_of(call.arguments, [&](const Call::Argument &argument) {
           return CxxKinds::anyCallable(argument.expression->getType()) ||
@@ -5607,6 +5628,8 @@ private:
            now.hides != before.hides ||
            now.joined.size() != before.joined.size() ||
            now.storedBeyond.size() != before.storedBeyond.size() ||
+           now.globals.size() != before.globals.size() ||
+           now.anyGlobal != before.anyGlobal ||
            now.result.loans.size() != before.result.loans.size();
   }
 
@@ -5701,6 +5724,10 @@ private:
       for (const auto &change : facts.captured)
         if (!llvm::is_contained(all.captured, change))
           all.captured.push_back(change);
+      all.anyGlobal |= facts.anyGlobal;
+      for (const auto &change : facts.globals)
+        if (!llvm::is_contained(all.globals, change))
+          all.globals.push_back(change);
       for (const clang::VarDecl *outer : facts.copiedOuter)
         if (!llvm::is_contained(all.copiedOuter, outer))
           all.copiedOuter.push_back(outer);
@@ -6049,6 +6076,20 @@ private:
             observed->heldAnywhere = true;
           else if (!llvm::is_contained(observed->held, loan.root.field))
             observed->held.push_back(loan.root.field);
+        }
+        if (loan.root.kind == RootKind::Global && ends != Ends::Nothing) {
+          if (const clang::VarDecl *global = globalOf(loan); global == nullptr)
+            observed->anyGlobal = true;
+          else if (const std::pair<const clang::VarDecl *, MemberFacts::Change>
+                       change{global,
+                              {.object = loan,
+                               .ends = told,
+                               .empty = {},
+                               .byOwn = false,
+                               .type = type,
+                               .direct = false}};
+                   !llvm::is_contained(observed->globals, change))
+            observed->globals.push_back(change);
         }
         if (loan.root.kind == RootKind::This && !loan.root.beyond)
           if (const MemberFacts::Change change{.object = loan,
@@ -7586,6 +7627,22 @@ private:
     return facts.has_value() &&
            !llvm::is_contained(facts->stored,
                                argument.parameter->getFunctionScopeIndex());
+  }
+
+  /// Amendment 250: a member function of a container that is given a number has
+  /// no place for its address (`counts.try_emplace(name, row.count)`).
+  [[nodiscard]] bool numberFor(const Call &call,
+                               const Call::Argument &argument) {
+    const clang::QualType type = argument.expression->getType();
+    if (!type->isArithmeticType() && !type->isEnumeralType())
+      return false;
+    const clang::CXXRecordDecl *into =
+        call.object == nullptr || call.method == nullptr ||
+                !isLibrary(*call.method)
+            ? nullptr
+            : objectType(call)->getAsCXXRecordDecl();
+    return into != nullptr && !kinds.erased(objectType(call)) &&
+           !kinds.mayPointAt(*into, type);
   }
 
   /// Amendment 64: what a function of the program refers to by a parameter
@@ -9507,8 +9564,10 @@ private:
   }
 
   /// Amendment 129: what the function that `call` calls returns a borrow of,
-  /// by the names of its body, if the unit has it.
-  [[nodiscard]] std::optional<Value> resultOf(const Call &call) {
+  /// by the names of its body, if every file that calls it has that, or if the
+  /// unit does (`anywhere`).
+  [[nodiscard]] std::optional<Value> resultOf(const Call &call,
+                                              bool anywhere = false) {
     if (call.callee == nullptr || isLibrary(*call.callee) ||
         llvm::isa<clang::CXXConstructorDecl>(call.callee))
       return std::nullopt;
@@ -9519,7 +9578,7 @@ private:
       return lambda == nullptr || lambda == writtenAs ? std::nullopt
                                                       : returnsInside(*lambda);
     }
-    if (!showsBody(*call.callee))
+    if (!showsBody(*call.callee) && (!anywhere || overridden(*call.callee)))
       return std::nullopt;
     const std::optional<MemberFacts> facts = factsOf(*call.callee);
     return facts.has_value() ? std::optional(facts->result) : std::nullopt;
@@ -9584,10 +9643,13 @@ private:
       llvm::append_range(operators, pattern->specializations());
     else
       operators.push_back(lambda.getCallOperator());
+    // (An instance with no body is one that a call was not resolved to: the
+    // others of `overloaded{…}` fit better.)
+    llvm::erase_if(operators, [](const clang::FunctionDecl *each) {
+      return !each->hasBody();
+    });
     Value value;
     for (const clang::FunctionDecl *each : operators) {
-      if (!each->hasBody())
-        return found->second;
       const MemberFacts facts =
           CxxFlow(ast, kinds, *each, *each->getBody(), &lambda, report).facts();
       if (!facts.known)
@@ -10334,25 +10396,12 @@ private:
               const std::string &what, const clang::NamedDecl *by,
               const clang::Expr *expression, clang::QualType type,
               bool adapted = false) {
-    if (objects.reference && globalBase(expression)) {
-      // RFC 0046 §4: a global of shareable type is used in place.
-      // One that is not `thread_local` is `thread-share` where it is
-      // declared, unless it is shareable.
-      const clang::VarDecl *global = globalOf(expression);
-      if (kinds.threadRules && global != nullptr &&
-          (kinds.shareable(global->getType()) ||
-           global->getTLSKind() == clang::VarDecl::TLS_None))
-        return;
-      error(at, rule::OwnerPath,
-            what + " is a global, which every function can reach, and " +
-                called(by) + " may change what it owns",
-            at,
-            "move the 'thread_local' into a local, change the local and move "
-            "it back ('auto local = std::move(global); ...; global = "
-            "std::move(local);'), or pass the object as a parameter "
-            "instead");
+    // RFC 0046 §4: a global of shareable type is used in place. One that is not
+    // `thread_local` is `thread-share` where it is declared, unless it is
+    // shareable. (Amendment 249: what a call changes of a `thread_local` ends
+    // borrows, or waits.)
+    if (objects.reference && globalBase(expression))
       return;
-    }
     // RFC 0047 §5.2 (W): through a pointer kept in memory or a shared
     // pointer, only an aliased object is changed, or a library one that
     // holds no storage that changes type in place.
@@ -16092,6 +16141,179 @@ private:
                });
   }
 
+  /// Amendment 249: `given` points into a global in which storage changes type
+  /// in place: a variant's, or a string's, if it may write there.
+  [[nodiscard]] bool switchesBelow(const Loan &loan, const clang::Expr &given) {
+    const clang::VarDecl *global = globalOf(loan);
+    if (loan.depth != 0 && global != nullptr &&
+        kinds.switchesInPlace(global->getType()))
+      return true;
+    const clang::QualType type =
+        given.isGLValue() ? ast.getLValueReferenceType(given.getType())
+                          : given.getType();
+    llvm::SmallVector<clang::QualType, 4> named;
+    return loan.depth != 0 &&
+           (global == nullptr ||
+            kinds.switchesAny(global->getType(), /*strings=*/true)) &&
+           kinds.namedBy(type, named) &&
+           llvm::any_of(named, [](clang::QualType each) {
+             return each->isCharType() && !each.isConstQualified();
+           });
+  }
+
+  /// Amendment 249: `loan` is of what `*this`, or a parameter, refers to, which
+  /// a `thread_local` of the unit may be or hold, and in which storage changes
+  /// type in place.
+  [[nodiscard]] bool mayBeThreads(const Loan &loan) {
+    if (kinds.threads.empty() || loan.root.beyond ||
+        (loan.root.kind != RootKind::This && loan.root.kind != RootKind::Var))
+      return false;
+    clang::QualType type;
+    if (loan.root.kind == RootKind::This) {
+      const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&enclosing());
+      if (method == nullptr || method->isStatic() ||
+          llvm::isa<clang::CXXConstructorDecl, clang::CXXDestructorDecl>(
+              method))
+        return false;
+      type = ast.getCanonicalTagType(method->getParent());
+    } else {
+      const clang::VarDecl *variable = loan.root.variable();
+      if (!llvm::isa_and_nonnull<clang::ParmVarDecl>(variable) ||
+          !CxxKinds::pointerLike(variable->getType()))
+        return false;
+      type = variable->getType()->getPointeeType();
+    }
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    if (record == nullptr ||
+        !kinds.threads.contains(record->getCanonicalDecl()))
+      return false;
+    return loan.root.field == nullptr ||
+           kinds.switchesInPlace(loan.root.field->getType());
+  }
+
+  /// And code that may change any global runs: the borrows into that end.
+  void endsThreads(Flow &flow, clang::SourceLocation at,
+                   const clang::NamedDecl *by) {
+    if (kinds.threads.empty())
+      return;
+    Value changed;
+    for (const auto &[variable, borrow] : flow.borrows)
+      if (borrow.end.why == End::Why::None)
+        for (Loan loan : borrow.loans)
+          if (loan.depth != 0 && mayBeThreads(loan)) {
+            loan.depth = 0;
+            changed.add(loan);
+          }
+    // (It is no change of the object that this function makes.)
+    const llvm::SaveAndRestore<decltype(observed)> unseen(observed, nullptr);
+    if (!changed.loans.empty())
+      invalidate(flow, changed, Ends::Into, End::Why::Called, at, by);
+  }
+
+  /// Amendment 249: `call` runs what changes a global that something it is
+  /// given points into: the ones that `known` says, or any. True for an error.
+  bool globalChanged(const Flow &flow, const Call &call,
+                     const std::optional<MemberFacts> &known) {
+    const bool library = call.callee != nullptr && isLibrary(*call.callee);
+    const bool runs = call.object != nullptr && call.method != nullptr &&
+                      call.method->getOverloadedOperator() == clang::OO_Call &&
+                      erasesOne(objectType(call));
+    // (`one = std::move(f);`)
+    if (library && !runs && !known.has_value())
+      return false;
+    const auto changed = [&](const clang::Expr &given, const Value &value) {
+      for (const Loan &loan : value.loans) {
+        const bool held = !known.has_value() && mayBeThreads(loan);
+        if (loan.root.kind != RootKind::Global && !held)
+          continue;
+        if (!known.has_value()) {
+          // (What it is given waits, if it is released (`waitsFor`); storage
+          // that changes type in place does not.)
+          const bool itself = runs && &given == call.object;
+          if (!held && !ofThread(loan))
+            continue;
+          if ((!held || loan.depth == 0) && !itself &&
+              !switchesBelow(loan, given))
+            continue;
+          std::string named = sourceOf(given, ast);
+          if (llvm::StringRef(named).starts_with("this->"))
+            named.erase(0, llvm::StringRef("this->").size());
+          std::string where = nameOf(loan.root);
+          if (where == "'" + named + "'")
+            where.clear();
+          std::string advice;
+          if (held)
+            advice = "a 'thread_local' is, or holds, such an object, which "
+                     "any function may change: ";
+          if (!itself)
+            advice += "pass a copy; or give the function the object that it "
+                      "changes as a parameter";
+          else if (loan.depth == 0)
+            advice += "call a copy ('auto run = " + named + "; run(...);')";
+          else
+            advice += "copy " + nameOf(loan.root) +
+                      " into a local and call what that holds";
+          error(call.at, rule::CallAlias,
+                itself ? "'" + named + "' is called where it is kept" +
+                             (where.empty() ? where : ", in " + where) +
+                             ", and what it runs may store another callable "
+                             "there"
+                       : called(call.callee) + " may change " +
+                             nameOf(loan.root) + ", and " + spell(&given, ast) +
+                             " points into storage there that is used again "
+                             "for another type",
+                given.getExprLoc(), advice);
+          return true;
+        }
+        for (const auto &[global, change] : known->globals)
+          // (Or all of it: `median(work)`, whose body fills `work`.)
+          if (const bool whole = loan.depth == change.object.depth &&
+                                 &given != call.object &&
+                                 change.ends != Ends::Nothing &&
+                                 kinds.holdsOwners(given.getType());
+              loan.root.overlaps(change.object.root) &&
+              (whole || ended(loan, change.object, change.ends))) {
+            error(call.at, rule::CallAlias,
+                  called(call.callee) + " may change the global '" +
+                      global->getNameAsString() + "', which " +
+                      spell(&given, ast) +
+                      (whole ? " is, or is a part of" : " points into"),
+                  given.getExprLoc(),
+                  "pass a copy, or a key to look it up with; or give the "
+                  "function the object that it changes as a parameter");
+            return true;
+          }
+      }
+      return false;
+    };
+    for (const Call::Argument &argument : call.arguments) {
+      const clang::Expr *given = argument.expression;
+      const clang::QualType type = given->getType();
+      const bool names = argument.parameter != nullptr &&
+                         argument.parameter->getType()->isReferenceType() &&
+                         given->isGLValue() && !kinds.pureView(type);
+      const bool borrows = type->isPointerType() || kinds.tracked(type);
+      if (!names && !borrows &&
+          (argument.parameter == nullptr ||
+           !kinds.pureView(argument.parameter->getType())))
+        continue;
+      Value reached;
+      if (borrows && !names)
+        reached = points(flow, given);
+      else
+        reached = names ? object(flow, given) : object(flow, given).inside();
+      if (changed(*given, reached))
+        return true;
+    }
+    // (And what a view that is called on borrows: `Ref{rows[0]}.size()`.)
+    return call.object != nullptr && (!library || !known.has_value()) &&
+           (changed(*call.object, object(flow, call.object)) ||
+            (!library && kinds.tracked(objectType(call)) &&
+             changed(*call.object, call.object->getType()->isPointerType()
+                                       ? viewOf(flow, points(flow, call.object))
+                                       : points(flow, call.object))));
+  }
+
   /// RFC 0043 §5's rule, and the callable a library function is given.
   /// True for an error.
   bool alias(const Flow &flow, const Call &call, const Value *target,
@@ -16330,6 +16552,7 @@ private:
     };
     if (callables(/*below=*/false))
       return true;
+
     // Amendment 165: what the views in an argument lead to.
     const auto ledTo = [&](const Passed &each) {
       if (each.place.isNull())
@@ -23371,11 +23594,37 @@ private:
     }
   }
 
+  /// Amendment 250: `statement` computes a number, or calls a function whose
+  /// body returns nothing that it was given (the name of a state, from a
+  /// table): what it is computed from is not in it.
+  [[nodiscard]] bool leavesOperands(const clang::Stmt *statement) {
+    const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+    if (expression == nullptr)
+      return false;
+    if (expression->isPRValue() && (expression->getType()->isArithmeticType() ||
+                                    expression->getType()->isEnumeralType()))
+      return true;
+    if (!llvm::isa<clang::CallExpr>(expression))
+      return false;
+    const Call call = describe(*expression);
+    if (call.callee == nullptr || isLibrary(*call.callee) ||
+        call.object != nullptr)
+      return false;
+    const std::optional<Value> made = resultOf(call, /*anywhere=*/true);
+    return made.has_value() && made->loans.empty() &&
+           llvm::all_of(call.arguments, [&](const Call::Argument &argument) {
+             const clang::QualType given = argument.expression->getType();
+             return argument.parameter != nullptr && !kinds.tracked(given) &&
+                    !kinds.holdsErased(given) && !leadsToHolders(given) &&
+                    !CxxKinds::anyCallable(given);
+           });
+  }
+
   /// What an expression of a lambda's body names, through the locals of the
   /// body it is computed from.
   void storedFrom(const clang::Stmt *statement, ViewStored &stored,
                   llvm::SmallPtrSetImpl<const clang::VarDecl *> &seen) {
-    if (statement == nullptr)
+    if (statement == nullptr || leavesOperands(statement))
       return;
     if (const auto *access = llvm::dyn_cast<clang::MemberExpr>(statement))
       if (const auto *member =
@@ -23528,7 +23777,7 @@ private:
       llvm::SmallVector<const clang::Expr *, 4> kept;
       for (const Call::Argument &argument : call.arguments) {
         given.push_back(argument.expression);
-        if (!keptNowhere(call, argument))
+        if (!keptNowhere(call, argument) && !numberFor(call, argument))
           kept.push_back(argument.expression);
       }
       if (call.object != nullptr &&
@@ -27769,7 +28018,15 @@ private:
         !keptReported && !onlyKept && !itself &&
         kinds.tracked(objectType(call)) && outside(target)) {
       keepsGiven(flow, target, takenElse, objectType(call));
-      if (global(call.object) && !takenElse.loans.empty())
+      // (Amendment 249: for what a parameter that is kept gives, the callers
+      // answer.)
+      const bool ends = llvm::any_of(takenElse.loans, [&](const Loan &loan) {
+        const auto *given =
+            llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
+        return given == nullptr || !loan.root.beyond || !ownLocal(*given) ||
+               !keeps(given);
+      });
+      if (global(call.object) && ends)
         error(call.at, rule::Escape,
               "a borrow is stored in the global " + spell(call.object, ast) +
                   ", which outlives every function",
@@ -28106,15 +28363,12 @@ private:
     // specification allows (X-A4).
     // RFC 0053 §4 (D3): but a library function given a callable, or the
     // library's callable itself, calls it with the rest.
+    const bool givesCallable =
+        llvm::any_of(call.arguments, [](const Call::Argument &argument) {
+          return isCallable(argument.expression->getType());
+        });
     const bool givenCallable =
-        llvm::any_of(call.arguments,
-                     [](const Call::Argument &argument) {
-                       const clang::QualType given =
-                           argument.expression->getType();
-                       return CxxKinds::anyCallable(given) ||
-                              given->isFunctionPointerType() ||
-                              given->isFunctionType();
-                     }) ||
+        givesCallable ||
         (call.method != nullptr && call.object != nullptr &&
          call.method->getOverloadedOperator() == clang::OO_Call &&
          !standardFunction(call, "reaches") &&
@@ -28123,27 +28377,40 @@ private:
     // global: a function or constructor it wrote, a call through a pointer
     // to a function, a library function that is given a callable or makes,
     // copies or destroys objects whose class the program wrote.
+    const bool runsOther =
+        call.callee != nullptr && !onlyCopies(*call.callee) &&
+        (!isLibrary(*call.callee) || (givenCallable && !givesCallable) ||
+         rangeOfProgram(call) ||
+         (!onlyReaches(call) && !onlyMovesObjects(call) &&
+          ((call.object != nullptr && kinds.runsProgram(objectType(call))) ||
+           llvm::any_of(call.arguments, [&](const Call::Argument &a) {
+             const clang::QualType given = a.expression->getType();
+             return kinds.runsProgram(given) ||
+                    (changesElements(call) && kinds.leadsToProgram(given));
+           }))));
     const bool program =
         call.callee == nullptr
             ? !constructs
-            : !onlyCopies(*call.callee) &&
-                  (!isLibrary(*call.callee) || givenCallable ||
-                   rangeOfProgram(call) ||
-                   (!onlyReaches(call) && !onlyMovesObjects(call) &&
-                    ((call.object != nullptr &&
-                      kinds.runsProgram(objectType(call))) ||
-                     llvm::any_of(call.arguments, [&](const Call::Argument &a) {
-                       const clang::QualType given = a.expression->getType();
-                       return kinds.runsProgram(given) ||
-                              (changesElements(call) &&
-                               kinds.leadsToProgram(given));
-                     }))));
+            : runsOther || (givesCallable && !onlyCopies(*call.callee));
     const bool changes =
         program && (call.callee == nullptr || !onlyLooks(*call.callee));
-    if (changes)
-      changesGlobals(flow, call.at, call.callee);
-    if (emit)
-      waitsFor(flow, call, changes);
+    if (changes || emit) {
+      const std::optional<MemberFacts> known =
+          call.callee != nullptr && isLibrary(*call.callee) && runsOther
+              ? std::nullopt
+              : knownGlobals(call);
+      if (changes && !conflicts && !starts &&
+          globalChanged(flow, call, known)) {
+        // (What it ends is not reported again.)
+        conflicts = true;
+        if (observed != nullptr)
+          observed->anyGlobal = true;
+      } else if (changes) {
+        changesGlobals(flow, call.at, call.callee, known);
+      }
+      if (emit)
+        waitsFor(flow, call, changes, known);
+    }
     const bool made = constructorChanges(call, constructs);
     const bool runsViews = !constructs && mayRunNamed(call);
     if (observed != nullptr && !observed->runs &&
@@ -28534,12 +28801,24 @@ private:
 
   /// Amendment 5: `call` is given a borrow into what an aliased object owns,
   /// and runs, or its other arguments do, what no rule follows.
-  void waitsFor(const Flow &flow, const Call &call, bool runs) {
+  /// Amendment 249: or into a `thread_local`, or is given one, which what it
+  /// runs may change, unless its body, `known`, does not.
+  void waitsFor(const Flow &flow, const Call &call, bool runs,
+                const std::optional<MemberFacts> &known) {
     if (!runs &&
         llvm::none_of(call.arguments, [&](const Call::Argument &argument) {
           return runsProgram(argument.expression);
         }))
       return;
+    const auto ofGlobal = [&](const Value &value) {
+      return runs && llvm::any_of(value.loans, [&](const Loan &loan) {
+               return ofThread(loan) &&
+                      (!known.has_value() ||
+                       llvm::any_of(known->globals, [&](const auto &each) {
+                         return loan.root.overlaps(each.second.object.root);
+                       }));
+             });
+    };
     for (const Call::Argument &argument : call.arguments) {
       const clang::QualType type = argument.parameter != nullptr
                                        ? argument.parameter->getType()
@@ -28547,7 +28826,7 @@ private:
       if (!kinds.tracked(type) || kinds.refersToAliased(type))
         continue;
       if (const Value given = held(flow, type, argument.expression);
-          inAliasedObject(given.loans, given.reference))
+          inAliasedObject(given.loans, given.reference) || ofGlobal(given))
         waits(type);
     }
     if (call.object == nullptr ||
@@ -28558,7 +28837,7 @@ private:
     if (type.isNull() || CxxKinds::aliased(type->getAsCXXRecordDecl()))
       return;
     const Value object = this->object(flow, call.object);
-    if (inAliasedObject(object.loans, object.reference))
+    if (inAliasedObject(object.loans, object.reference) || ofGlobal(object))
       waits(ast.getLValueReferenceType(type));
     if (kinds.tracked(type) && !kinds.refersToAliased(type))
       if (const Value given = points(flow, call.object);
@@ -28585,13 +28864,100 @@ private:
     });
   }
 
+  /// A value of `type` may be called.
+  [[nodiscard]] static bool isCallable(clang::QualType type) {
+    return CxxKinds::anyCallable(type) || type->isFunctionPointerType() ||
+           type->isFunctionType();
+  }
+
+  /// The global that `loan` is of, if it is known which.
+  [[nodiscard]] static const clang::VarDecl *globalOf(const Loan &loan) {
+    return loan.root.kind == RootKind::Global
+               ? static_cast<const clang::VarDecl *>(loan.root.base)
+               : nullptr;
+  }
+
+  /// Nothing that the program wrote runs in a constructor that it did not
+  /// write.
+  [[nodiscard]] bool writesNoCode(const clang::CXXConstructorDecl &made) {
+    const clang::CXXRecordDecl *of = made.getParent();
+    return !kinds.runsProgram(ast.getCanonicalTagType(of)) &&
+           llvm::none_of(of->fields(), [&](const clang::FieldDecl *field) {
+             return field->hasInClassInitializer() &&
+                    runsProgram(field->getInClassInitializer());
+           });
+  }
+
+  /// Amendment 249: what the function that `call` calls does, if the unit has
+  /// its body and that says which globals it changes.
+  [[nodiscard]] std::optional<MemberFacts> knownGlobals(const Call &call) {
+    const clang::FunctionDecl *callee = call.callee;
+    if (callee == nullptr || overridden(*callee) ||
+        llvm::isa<clang::CXXDestructorDecl>(callee) ||
+        // (What it is given by value ends when it returns.)
+        llvm::any_of(callee->parameters(),
+                     [&](const clang::ParmVarDecl *parameter) {
+                       return kinds.endsInProgram(parameter->getType());
+                     }))
+      return std::nullopt;
+    std::optional<MemberFacts> facts;
+    // (A function of the library's that is given lambdas of this function.)
+    if (isLibrary(*callee)) {
+      for (const Call::Argument &argument : call.arguments) {
+        if (!isCallable(argument.expression->getType()))
+          continue;
+        const clang::LambdaExpr *lambda = lambdaOf(argument.expression);
+        const MemberFacts *known = lambda == nullptr || lambda == writtenAs
+                                       ? nullptr
+                                       : factsOf(*lambda);
+        if (known == nullptr || known->anyGlobal || known->runs)
+          return std::nullopt;
+        if (!facts.has_value()) {
+          facts = *known;
+          continue;
+        }
+        facts->globals.append(known->globals);
+      }
+      return facts;
+    }
+    if (const auto *made = llvm::dyn_cast<clang::CXXConstructorDecl>(callee);
+        made != nullptr && made->isDefaulted() && writesNoCode(*made)) {
+      facts.emplace().known = true;
+    } else if (const auto *method =
+                   llvm::dyn_cast<clang::CXXMethodDecl>(callee);
+               method != nullptr && method->getParent()->isLambda()) {
+      const clang::LambdaExpr *lambda =
+          call.object == nullptr ? nullptr : lambdaOf(call.object);
+      if (const MemberFacts *known = lambda == nullptr || lambda == writtenAs
+                                         ? nullptr
+                                         : factsOf(*lambda))
+        facts = *known;
+    } else {
+      facts = factsOf(*callee);
+    }
+    if (facts.has_value() && (facts->anyGlobal || facts->runs))
+      facts.reset();
+    return facts;
+  }
+
   /// RFC 0053 §7 (D6): code of the program runs, which may change any
-  /// global.
+  /// global; `known`: only those that it says.
   void changesGlobals(Flow &flow, clang::SourceLocation at,
-                      const clang::NamedDecl *by) {
-    Value globals;
-    globals.loans.push_back({.root = {.kind = RootKind::Global}, .depth = 0});
-    invalidate(flow, globals, Ends::Into, End::Why::Called, at, by);
+                      const clang::NamedDecl *by,
+                      const std::optional<MemberFacts> &known = std::nullopt) {
+    if (known.has_value()) {
+      for (const auto &[global, change] : known->globals) {
+        Value changed;
+        changed.loans.push_back(change.object);
+        invalidate(flow, changed, change.ends, End::Why::Called, at, by,
+                   /*with=*/nullptr, /*only=*/nullptr, change.type);
+      }
+    } else {
+      Value globals;
+      globals.loans.push_back({.root = {.kind = RootKind::Global}, .depth = 0});
+      invalidate(flow, globals, Ends::Into, End::Why::Called, at, by);
+      endsThreads(flow, at, by);
+    }
     for (auto &[variable, borrow] : flow.borrows)
       borrow.crossed =
           borrow.crossed || (borrow.end.why == End::Why::None &&
@@ -29385,7 +29751,7 @@ private:
         !kinds.tracked(argument.expression->getType()) ||
         llvm::isa<clang::CXXConstructorDecl>(call.callee))
       return std::nullopt;
-    const std::optional<MemberFacts> facts =
+    std::optional<MemberFacts> facts =
         call.object != nullptr ? factsOf(call) : factsOf(*call.callee);
     if (!facts.has_value() ||
         !llvm::is_contained(facts->copied,
@@ -31532,6 +31898,15 @@ private:
     if (runs == nullptr)
       return;
     const std::optional<MemberFacts> facts = factsOf(*runs);
+    // (Amendment 249.)
+    if (llvm::any_of(list.inits(), [&](const clang::Expr *each) {
+          const auto *used = llvm::dyn_cast<clang::CXXDefaultInitExpr>(each);
+          return used != nullptr && runsProgram(used->getExpr());
+        }))
+      changesGlobals(flow, list.getBeginLoc(), runs,
+                     facts.has_value() && !facts->anyGlobal && !facts->runs
+                         ? facts
+                         : std::nullopt);
     if (facts.has_value() && !facts->runs && !facts->changesHeld)
       return;
     for (const clang::Expr *given : list.inits()) {

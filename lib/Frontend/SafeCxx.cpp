@@ -2554,6 +2554,34 @@ private:
   }
 };
 
+/// RFC 0053, amendment 249: finds the `thread_local` variables of the program.
+class ThreadLocals final : public clang::RecursiveASTVisitor<ThreadLocals> {
+public:
+  ThreadLocals(const clang::ASTContext &ast, CxxKinds &kinds)
+      : ast(ast), kinds(kinds) {}
+
+  // NOLINTNEXTLINE(readability-identifier-naming)
+  bool TraverseDecl(clang::Decl *decl) {
+    if (decl != nullptr && !llvm::isa<clang::TranslationUnitDecl>(decl) &&
+        ast.getSourceManager().isInSystemHeader(decl->getLocation()))
+      return true;
+    return RecursiveASTVisitor::TraverseDecl(decl);
+  }
+  // NOLINTNEXTLINE(readability-identifier-naming)
+  [[nodiscard]] static bool shouldVisitTemplateInstantiations() { return true; }
+  // NOLINTNEXTLINE(readability-identifier-naming)
+  bool VisitVarDecl(clang::VarDecl *variable) {
+    if (variable->getTLSKind() != clang::VarDecl::TLS_None &&
+        !variable->getType()->isDependentType())
+      kinds.addThreads(variable->getType());
+    return true;
+  }
+
+private:
+  const clang::ASTContext &ast;
+  CxxKinds &kinds;
+};
+
 /// §1: the functions the unit defines in its own files, and the lambdas
 /// and instantiations among them.
 class CxxUnit final : public clang::RecursiveASTVisitor<CxxUnit> {
@@ -2568,6 +2596,7 @@ public:
       return isSafe(function) || (surveying && surveyed(function));
     };
     kinds.fixes = bounds.fixes;
+    ThreadLocals(ast, kinds).TraverseDecl(ast.getTranslationUnitDecl());
   }
 
   /// RFC 0046, amendment 62: the lambdas that a call gives a function whose

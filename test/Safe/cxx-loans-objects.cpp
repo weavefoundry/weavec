@@ -92,7 +92,7 @@ static V &get() { thread_local V v = std::string(48, 'x'); return v; }
 void hole() {
   const std::string &s = std::get<std::string>(get());
   get() = K;
-  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into a global, which the call to 'get' may change [weavec-safe:stale-borrow]}}
+  std::cout << "s = " << s << "\n"; // expected-error {{'s' points into the global 'v', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
 }
 } // namespace t07_static_local_getter
 

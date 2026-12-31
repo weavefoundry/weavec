@@ -4573,7 +4573,27 @@ struct Scanner {
 
 #### Globals
 
-Any function of your program may change a global that is not `const`. A borrow into one ends at every call of your own code. That includes calls you do not see, such as a destructor, or a comparator that the library runs. A `static` local and a `thread_local` count as globals here.
+Any function of your program may change a global that is not `const`. A borrow into one ends at every call of your own code. That includes calls you do not see, such as a destructor, or a comparator that the library runs. A `static` local and a `thread_local` count as globals here. Where the file has the body of the function that is called, only the globals that the body changes count.
+
+```cpp rejected
+thread_local std::vector<std::string> names;
+void add(const std::string &name) { names.push_back(name); }
+std::size_t first() {
+  const std::string &name = names[0];
+  add("x");
+  return name.size();
+}
+```
+
+```cpp accepted
+thread_local std::vector<std::string> names;
+void add(const std::string &name) { names.push_back(name); }
+std::size_t first() {
+  const std::string name = names[0];  // a copy
+  add("x");
+  return name.size();
+}
+```
 
 #### Classes with `mutable` members
 
@@ -5258,6 +5278,47 @@ void press() {
 }
 ```
 
+#### Globals that a function changes
+
+A function that changes a global is not given a borrow into it, nor the global itself:
+
+```cpp rejected
+thread_local std::vector<std::string> names;
+void rename(const std::string &name) {
+  names.clear();
+  names.push_back(name);
+}
+void keep_first() { rename(names[0]); }
+```
+
+```cpp accepted
+thread_local std::vector<std::string> names;
+void rename(const std::string &name) {
+  names.clear();
+  names.push_back(name);
+}
+void keep_first() { rename(std::string(names[0])); }
+```
+
+A callback that a `thread_local` keeps may store another callback in its own place while it runs. Call a copy:
+
+```cpp rejected
+thread_local std::vector<std::function<void()>> handlers;
+void fire() {
+  for (const auto &handler : handlers) handler();
+}
+```
+
+```cpp accepted
+thread_local std::vector<std::function<void()>> handlers;
+void fire() {
+  const auto now = handlers;
+  for (const auto &handler : now) handler();
+}
+```
+
+The same holds in the member functions of a class that has a `thread_local` object, and for a `std::variant` there: copy or move out what you use before you call a function that may change it.
+
 #### Two callables that share an object
 
 A function that is given two callables may give one what the other returned. It takes them to be apart. So one does not change what the other returns a view of:
@@ -5687,6 +5748,8 @@ thread_local std::vector<std::string> Log;
 const std::vector<int> Primes{2, 3, 5};
 static std::atomic<int> Requests{0};
 ```
+
+You use a `thread_local` in place, by its name or through a function that returns it, as in `static Registry &local() { thread_local Registry r; return r; }`.
 
 A `const` global may hold views, such as `std::string_view`, if they come from string literals or from other globals:
 

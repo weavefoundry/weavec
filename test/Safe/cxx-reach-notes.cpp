@@ -69,9 +69,15 @@ R made() {
   // CHECK-NEXT: cxx-reach-notes.cpp:[[@LINE+1]]:{{[0-9]+}}: note: return what owns its data, or take 'x' as a parameter so that the caller keeps it
   return R{&x};
 }
-const char &firstOf(const std::string &a, const std::string &b) { return a[0]; }
-void e8(std::string &x, std::string &y) {
-  const char &r = firstOf(x, y);
+// (What overrides it may return the other one.)
+struct Picker {
+  virtual ~Picker() = default;
+  virtual const char &firstOf(const std::string &a, const std::string &b) const {
+    return a[0];
+  }
+};
+void e8(const Picker &by, std::string &x, std::string &y) {
+  const char &r = by.firstOf(x, y);
   y.append("z");
   // CHECK: cxx-reach-notes.cpp:[[@LINE+2]]:{{[0-9]+}}: error: 'r' points into 'y', which 'append' may have changed [weavec-safe:stale-borrow]
   // CHECK-NEXT: cxx-reach-notes.cpp:{{[0-9]+}}:{{[0-9]+}}: note: fix (likely): declare it 'const std::string &a WEAVEC_LIFETIMEBOUND'; every return of 'firstOf' gives 'a'
