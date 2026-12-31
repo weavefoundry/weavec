@@ -812,6 +812,7 @@ void list_remove(struct list *l, struct node *n) {
 - After that assignment `n` owns its block. Free it, store it somewhere else, or return it as `struct node *WEAVEC_OWNED`. The compiler tells you if you forget.
 - The last node leaves in the same way: `n = l->tail; l->tail = n->prev; if (l->tail) l->tail->next = NULL; else l->head = NULL; free(n);`.
 - To move a node to the front, as an LRU cache does, take it out and then prepend it in the same way as above.
+- Another node goes in front of `at` in the same way: `n->next = at; n->prev = at->prev; if (at->prev) at->prev->next = n; else l->head = n; at->prev = n;`. The compiler adds the test that the place really had `at`.
 - A `static void detach(struct list *l, struct node *n)` may take the node out and do nothing more. The node is then its caller's, to free or to attach again. If other files call the function, let it return the node as `struct node *WEAVEC_OWNED`.
 
 The links may be in a struct of their own (`n->link.next`), and a node may leave while you walk the list:

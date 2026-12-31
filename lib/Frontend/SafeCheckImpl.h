@@ -633,6 +633,21 @@ public:
     return firsts.contains(&assign);
   }
 
+  /// Amendment 264: a node that goes in front of another, `n->next = at;
+  /// if (at->prev) at->prev->next = n; else l->head = n;`: what the stores of
+  /// `n` go with.
+  struct Before {
+    /// `n->next = at`, and whether it stands before the stores.
+    const clang::BinaryOperator *link = nullptr;
+    /// `at->prev`, which the function reads somewhere.
+    clang::MemberExpr *back = nullptr;
+    bool first = false;
+  };
+  /// Of `P = n;`, or of the link itself; with no link for any other.
+  [[nodiscard]] Before before(const clang::BinaryOperator &assign) const {
+    return inserted.lookup(&assign);
+  }
+
   /// Whether an assignment takes `node` out as the last of its list.
   [[nodiscard]] bool wasLast(const clang::VarDecl &node) const {
     return ends.contains(&node);
@@ -648,9 +663,16 @@ private:
     std::vector<std::pair<Way, Way>> ways;
     /// What locals and places are given, and calls.
     std::vector<const clang::Expr *> given;
+    std::vector<const clang::CompoundStmt *> lists;
+    /// `n->prev`, of a local or a parameter `n`: no owner.
+    llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 4> backs;
   };
   void findLast(const Parts &parts, const clang::ASTContext &ast);
   void findFirst(const Parts &parts, const clang::ASTContext &ast);
+  void findBefore(const clang::CompoundStmt &list, const Parts &parts,
+                  const clang::ASTContext &ast);
+
+  llvm::SmallDenseMap<const clang::BinaryOperator *, Before, 4> inserted;
 
   llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 2>
       closing;
@@ -925,8 +947,9 @@ using RunFunction = std::pair<const clang::FunctionDecl *, ZeroArguments>;
 /// may move, release or replace an owner, itself or through what it calls.
 struct OwnerChanges {
   std::map<unsigned, OwnerMembers> parameters;
-  /// Amendment 249: those below which it may store an owner.
-  std::set<unsigned> fills;
+  /// Amendment 249: those below which it may store an owner, and what is in
+  /// the blocks that it may store there, by the types (null: anything).
+  std::map<unsigned, std::set<const clang::Type *>> fills;
   /// Amendment 250: those of them where it does through a local that points to
   /// an owner (`*p = n;`), which may be null before.
   std::set<unsigned> refills;
@@ -1050,6 +1073,15 @@ struct OwnerSummaries {
   /// names (`n->link.previous`).
   DeclMap<std::pair<const clang::FunctionDecl *, unsigned>, OwnerMembers>
       touchedWithin;
+  /// What the functions that a function of the file runs write: members by
+  /// their names, and whole structs (amendment 263).
+  struct Writes {
+    llvm::SmallPtrSet<const clang::FieldDecl *, 8> members;
+    llvm::SmallPtrSet<const clang::RecordDecl *, 4> records;
+    /// One runs what is not seen here.
+    bool unseen = false;
+  };
+  DeclMap<const clang::FunctionDecl *, Writes> writes;
   /// The members that a function of the file indexes, found when first asked
   /// for (amendment 104).
   std::optional<DeclSet<const clang::ValueDecl *>> indexed;

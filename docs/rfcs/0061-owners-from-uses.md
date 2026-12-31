@@ -711,6 +711,21 @@ written by hand.
     fixer from writing `WEAVEC_OWNED`, took `upper` for such a sibling.
     Returning the parameter counts as giving it on, as a store or a call does.
     Test: `test/Driver/safe-fix-functions-given.c`.
+60. **What a failed test says of a tag.** Evidence E9 of RFC 0054 reads a
+    union's tag from the tests that the reads of its members are under. It knew
+    `if (e->kind == TEXT) …`, `&&`, `?:` and the labels of a `switch`; a program
+    that says the same with an `else`, or with `if (e->kind != TEXT) return 0;`
+    before the read, got a note without a fix. A test now counts on both of its
+    sides: `!=` and `!`, the right operand of `||`, the third operand of `?:`,
+    an `else`, and the statements after an `if` whose branch leaves (by
+    `return`, `break`, `continue`, `goto` or a function that does not return).
+    Where a test excludes a value of an enumeration and one other is left, the
+    read is for that one. `a == X || a == Y` says both. A tag that is assigned
+    between the test and the read ends what the test said. What stands after a
+    test that leaves, or on the other side of one, may be under a test of
+    something else (`if (e->state != OPEN) return;`): it says nothing where a
+    direct test names another field, or where another member's reads name the
+    value. Test: `test/Safe/fix-tagged-else.c`.
 
 ## Measured gates
 

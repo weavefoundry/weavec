@@ -1215,6 +1215,21 @@ Replacements::Replacements(const clang::Stmt *body,
         test != nullptr && test->getElse() != nullptr)
       parts.ways.emplace_back(assignmentsIn(test->getThen()),
                               assignmentsIn(test->getElse()));
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each))
+      if (const clang::MemberExpr *in = nodeMember(*member);
+          in == member && member->getType()->isPointerType() &&
+          !hasAnnotation(annotationsOf(member->getType(), ast),
+                         OwnedAnnotation) &&
+          clang::ASTContext::hasSameUnqualifiedType(
+              member->getType()->getPointeeType(),
+              member->getBase()->getType()->getPointeeType()) &&
+          llvm::isa<clang::DeclRefExpr>(
+              member->getBase()->IgnoreParenImpCasts()))
+        if (const clang::VarDecl *node = variableRead(*member->getBase()))
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          parts.backs[node] = const_cast<clang::MemberExpr *>(member);
+    if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(each))
+      parts.lists.push_back(list);
     if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(each))
       for (std::size_t i = 0; i < list->size(); ++i)
         if (const auto *test =
@@ -1307,6 +1322,8 @@ Replacements::Replacements(const clang::Stmt *body,
   }
   findLast(parts, ast);
   findFirst(parts, ast);
+  for (const clang::CompoundStmt *list : parts.lists)
+    findBefore(*list, parts, ast);
 }
 
 /// Whether `value` is null, or what `p->head = p->tail = NULL` gives.
@@ -1331,6 +1348,122 @@ static bool ownsPlace(const clang::Expr &place, const clang::ASTContext &ast) {
           variableRead(*bare) == nullptr) &&
          place.getType()->isPointerType() &&
          hasAnnotation(annotationsOf(place.getType(), ast), OwnedAnnotation);
+}
+
+namespace {
+/// What a statement is for `n->next = at; … P = n;` (amendment 264).
+enum class Puts : std::uint8_t {
+  /// It assigns other places, and calls nothing.
+  Nothing,
+  /// Each way through it has one `P = n`, and is as quiet otherwise.
+  Once,
+  /// Anything else.
+  Other,
+};
+} // namespace
+
+/// `found`: the stores `P = node` in `statement`, each to an owner that is no
+/// local, and no link of `node` or `next`.
+// NOLINTNEXTLINE(misc-no-recursion)
+static Puts putsNode(const clang::Stmt *statement, const clang::VarDecl &node,
+                     const clang::VarDecl &next, const clang::ASTContext &ast,
+                     std::vector<const clang::BinaryOperator *> &found) {
+  if (statement == nullptr || llvm::isa<clang::NullStmt>(statement))
+    return Puts::Nothing;
+  if (const auto *test = llvm::dyn_cast<clang::IfStmt>(statement)) {
+    if (test->getInit() != nullptr || test->getConditionVariable() != nullptr ||
+        test->getCond()->HasSideEffects(ast))
+      return Puts::Other;
+    const Puts then = putsNode(test->getThen(), node, next, ast, found);
+    return putsNode(test->getElse(), node, next, ast, found) == then
+               ? then
+               : Puts::Other;
+  }
+  if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(statement)) {
+    Puts all = Puts::Nothing;
+    for (const clang::Stmt *each : list->body()) {
+      const Puts one = putsNode(each, node, next, ast, found);
+      if (one == Puts::Other || (one == Puts::Once && all == Puts::Once))
+        return Puts::Other;
+      all = std::max(all, one);
+    }
+    return all;
+  }
+  if (const auto *made = llvm::dyn_cast<clang::DeclStmt>(statement))
+    return llvm::all_of(made->decls(),
+                        [&](const clang::Decl *each) {
+                          const auto *local =
+                              llvm::dyn_cast<clang::VarDecl>(each);
+                          return local != nullptr &&
+                                 local->getType()->isScalarType() &&
+                                 (local->getInit() == nullptr ||
+                                  !local->getInit()->HasSideEffects(ast));
+                        })
+               ? Puts::Nothing
+               : Puts::Other;
+  const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+  if (assign == nullptr || !assign->isAssignmentOp() ||
+      assign->getLHS()->HasSideEffects(ast) ||
+      assign->getRHS()->HasSideEffects(ast))
+    return Puts::Other;
+  const clang::Expr *place = assign->getLHS()->IgnoreParens();
+  const clang::VarDecl *local = variableNamed(*place);
+  if (local == &node || local == &next)
+    return Puts::Other;
+  if (assign->getOpcode() != clang::BO_Assign ||
+      variableRead(*assign->getRHS()) != &node ||
+      (!llvm::isa<clang::UnaryOperator>(place) && !ownsPlace(*place, ast)))
+    return Puts::Nothing;
+  if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(place))
+    if (const clang::MemberExpr *in = nodeMember(*member);
+        in != nullptr &&
+        llvm::is_contained({&node, &next}, variableRead(*in->getBase())))
+      return Puts::Other;
+  found.push_back(assign);
+  return Puts::Once;
+}
+
+void Replacements::findBefore(const clang::CompoundStmt &list,
+                              const Parts &parts,
+                              const clang::ASTContext &ast) {
+  const std::vector<const clang::Stmt *> body(list.body_begin(),
+                                              list.body_end());
+  for (std::size_t i = 0; i < body.size(); ++i) {
+    const auto *link = llvm::dyn_cast<clang::BinaryOperator>(body[i]);
+    const auto *member =
+        link == nullptr || link->getOpcode() != clang::BO_Assign
+            ? nullptr
+            : llvm::dyn_cast<clang::MemberExpr>(link->getLHS()->IgnoreParens());
+    const clang::MemberExpr *in =
+        member == nullptr ? nullptr : nodeMember(*member);
+    if (in == nullptr || !ownerLink(*member->getMemberDecl(), ast))
+      continue;
+    const clang::VarDecl *node = variableRead(*in->getBase());
+    const clang::VarDecl *next = variableRead(*link->getRHS());
+    clang::MemberExpr *back =
+        next == nullptr ? nullptr : parts.backs.lookup(next);
+    if (node == nullptr || back == nullptr || node == next)
+      continue;
+    std::vector<const clang::BinaryOperator *> stores;
+    const auto look = [&](bool first) {
+      stores.clear();
+      Puts found = Puts::Nothing;
+      for (std::size_t k = i; found == Puts::Nothing;) {
+        if (first ? ++k == body.size() : k-- == 0)
+          break;
+        found = putsNode(body[k], *node, *next, ast, stores);
+      }
+      if (found != Puts::Once)
+        return false;
+      const Before before{.link = link, .back = back, .first = first};
+      inserted[link] = before;
+      for (const clang::BinaryOperator *store : stores)
+        inserted[store] = before;
+      return true;
+    };
+    if (!look(/*first=*/true))
+      look(/*first=*/false);
+  }
 }
 
 void Replacements::findFirst(const Parts &parts, const clang::ASTContext &ast) {
@@ -1508,6 +1641,10 @@ clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
   clang::Expr *value = throughCasts(assign.getRHS());
   if (replaced.puts(assign))
     return replaced.linkOf(variableRead(*value));
+  // (`n->next = at; at->prev->next = n;`: `at` was there.)
+  if (const Replacements::Before before = replaced.before(assign);
+      before.link != nullptr && before.link != &assign)
+    return before.back;
   // (`struct node *next = n->next; … l->head = next;`)
   if (auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
     if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl()))

@@ -2935,9 +2935,13 @@ public:
         marks.takes(op->getRHS());
       // (Before the marks below: the text of the left side is the program's.)
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus) {
-        if (clang::MemberExpr *link = unlinkedBy(*op, replaced, ast))
+        clang::MemberExpr *link = unlinkedBy(*op, replaced, ast);
+        // (`n->next = rest; if (n->prev) n->prev->next = n; else l->head = n;`:
+        // whether `rest` was there, ownership knows.)
+        const bool either = replaced.before(*op).link != nullptr;
+        if (link != nullptr)
           marks.unlinks(*op, *link);
-        else if (replaced.startsList(*op))
+        if ((link == nullptr || either) && replaced.startsList(*op))
           marks.startsList(*op);
       }
       // RFC 0058 amendment 23. (A member says itself whether it owns.)
@@ -5563,27 +5567,47 @@ namespace {
 struct Guard {
   const clang::FieldDecl *field = nullptr;
   std::vector<std::pair<std::string, std::uint64_t>> values;
+  /// Whether it stands after a test that leaves, or on the other side of one:
+  /// that may be a test of something else than what the union holds.
+  bool derived = false;
 };
 
 class Guards {
 public:
   explicit Guards(clang::ASTContext &ast) : ast(ast) {}
 
-  /// The comparison `base->f == C` (or `C == base->f`) in `condition`, of
-  /// an integer field `f` of `record`, for a struct `base` spelled `text`.
+  /// What `condition` says of an integer field `f` of `record` where it is
+  /// `truth`, for a struct `base` spelled `text`: the values of
+  /// `base->f == C` (or `C == base->f`), and of `base->f != C` where that is
+  /// false. A value that the field does not have goes to `excluded`.
   std::optional<Guard> compared(const clang::Expr *condition,
                                 const clang::RecordDecl &record,
-                                const std::string &text) {
+                                const std::string &text, bool truth = true) {
     condition = condition->IgnoreParenImpCasts();
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(condition);
+        unary != nullptr && unary->getOpcode() == clang::UO_LNot)
+      return compared(unary->getSubExpr(), record, text, !truth);
     const auto *op = llvm::dyn_cast<clang::BinaryOperator>(condition);
     if (op == nullptr)
       return std::nullopt;
-    if (op->getOpcode() == clang::BO_LAnd) {
-      if (auto found = compared(op->getLHS(), record, text))
-        return found;
-      return compared(op->getRHS(), record, text);
+    if (op->getOpcode() == (truth ? clang::BO_LAnd : clang::BO_LOr)) {
+      auto left = compared(op->getLHS(), record, text, truth);
+      auto right = compared(op->getRHS(), record, text, truth);
+      return left ? left : right;
     }
-    if (op->getOpcode() != clang::BO_EQ)
+    // One of two values: `e->kind == NAME || e->kind == TEXT`.
+    if (op->isLogicalOp()) {
+      const std::size_t before = excluded.size();
+      auto left = compared(op->getLHS(), record, text, truth);
+      const auto right = compared(op->getRHS(), record, text, truth);
+      excluded.resize(before);
+      if (!left || !right || left->field != right->field)
+        return std::nullopt;
+      left->values.insert(left->values.end(), right->values.begin(),
+                          right->values.end());
+      return left;
+    }
+    if (!op->isEqualityOp())
       return std::nullopt;
     for (const auto &[side, constant] :
          {std::pair{op->getLHS(), op->getRHS()},
@@ -5592,10 +5616,16 @@ public:
       if (!fieldOf(side, record, text, guard))
         continue;
       clang::Expr::EvalResult result;
-      if (!constant->EvaluateAsInt(result, ast))
+      if (constant->isValueDependent() || !constant->EvaluateAsInt(result, ast))
         continue;
-      guard.values.emplace_back(constantText(*constant, ast),
-                                result.Val.getInt().getZExtValue());
+      if (llvm::is_contained(stored, guard.field))
+        return std::nullopt;
+      const std::uint64_t value = result.Val.getInt().getZExtValue();
+      if ((op->getOpcode() == clang::BO_EQ) != truth) {
+        excluded.emplace_back(guard.field, value);
+        return std::nullopt;
+      }
+      guard.values.emplace_back(constantText(*constant, ast), value);
       return guard;
     }
     return std::nullopt;
@@ -5626,28 +5656,17 @@ public:
   std::optional<Guard> of(const clang::MemberExpr &member,
                           const clang::RecordDecl &record,
                           const std::string &text) {
+    excluded.clear();
+    stored.clear();
     const clang::Stmt *child = &member;
     for (unsigned depth = 0; depth < 64; ++depth) {
       const auto parents = ast.getParents(*child);
-      if (parents.empty())
-        return std::nullopt;
-      const auto *parent = parents[0].get<clang::Stmt>();
+      const auto *parent =
+          parents.empty() ? nullptr : parents[0].get<clang::Stmt>();
       if (parent == nullptr)
-        return std::nullopt;
-      if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(parent);
-          branch != nullptr && branch->getThen() == child)
-        if (auto guard = compared(branch->getCond(), record, text))
-          return guard;
-      if (const auto *choice =
-              llvm::dyn_cast<clang::ConditionalOperator>(parent);
-          choice != nullptr && choice->getTrueExpr() == child)
-        if (auto guard = compared(choice->getCond(), record, text))
-          return guard;
-      if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(parent);
-          both != nullptr && both->getOpcode() == clang::BO_LAnd &&
-          both->getRHS() == child)
-        if (auto guard = compared(both->getLHS(), record, text))
-          return guard;
+        return theOther();
+      if (auto guard = under(*parent, *child, record, text))
+        return guard;
       if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(parent))
         if (const auto *switched = switchOf(*block))
           return labels(*switched, *block, child, record, text);
@@ -5672,6 +5691,114 @@ public:
 
 private:
   clang::ASTContext &ast;
+  /// Of the read that is asked about: the values that its tests exclude, and
+  /// the fields that are assigned between a test and the read.
+  llvm::SmallVector<std::pair<const clang::FieldDecl *, std::uint64_t>, 4>
+      excluded;
+  llvm::SmallVector<const clang::FieldDecl *, 2> stored;
+
+  /// What `parent` tests before `child`, a part of it, runs.
+  std::optional<Guard> under(const clang::Stmt &parent,
+                             const clang::Stmt &child,
+                             const clang::RecordDecl &record,
+                             const std::string &text) {
+    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(&parent)) {
+      if (branch->getThen() == &child)
+        return compared(branch->getCond(), record, text);
+      if (branch->getElse() == &child)
+        return derived(compared(branch->getCond(), record, text, false));
+    } else if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(&parent)) {
+      if (loop->getBody() == &child)
+        return compared(loop->getCond(), record, text);
+    } else if (const auto *choice =
+                   llvm::dyn_cast<clang::ConditionalOperator>(&parent)) {
+      if (choice->getTrueExpr() == &child)
+        return compared(choice->getCond(), record, text);
+      if (choice->getFalseExpr() == &child)
+        return derived(compared(choice->getCond(), record, text, false));
+    } else if (const auto *both =
+                   llvm::dyn_cast<clang::BinaryOperator>(&parent)) {
+      if (both->getOpcode() == clang::BO_LAnd && both->getRHS() == &child)
+        return compared(both->getLHS(), record, text);
+      if (both->getOpcode() == clang::BO_LOr && both->getRHS() == &child)
+        return derived(compared(both->getLHS(), record, text, false));
+    } else if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(&parent);
+               block != nullptr && switchOf(*block) == nullptr) {
+      return derived(afterTests(*block, child, record, text));
+    }
+    return std::nullopt;
+  }
+
+  static std::optional<Guard> derived(std::optional<Guard> guard) {
+    if (guard)
+      guard->derived = true;
+    return guard;
+  }
+
+  /// The tests before `child` in `block` that leave where they fail
+  /// (`if (e->kind != TEXT) return 0;`).
+  std::optional<Guard> afterTests(const clang::CompoundStmt &block,
+                                  const clang::Stmt &child,
+                                  const clang::RecordDecl &record,
+                                  const std::string &text) {
+    llvm::SmallVector<const clang::Stmt *, 8> before;
+    for (const clang::Stmt *each : block.body()) {
+      if (each == &child)
+        break;
+      before.push_back(each);
+    }
+    for (const clang::Stmt *each : llvm::reverse(before)) {
+      if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each)) {
+        Guard to;
+        if (assign->isAssignmentOp() &&
+            fieldOf(assign->getLHS(), record, text, to))
+          stored.push_back(to.field);
+        continue;
+      }
+      const auto *branch = llvm::dyn_cast<clang::IfStmt>(each);
+      if (branch != nullptr && branch->getElse() == nullptr &&
+          leaves(*branch->getThen()))
+        if (auto guard = compared(branch->getCond(), record, text, false))
+          return guard;
+    }
+    return std::nullopt;
+  }
+
+  /// Whether nothing after `statement` runs once it did.
+  static bool leaves(const clang::Stmt &statement) {
+    const clang::Stmt *last = &statement;
+    while (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(last)) {
+      if (block->body_empty())
+        return false;
+      last = block->body_back();
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(last)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      return callee != nullptr && callee->isNoReturn();
+    }
+    return llvm::isa<clang::ReturnStmt, clang::BreakStmt, clang::ContinueStmt,
+                     clang::GotoStmt>(last);
+  }
+
+  /// The one value that an enumeration has beside those that the tests
+  /// exclude (`if (e->kind == TEXT) …; else …`).
+  std::optional<Guard> theOther() {
+    if (excluded.empty())
+      return std::nullopt;
+    Guard guard;
+    guard.field = excluded.front().first;
+    const auto *kinds = guard.field->getType()->getAsEnumDecl();
+    if (kinds == nullptr || (kinds = kinds->getDefinition()) == nullptr)
+      return std::nullopt;
+    for (const clang::EnumConstantDecl *each : kinds->enumerators()) {
+      const std::uint64_t value = each->getInitVal().getZExtValue();
+      if (!llvm::is_contained(excluded, std::pair{guard.field, value}))
+        guard.values.emplace_back(each->getNameAsString(), value);
+    }
+    if (guard.values.size() != 1)
+      return std::nullopt;
+    return derived(guard);
+  }
 
   const clang::SwitchStmt *switchOf(const clang::CompoundStmt &block) {
     const auto parents = ast.getParents(block);
@@ -5911,19 +6038,50 @@ static Evidence gather(const clang::FieldDecl &unionField,
         untested.emplace_back(member, printed(*base->getBase(), *ast));
         return true;
       }
-      if (evidence.tag != nullptr && evidence.tag != guard->field) {
+      if (guard->derived)
+        derived.emplace_back(chosen, *guard);
+      else if (evidence.tag != nullptr && evidence.tag != guard->field)
         evidence.consistent = false;
-        return true;
-      }
+      else
+        add(*chosen, *guard);
+      return true;
+    }
+    void add(const clang::FieldDecl &chosen, const Guard &guard) {
       evidence.known = true;
-      evidence.tag = guard->field;
-      auto &values = evidence.values[chosen];
-      for (const auto &value : guard->values)
+      evidence.tag = guard.field;
+      auto &values = evidence.values[&chosen];
+      for (const auto &value : guard.values)
         if (llvm::none_of(values, [&](const auto &each) {
               return each.second == value.second;
             }))
           values.push_back(value);
-      return true;
+    }
+    /// RFC 0061 amendment 60: the reads after a test that leaves, or on the
+    /// other side of one. They say nothing against what the others say.
+    std::vector<std::pair<const clang::FieldDecl *, Guard>> derived;
+    void addDerived() {
+      if (evidence.tag == nullptr && !derived.empty()) {
+        const clang::FieldDecl *first = derived.front().second.field;
+        if (llvm::any_of(derived, [&](const auto &each) {
+              return each.second.field != first;
+            }))
+          return;
+        evidence.tag = first;
+      }
+      for (const auto &[chosen, guard] : derived)
+        if (evidence.tag == guard.field && !saysAnother(*chosen, guard))
+          add(*chosen, guard);
+    }
+    /// Whether the reads of another member name a value of `guard`.
+    [[nodiscard]] bool saysAnother(const clang::FieldDecl &chosen,
+                                   const Guard &guard) const {
+      return llvm::any_of(evidence.values, [&](const auto &each) {
+        return each.first != &chosen &&
+               llvm::any_of(each.second, [&](const auto &value) {
+                 return llvm::is_contained(
+                     llvm::make_second_range(guard.values), value.second);
+               });
+      });
     }
     // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
   } reads;
@@ -5932,6 +6090,7 @@ static Evidence gather(const clang::FieldDecl &unionField,
   reads.ast = &ast;
   reads.guards = &guards;
   reads.TraverseDecl(ast.getTranslationUnitDecl());
+  reads.addDerived();
   reads.addStored();
   reads.addMade();
   return reads.evidence;

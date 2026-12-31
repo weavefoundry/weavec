@@ -3229,6 +3229,68 @@ conversion agents reported (S7). They override the body.
      body does not agree (it returns a static buffer), the error that follows
      withdraws it. The other way round, the fix was on the pointer's type
      already (amendment 23). Test: `test/Driver/safe-fix-functions-given.c`.
+263. **What is null below an owner, across a call.** A call that is given a
+     struct may change what the struct owns, and what a function leaves in the
+     owners of its parameter is known from its body (amendment 26), for the
+     owners of the struct itself. What a block that it owns has (`a.obj->next`)
+     was taken for unknown after each call, so that a program whose `assemble`
+     makes an object, gives `&a` to the function for each line and frees the
+     object after an error was told that `next` may own a block, though nothing
+     it calls ever assigns that. An owner that was null and is in a block that
+     the struct owns now stays null across a call where neither the function nor
+     any function of the file that it runs assigns, by its name, a member on the
+     way to it, takes the address of one or stores a whole struct that has one,
+     and all that they run is seen: a function of another file, or one that a
+     pointer names, may do anything. Test: `test/Safe/ownership-null-below.c`.
+264. **A node that goes in front of another through its link back.** `n->next =
+     at; n->prev = at->prev; if (at->prev) at->prev->next = n; else l->head = n;
+     at->prev = n;` is how every doubly linked list and every tree with links to
+     its parent and siblings inserts, and it was an error: `at` is a borrow, and
+     nothing said where its block came from. The two statements say it together:
+     the place that `n` goes to is the one that held `at`. The checker finds the
+     pair in one list of statements: a link of a local or a parameter `n` that
+     is given another one, `at`, whose link back the function reads somewhere,
+     and, before or after it, one statement in which each way stores `n` once in
+     an owner that is no local and no link of `n` or `at`. Between the two there
+     is no call, no `return`, no loop, and no assignment of `n` or `at`. Where
+     the link comes first, it has the block from there on, and the store takes
+     it out of the place; where it comes last, the store takes the block out for
+     `at`, as amendment 70 does, and the link is given it. The compiler compares
+     the place with `at` when the program runs, with that amendment's report
+     (`owner-leak`: "'at' is taken out of 'l->head', which owns another block"),
+     so that a wrong `at` stops there. What the block of the place gave up
+     before (`free(l->head->name);`) goes with it. Where `at` is an owner
+     itself, the place has to be empty, which amendment 153 compares. Tests:
+     `test/Safe/ownership-insert-before.c`, `test/Guards/insert-before.c`,
+     `test/Convert/html-document.c`.
+265. **What stands between `n->next = p->next;` and `p->next = n;`.** Until the
+     second assignment two links lead to one block. That harms nothing while
+     nothing is released: `if (n->next) n->next->prev = n;` and `if (p->next)
+     p->next->prev = n;` between them are what a doubly linked list does there.
+     They were errors after a loop that walked `p` to its place, as the same
+     member was named. Now the statements between may name the slot as it is
+     written, and the link that was given its block, as long as nothing was
+     called since; any other expression that names that member is an error
+     still, and so is a slot that has other names (`*at`). Test:
+     `test/Safe/ownership-insert-after.c`.
+266. **What a call stores is of a type.** A function that may release what it is
+     given, and otherwise stores it (`post(bank, txn)`), was followed since
+     amendment 249 only where it stores nothing else. It may store anything that
+     can neither be nor own what the caller's borrow points to: the types of
+     what it stores, and of what those own, say so. So a table of pointers may
+     grow in it (`history = realloc(history, …)`), and a borrow of another
+     transaction stays; one into the table ends. What a function of another file
+     stores, or one that the compiler has no body of, is of any type. Test:
+     `ownership-stored-or-released.c`; `test/Convert/account-books.c`.
+267. **A return under the test that tells the last from the first.** `top =
+     a[0]; last = a[--n]; if (n == 0) return top;` takes the only element out
+     twice, by name; amendment 229 read it where the rest of the function was no
+     loop. The test alone decides it: under it, the two locals have one block,
+     which is given away once, and `last` has none. It is so for the first
+     element, compared with no elements left, and for nothing else: `n == 1`,
+     `a[1]` or a count that was assigned in between stays an error. Tests:
+     `ownership-heap-pop.c`, `test/Guards/heap-pop.c`;
+     `test/Convert/network-events.c`.
 
 ## Measured gates
 

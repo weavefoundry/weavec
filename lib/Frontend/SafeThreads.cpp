@@ -3183,7 +3183,8 @@ void Threads::takesOut(State &state, const clang::BinaryOperator &assign) {
   if (!replacing)
     replacing.emplace(function.getBody(), ast);
   const clang::MemberExpr *link = unlinkedBy(assign, *replacing, ast);
-  if (link == nullptr)
+  // (A node that another goes in front of stays in the list.)
+  if (link == nullptr || replacing->before(assign).link != nullptr)
     return;
   if (const auto behind =
           state.behind.find(variableOf(link->getBase()->IgnoreParenImpCasts()));
