@@ -914,6 +914,20 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
        {"std::next", "std::prev", "std::ranges::next", "std::ranges::prev"})
     EXPECT_TRUE(table.functionIs(name, "steps")) << name;
   EXPECT_FALSE(table.functionIs("std::advance", "steps"));
+  // (Amendment 263.)
+  EXPECT_TRUE(table.functionIs("std::prev", "backward"));
+  EXPECT_TRUE(table.functionIs("std::ranges::prev", "backward"));
+  EXPECT_FALSE(table.functionIs("std::next", "backward"));
+  for (const char *name :
+       {"std::vector", "std::deque", "std::array", "std::span"}) {
+    EXPECT_TRUE(table.classMember(name, "first", "front")) << name;
+    EXPECT_TRUE(table.classMember(name, "last", "back")) << name;
+    EXPECT_TRUE(table.classMember(name, "extent", "size")) << name;
+    EXPECT_TRUE(table.classMember(name, "element", "at")) << name;
+  }
+  EXPECT_TRUE(table.classMember("std::map", "element", "at"));
+  EXPECT_TRUE(table.classMember("std::unordered_map", "element", "at"));
+  EXPECT_FALSE(table.classMember("std::vector", "element", "assign"));
   EXPECT_TRUE(table.classMember("std::span", "heads", "first"));
   EXPECT_TRUE(table.classMember("std::span", "tails", "subspan"));
   std::string error;

@@ -323,7 +323,12 @@
 #   refills (RFC 0053, amendment 192): the function writes its second
 #   argument, a string, without reading what was in it (std::getline). steps:
 #   the function gives an iterator one element after, or before, the one that
-#   it is given, if it is given no count (std::next).
+#   it is given, if it is given no count (std::next). backward: one before
+#   (std::prev).
+#   first(...), last(...), extent(...), element(...) (RFC 0053, amendment
+#   263): the member functions that give the element at index 0, the one at the
+#   last index, how many elements there are, and the element at an index or a
+#   key.
 #   RFC 0052, amendment 17. apart: a pointer that owns an object which
 #   stays where it is when the pointer is moved (std::unique_ptr).
 #   nullable (RFC 0053, amendment 51): an object that converts to false, or
@@ -2146,6 +2151,12 @@ class std::unordered_multiset : starts(begin, cbegin), ends(end, cend), searches
 # library's hardening: libstdc++'s list, and its `std::vector<bool>`.
 class std::list : nonempty(front, back, pop_front, pop_back);
 class std::vector : nonempty(front, back, pop_back), indexes;
+class std::vector : first(front), last(back), extent(size), element(at);
+class std::deque : first(front), last(back), extent(size), element(at);
+class std::array : first(front), last(back), extent(size), element(at);
+class std::span : first(front), last(back), extent(size), element(at);
+class std::map : element(at);
+class std::unordered_map : element(at);
 # (Amendment 31: libc++'s, before its version 20.)
 class std::valarray : indexes;
 # RFC 0045, amendment 30: what no library's hardening checks, so that its code
@@ -2304,9 +2315,9 @@ function std::visit : answers;
 function std::apply : answers;
 function std::getline : refills;
 function std::next : steps;
-function std::prev : steps;
+function std::prev : steps, backward;
 function std::ranges::next : steps;
-function std::ranges::prev : steps;
+function std::ranges::prev : steps, backward;
 function std::basic_ios::tie : keeps;
 function std::basic_ios::init : keeps;
 function std::basic_ostream::basic_ostream : keeps;

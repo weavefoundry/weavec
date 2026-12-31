@@ -995,6 +995,23 @@ toldApart(const clang::Expr &one, const clang::Expr &other,
           const clang::Stmt &at, const clang::FunctionDecl &function,
           const clang::ParentMap &parents, const clang::ASTContext &ast,
           llvm::function_ref<bool(const clang::Stmt *)> leaves);
+/// RFC 0053, amendment 263: whether the places `one` and `other`, which a call
+/// in `function`, of C++, is given, are two, by how they are written and by
+/// what is tested on the way there. `Elements`: of one container, so that
+/// neither is in the other. `position`: whether a class is an iterator. Where
+/// they may be one, `test` gets the test that would tell: `i != j`.
+enum class PlacesApart : std::uint8_t { No, Objects, Elements };
+struct PlaceGiven {
+  const clang::Expr &expression;
+  /// The place is what `expression`, a pointer, points to.
+  bool pointed = false;
+};
+[[nodiscard]] PlacesApart
+placesApart(const PlaceGiven &one, const PlaceGiven &other,
+            const clang::FunctionDecl &function,
+            const clang::ParentMap &parents, const clang::ASTContext &ast,
+            llvm::function_ref<bool(clang::QualType)> position,
+            std::string *test = nullptr);
 /// Those of `zeros` that `function` never changes.
 ZeroArguments keptZeros(const clang::FunctionDecl &function,
                         ZeroArguments zeros, const clang::ASTContext &ast);

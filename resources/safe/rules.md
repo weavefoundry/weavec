@@ -5021,6 +5021,26 @@ void repeat_first(std::vector<std::string> &v) {
 }
 ```
 
+#### Two elements of one container
+
+Two elements that a call is given may be one. A test that they are two is enough: of their indexes, their keys, two iterators, or the addresses of two references. So is a loop whose second counter starts above the first, and `v[i]` beside `v[i + 1]`:
+
+```cpp accepted
+struct Account { std::string owner; long cents = 0; std::vector<std::string> log; };
+void move(Account &from, Account &to, long cents) {
+  from.cents -= cents;
+  to.cents += cents;
+  from.log.push_back("to " + to.owner);
+  to.log.push_back("from " + from.owner);
+}
+bool transfer(std::vector<Account> &all, std::size_t from, std::size_t to, long cents) {
+  if (from == to || from >= all.size() || to >= all.size())
+    return false;
+  move(all[from], all[to], cents);
+  return true;
+}
+```
+
 #### Two members of one struct
 
 The members of a struct of references are apart, as two arguments are. A function that is given one relies on that, so it is checked where the struct is made:

@@ -21,21 +21,32 @@
 // leave, and what a local was started with. It ends at the first statement
 // that may change one of the names.
 //
+// In C++ the two are places: `v[i]`, `*it`, `m[key].rows`, or references (RFC
+// 0053, amendment 263). Each is read as a name and what leads from there to a
+// part, and two places are apart where the first indexes, iterators or keys
+// that may differ do.
+//
 //===----------------------------------------------------------------------===//
 
 #include "SafeCheckImpl.h"
+#include "SafeCxxKinds.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/ParentMap.h"
 #include "clang/AST/Stmt.h"
+#include "clang/AST/StmtCXX.h"
+#include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <cstdint>
 #include <optional>
@@ -45,22 +56,34 @@ namespace weavec::frontend {
 
 namespace {
 
+/// A name: its value, or (of a reference) where its object is.
+struct Name {
+  const clang::Expr *expression = nullptr;
+  bool address = false;
+};
 /// Names, each so many times, and a constant.
 struct Sum {
-  llvm::SmallVector<std::pair<const clang::Expr *, std::int64_t>, 4> terms;
+  llvm::SmallVector<std::pair<Name, std::int64_t>, 4> terms;
   std::int64_t constant = 0;
 };
+
+const core::LibrarySpec &table() {
+  return core::LibrarySpec::shipped();
+}
 
 class Tests {
 public:
   Tests(const clang::FunctionDecl &function, const clang::ParentMap &parents,
         const clang::ASTContext &ast,
-        llvm::function_ref<bool(const clang::Stmt *)> leaves)
-      : function(function), parents(parents), ast(ast), leaves(leaves) {}
+        llvm::function_ref<bool(const clang::Stmt *)> leaves,
+        llvm::function_ref<bool(clang::QualType)> position = nullptr)
+      : function(function), parents(parents), ast(ast), leaves(leaves),
+        position(position), cxx(ast.getLangOpts().CPlusPlus) {}
 
   [[nodiscard]] bool apart(const clang::Expr &one, const clang::Expr &other,
                            const clang::Stmt &at) {
-    if (one.HasSideEffects(ast) || other.HasSideEffects(ast))
+    // (In C++ every call has some: `add` knows the ones that have none.)
+    if (!cxx && (one.HasSideEffects(ast) || other.HasSideEffects(ast)))
       return false;
     if (parted(one, other, at))
       return true;
@@ -70,20 +93,95 @@ public:
     return (whole != &one || part != &other) && parted(*whole, *part, at);
   }
 
+  /// An index or a key: `last`, the last index of that container; the first
+  /// where both are null.
+  struct Index {
+    const clang::Expr *written = nullptr;
+    const clang::Expr *last = nullptr;
+  };
+  [[nodiscard]] bool indexes(const Index &one, const Index &other,
+                             const clang::Stmt &at) {
+    if (one.written != nullptr && other.written != nullptr)
+      return apart(*one.written, *other.written, at);
+    first = {};
+    second = {};
+    const auto sum = [&](Sum &into, const Index &index) {
+      if (index.last != nullptr) {
+        add(into, {.expression = index.last}, 1);
+        into.constant = -1;
+      }
+      return index.written == nullptr || add(into, *index.written, 1);
+    };
+    return sum(first, one) && sum(second, other) && settled(at);
+  }
+
+  /// Whether a test of the two would tell something, by what is in them.
+  [[nodiscard]] bool comparable(const clang::Expr &one,
+                                const clang::Expr &other) {
+    Sum left;
+    Sum right;
+    if (!add(left, one, 1) || !add(right, other, 1))
+      return false;
+    const Sum both = less(left, right);
+    return !both.terms.empty() &&
+           llvm::all_of(both.terms,
+                        [&](const auto &term) { return steady(term.first); });
+  }
+
+  /// Whether the objects that two references name are two.
+  [[nodiscard]] bool objects(const clang::Expr &one, const clang::Expr &other,
+                             const clang::Stmt &at) {
+    first = {};
+    second = {};
+    add(first, {.expression = &one, .address = true}, 1);
+    add(second, {.expression = &other, .address = true}, 1);
+    return settled(at);
+  }
+
+  /// Whether what is written in `value`, which declared `variable`, means the
+  /// same at `at`.
+  [[nodiscard]] bool standsFor(const clang::VarDecl &variable,
+                               llvm::ArrayRef<const clang::Expr *> values,
+                               const clang::Stmt &at) {
+    between = {};
+    for (const clang::Expr *value : values)
+      if (!add(between, *value, 1))
+        return false;
+    llvm::erase_if(between.terms,
+                   [](const auto &term) { return term.first.address; });
+    return llvm::all_of(between.terms,
+                        [&](const auto &term) { return steady(term.first); }) &&
+           lasts(variable, at);
+  }
+
 private:
   [[nodiscard]] bool parted(const clang::Expr &one, const clang::Expr &other,
                             const clang::Stmt &at) {
     first = {};
     second = {};
-    if (!add(first, one, 1) || !add(second, other, 1))
-      return false;
+    return add(first, one, 1) && add(second, other, 1) && settled(at);
+  }
+  [[nodiscard]] bool settled(const clang::Stmt &at) {
     between = less(first, second);
     if (between.terms.empty())
       return between.constant != 0;
-    return llvm::all_of(
-               between.terms,
-               [&](const auto &term) { return steady(*term.first); }) &&
-           told(at);
+    if (!llvm::all_of(between.terms,
+                      [&](const auto &term) { return steady(term.first); }))
+      return false;
+    const llvm::SaveAndRestore<bool> both(
+        exchangeable, between.terms.size() == 2 && between.constant == 0 &&
+                          between.terms[0].second == -between.terms[1].second);
+    return told(at);
+  }
+
+  /// Whether `call` is `std::swap(x, y)` with `use` as one of the two.
+  static bool swaps(const clang::CallExpr &call, const clang::Expr &use) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    return callee != nullptr && isLibrary(*callee) && call.getNumArgs() == 2 &&
+           table().functionIs(CxxKinds::qualifiedName(*callee), "swaps") &&
+           llvm::any_of(call.arguments(), [&](const clang::Expr *each) {
+             return same(each, &use);
+           });
   }
 
   /// What the local pointer `named` was made with, if it still is that at
@@ -98,15 +196,16 @@ private:
             : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
     Sum value;
     if (variable == nullptr || variable->getInit() == nullptr ||
-        !steady(*reference) || variable->getInit()->HasSideEffects(ast) ||
+        !steady({.expression = reference}) ||
+        (!cxx && variable->getInit()->HasSideEffects(ast)) ||
         !add(value, *variable->getInit(), 1) ||
         !llvm::all_of(value.terms,
-                      [&](const auto &term) { return steady(*term.first); }))
+                      [&](const auto &term) { return steady(term.first); }))
       return &named;
     between = std::move(value);
     const bool stays = lasts(*variable, at);
     between = {};
-    add(between, reference, 1);
+    add(between, {.expression = reference}, 1);
     return stays && lasts(*variable, at) ? variable->getInit() : &named;
   }
 
@@ -146,6 +245,9 @@ private:
     bool above = false;
   };
 
+  static bool same(const Name &a, const Name &b) {
+    return a.address == b.address && same(a.expression, b.expression);
+  }
   /// Whether `a` and `b` are one name, as written.
   static bool same(const clang::Expr *a, const clang::Expr *b) {
     a = a->IgnoreParenImpCasts();
@@ -157,13 +259,15 @@ private:
                  other->getMemberDecl()->getCanonicalDecl() &&
              same(member->getBase(), other->getBase());
     }
+    if (llvm::isa<clang::CXXThisExpr>(a))
+      return llvm::isa<clang::CXXThisExpr>(b);
     const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(a);
     const auto *other = llvm::dyn_cast<clang::DeclRefExpr>(b);
     return named != nullptr && other != nullptr &&
            named->getDecl() == other->getDecl();
   }
 
-  static void add(Sum &sum, const clang::Expr *name, std::int64_t times) {
+  static void add(Sum &sum, const Name &name, std::int64_t times) {
     for (auto &[known, count] : sum.terms)
       if (same(known, name)) {
         count += times;
@@ -180,12 +284,31 @@ private:
     return a;
   }
 
+  /// `e` without its parentheses and, in C++, what makes a copy of it.
+  static const clang::Expr *plain(const clang::Expr *e) {
+    for (;;) {
+      e = e->IgnoreParens();
+      const auto *copy = llvm::dyn_cast<clang::CXXConstructExpr>(e);
+      if (const auto *made = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(e))
+        e = made->getSubExpr();
+      else if (const auto *bound =
+                   llvm::dyn_cast<clang::CXXBindTemporaryExpr>(e))
+        e = bound->getSubExpr();
+      else if (const auto *cleanups =
+                   llvm::dyn_cast<clang::ExprWithCleanups>(e))
+        e = cleanups->getSubExpr();
+      else if (copy != nullptr && copy->getNumArgs() == 1 &&
+               copy->getConstructor()->isCopyOrMoveConstructor())
+        e = copy->getArg(0);
+      else
+        return e;
+    }
+  }
   /// `e` without its parentheses and the casts that keep its value: null if
   /// one does not.
   [[nodiscard]] const clang::Expr *bare(const clang::Expr *e) const {
-    for (e = e->IgnoreParens();
-         const auto *cast = llvm::dyn_cast<clang::CastExpr>(e);
-         e = cast->getSubExpr()->IgnoreParens()) {
+    for (e = plain(e); const auto *cast = llvm::dyn_cast<clang::CastExpr>(e);
+         e = plain(cast->getSubExpr())) {
       const clang::QualType to = cast->getType();
       const clang::QualType from = cast->getSubExpr()->getType();
       const bool numbers = to->isIntegerType() && from->isIntegerType() &&
@@ -219,6 +342,12 @@ private:
     }
     if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
         address != nullptr && address->getOpcode() == clang::UO_AddrOf) {
+      if (const auto *object = llvm::dyn_cast<clang::DeclRefExpr>(
+              address->getSubExpr()->IgnoreParens());
+          object != nullptr && cxx) {
+        add(sum, {.expression = object, .address = true}, times);
+        return true;
+      }
       const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(
           address->getSubExpr()->IgnoreParens());
       return element != nullptr && add(sum, *element->getBase(), times) &&
@@ -232,16 +361,67 @@ private:
              add(sum, *binary->getLHS(), times) &&
              add(sum, *binary->getRHS(),
                  binary->getOpcode() == clang::BO_Add ? times : -times);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e))
+      return addCall(sum, *call, times);
     if (!llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(e))
       return false;
-    add(sum, e, times);
+    add(sum, {.expression = e}, times);
     return true;
+  }
+  /// The same of `std::next(it)`, `it + 2`, `v.size()`.
+  [[nodiscard]] bool addCall(Sum &sum, const clang::CallExpr &call,
+                             std::int64_t times) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (callee == nullptr || !isLibrary(*callee))
+      return false;
+    const auto isPosition = [&](const clang::Expr &given) {
+      return given.getType()->isPointerType() ||
+             (position && position(given.getType()));
+    };
+    if (const auto *step = llvm::dyn_cast<clang::CXXOperatorCallExpr>(&call))
+      return (step->getOperator() == clang::OO_Plus ||
+              step->getOperator() == clang::OO_Minus) &&
+             step->getNumArgs() == 2 && isPosition(*step->getArg(0)) &&
+             step->getArg(1)->getType()->isIntegerType() &&
+             add(sum, *step->getArg(0), times) &&
+             add(sum, *step->getArg(1),
+                 step->getOperator() == clang::OO_Plus ? times : -times);
+    if (const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call)) {
+      const clang::Expr *object = member->getImplicitObjectArgument();
+      if (call.getNumArgs() != 0 || object == nullptr ||
+          !CxxKinds::memberIs(*member->getMethodDecl(), object->getType(),
+                              "extent"))
+        return false;
+      object = object->IgnoreParenImpCasts();
+      if (!llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(object))
+        return false;
+      add(sum, {.expression = object}, times);
+      return true;
+    }
+    const std::string name = CxxKinds::qualifiedName(*callee);
+    if (!table().functionIs(name, "steps") || call.getNumArgs() == 0 ||
+        !isPosition(*call.getArg(0)))
+      return false;
+    const std::int64_t way =
+        table().functionIs(name, "backward") ? -times : times;
+    const bool counted = call.getNumArgs() > 1 &&
+                         !llvm::isa<clang::CXXDefaultArgExpr>(call.getArg(1));
+    if (!counted)
+      sum.constant += way;
+    return add(sum, *call.getArg(0), times) &&
+           (!counted || (call.getArg(1)->getType()->isIntegerType() &&
+                         add(sum, *call.getArg(1), way)));
   }
 
   /// Whether `name` is a local variable whose address nothing takes, or a
   /// member that is reached from one.
-  [[nodiscard]] bool steady(const clang::Expr &name) const {
-    const clang::Expr *e = name.IgnoreParenImpCasts();
+  [[nodiscard]] bool steady(const Name &name) const {
+    // (A reference is to one object as long as it is there.)
+    if (name.address)
+      return true;
+    const clang::Expr *e = name.expression->IgnoreParenImpCasts();
+    if (cxx)
+      return onlyRead(*e);
     while (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e))
       e = member->getBase()->IgnoreParenImpCasts();
     const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e);
@@ -263,11 +443,88 @@ private:
     return !taken;
   }
 
+  /// Whether the name `e`, in C++, is a local number, pointer, iterator or
+  /// string that nothing changes but what is written as a change of it.
+  [[nodiscard]] bool onlyRead(const clang::Expr &e) const {
+    const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(&e);
+    const auto *variable =
+        named == nullptr ? nullptr
+                         : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+    if (variable == nullptr || !variable->hasLocalStorage() ||
+        named->refersToEnclosingVariableOrCapture())
+      return false;
+    const clang::QualType type = variable->getType();
+    const bool text = isText(type);
+    if (type->isReferenceType()
+            ? !text || !type->getPointeeType().isConstQualified()
+            : !text && !type->isIntegerType() && !type->isPointerType() &&
+                  !(position && position(type)))
+      return false;
+    bool all = true;
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(each);
+      all = all && (use == nullptr || use->getDecl() != variable ||
+                    use->getType().isConstQualified() || readsOrSteps(*use));
+    });
+    return all;
+  }
+  static bool isText(clang::QualType type) {
+    const clang::CXXRecordDecl *record =
+        type.getNonReferenceType()->getAsCXXRecordDecl();
+    return record != nullptr &&
+           table().classMember(CxxKinds::qualifiedName(*record), "strings",
+                               "c_str");
+  }
+  [[nodiscard]] bool readsOrSteps(const clang::DeclRefExpr &use) const {
+    // (Another function's code, which may run at any time.)
+    if (use.refersToEnclosingVariableOrCapture())
+      return false;
+    const clang::Expr *at = &use;
+    const clang::Stmt *up = parents.getParent(at);
+    while (const auto *paren = llvm::dyn_cast_or_null<clang::ParenExpr>(up)) {
+      at = paren;
+      up = parents.getParent(up);
+    }
+    if (up == nullptr)
+      return false;
+    if (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(up))
+      return cast->getCastKind() == clang::CK_LValueToRValue ||
+             (cast->getCastKind() == clang::CK_NoOp &&
+              cast->getType().isConstQualified());
+    // (`std::swap(x, y)`, which `changes` knows.)
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(up);
+        call != nullptr && swaps(*call, use))
+      return true;
+    return changedBy(*up) == at;
+  }
+  /// What `statement` assigns to or steps, by an operator.
+  static const clang::Expr *changedBy(const clang::Stmt &statement) {
+    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(&statement))
+      return assign->isAssignmentOp() ? assign->getLHS() : nullptr;
+    if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(&statement))
+      return step->isIncrementDecrementOp() ? step->getSubExpr() : nullptr;
+    const auto *call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(&statement);
+    return call != nullptr && call->getNumArgs() != 0 &&
+                   (call->isAssignmentOp() ||
+                    call->getOperator() == clang::OO_PlusPlus ||
+                    call->getOperator() == clang::OO_MinusMinus)
+               ? call->getArg(0)
+               : nullptr;
+  }
+
   /// Whether `statement` may give one of the names another value.
   [[nodiscard]] bool changes(const clang::Stmt *statement) const {
     bool found = false;
     if (statement != nullptr)
       forEachStatement(statement, [&](const clang::Stmt *each) {
+        // (`if (x == y) return; if (…) std::swap(x, y);`: they are two still.)
+        if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+            call != nullptr && cxx && exchangeable &&
+            llvm::all_of(between.terms, [&](const auto &term) {
+              return !term.first.address &&
+                     swaps(*call, *term.first.expression);
+            }))
+          return;
         found = found || llvm::any_of(between.terms, [&](const auto &term) {
                   return changes(*each, term.first);
                 });
@@ -276,18 +533,23 @@ private:
   }
 
   [[nodiscard]] bool changes(const clang::Stmt &statement,
-                             const clang::Expr *name) const {
-    const clang::Expr *assigned = nullptr;
-    if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(&statement);
-        assign != nullptr && assign->isAssignmentOp())
-      assigned = assign->getLHS();
-    if (const auto *step = llvm::dyn_cast<clang::UnaryOperator>(&statement);
-        step != nullptr && step->isIncrementDecrementOp())
-      assigned = step->getSubExpr();
+                             const Name &changed) const {
+    const clang::Expr *name = changed.expression;
+    const clang::Expr *assigned =
+        changed.address ? nullptr : changedBy(statement);
     // (Another program part, or a jump into the middle.)
     if (llvm::isa<clang::AsmStmt, clang::LabelStmt>(statement))
       return true;
     const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement);
+    // (What the caller's string is, a call may change through another name.)
+    if (call != nullptr && !changed.address &&
+        name->IgnoreParenImpCasts()->getType()->isRecordType() &&
+        isText(name->IgnoreParenImpCasts()->getType()) &&
+        (call->getDirectCallee() == nullptr ||
+         !isLibrary(*call->getDirectCallee())))
+      return true;
+    if (call != nullptr && cxx && !changed.address && swaps(*call, *name))
+      return true;
     const auto *declared = llvm::dyn_cast<clang::DeclStmt>(&statement);
     for (const clang::Expr *e = name->IgnoreParenImpCasts(); e != nullptr;) {
       const auto *member = llvm::dyn_cast<clang::MemberExpr>(e);
@@ -369,7 +631,7 @@ private:
                               const clang::Expr &left, const clang::Expr &right,
                               bool truth) const {
     if (!clang::BinaryOperator::isComparisonOp(op) || op == clang::BO_Cmp ||
-        left.HasSideEffects(ast) || right.HasSideEffects(ast))
+        (!cxx && (left.HasSideEffects(ast) || right.HasSideEffects(ast))))
       return false;
     if (!truth)
       op = clang::BinaryOperator::negateComparisonOp(op);
@@ -381,7 +643,10 @@ private:
     if (op == clang::BO_NE)
       return parts(sum, {.below = true, .zero = false, .above = true});
     // A sum may wrap, unless both indexes are elements' and so are the names.
-    const auto small = [](const Sum &index) { return index.constant <= 0; };
+    // (Nor does `i + 1`, where a loop counts while that is below something.)
+    const auto small = [&](const Sum &index) {
+      return index.constant <= ahead;
+    };
     const bool wraps = left.getType()->isUnsignedIntegerType() &&
                        (one.constant < 0 || other.constant < 0);
     if ((sum.constant != 0 || between.constant != 0) &&
@@ -397,10 +662,24 @@ private:
   [[nodiscard]] bool says(const clang::Expr *condition, bool truth) const {
     if (condition == nullptr)
       return false;
-    const clang::Expr *e = condition->IgnoreParenImpCasts();
+    const clang::Expr *e = plain(condition->IgnoreParenImpCasts());
+    e = plain(e->IgnoreParenImpCasts());
     if (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(e))
       return negated->getOpcode() == clang::UO_LNot &&
              says(negated->getSubExpr(), !truth);
+    // (`a != b`, of iterators or strings, is `!(a == b)` since C++20.)
+    if (const auto *written =
+            llvm::dyn_cast<clang::CXXRewrittenBinaryOperator>(e)) {
+      const auto parts = written->getDecomposedForm();
+      return isValue(parts.LHS->getType()) &&
+             compared(parts.Opcode, *parts.LHS, *parts.RHS, truth);
+    }
+    if (const auto *call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(e))
+      return call->isComparisonOp() && call->getNumArgs() == 2 &&
+             isValue(call->getArg(0)->getType()) &&
+             compared(clang::BinaryOperator::getOverloadedOpcode(
+                          call->getOperator()),
+                      *call->getArg(0), *call->getArg(1), truth);
     const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e);
     if (binary == nullptr)
       return false;
@@ -412,6 +691,12 @@ private:
     }
     return compared(binary->getOpcode(), *binary->getLHS(), *binary->getRHS(),
                     truth);
+  }
+
+  /// Whether two objects of `type` that are not equal are not one.
+  [[nodiscard]] bool isValue(clang::QualType type) const {
+    return type->isPointerType() || isText(type) ||
+           (position && position(type));
   }
 
   static bool mentions(const clang::Expr &value,
@@ -431,10 +716,10 @@ private:
     if (value == nullptr || mentions(*value, variable))
       return false;
     for (const auto &[name, times] : between.terms)
-      if (const auto *named =
-              llvm::dyn_cast<clang::DeclRefExpr>(name->IgnoreParenImpCasts());
-          named != nullptr && named->getDecl() == variable)
-        return compared(op, *name, *value, /*truth=*/true);
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
+              name.expression->IgnoreParenImpCasts());
+          named != nullptr && named->getDecl() == variable && !name.address)
+        return compared(op, *name.expression, *value, /*truth=*/true);
     return false;
   }
 
@@ -465,12 +750,23 @@ private:
   /// `for (j = i + 1; j < n; j++)`: `j` is `i + 1` or more, unless the loop
   /// does something else to one of the names.
   [[nodiscard]] bool counts(const clang::ForStmt &loop) const {
-    const auto *step =
-        llvm::dyn_cast_or_null<clang::UnaryOperator>(loop.getInc());
-    const auto *counter = step == nullptr || !step->isIncrementOp()
-                              ? nullptr
-                              : llvm::dyn_cast<clang::DeclRefExpr>(
-                                    step->getSubExpr()->IgnoreParens());
+    const clang::Expr *inc = loop.getInc() == nullptr
+                                 ? nullptr
+                                 : plain(loop.getInc()->IgnoreParenImpCasts());
+    const auto *step = llvm::dyn_cast_or_null<clang::UnaryOperator>(inc);
+    const auto *next = llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(inc);
+    const bool steps =
+        (step != nullptr && step->isIncrementOp()) ||
+        (next != nullptr && next->getOperator() == clang::OO_PlusPlus);
+    const auto *counter = !steps ? nullptr
+                                 : llvm::dyn_cast<clang::DeclRefExpr>(
+                                       changedBy(*inc)->IgnoreParens());
+    // (An iterator does not go past the end that it is compared with.)
+    if (next != nullptr && counter != nullptr && loop.getCond() != nullptr &&
+        position && position(counter->getType()))
+      return comparesFirst(*loop.getCond(), *counter) &&
+             !changes(loop.getCond()) && !changes(loop.getBody()) &&
+             started(loop.getInit(), clang::BO_GE);
     const auto *until = loop.getCond() == nullptr
                             ? nullptr
                             : llvm::dyn_cast<clang::BinaryOperator>(
@@ -479,11 +775,35 @@ private:
     while (until != nullptr && until->getOpcode() == clang::BO_LAnd)
       until = llvm::dyn_cast<clang::BinaryOperator>(
           until->getLHS()->IgnoreParenImpCasts());
+    // (`i + 1 < n` too.)
+    Sum below;
     if (counter == nullptr || until == nullptr ||
-        until->getOpcode() != clang::BO_LT || !same(until->getLHS(), counter) ||
+        until->getOpcode() != clang::BO_LT ||
+        !add(below, *until->getLHS(), 1) || below.terms.size() != 1 ||
+        below.constant < 0 || below.terms.front().second != 1 ||
+        !same(below.terms.front().first, {.expression = counter}) ||
         changes(loop.getCond()) || changes(loop.getBody()))
       return false;
+    const llvm::SaveAndRestore<std::int64_t> further(ahead, below.constant);
     return started(loop.getInit(), clang::BO_GE);
+  }
+
+  /// `it != v.end()`, first in `condition`.
+  static bool comparesFirst(const clang::Expr &condition,
+                            const clang::DeclRefExpr &counter) {
+    const clang::Expr *e = plain(condition.IgnoreParenImpCasts());
+    e = e->IgnoreParenImpCasts();
+    if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(e))
+      return both->getOpcode() == clang::BO_LAnd &&
+             comparesFirst(*both->getLHS(), counter);
+    if (const auto *written =
+            llvm::dyn_cast<clang::CXXRewrittenBinaryOperator>(e)) {
+      const auto parts = written->getDecomposedForm();
+      return parts.Opcode == clang::BO_NE && same(parts.LHS, &counter);
+    }
+    const auto *call = llvm::dyn_cast<clang::CXXOperatorCallExpr>(e);
+    return call != nullptr && call->getOperator() == clang::OO_ExclaimEqual &&
+           call->getNumArgs() == 2 && same(call->getArg(0), &counter);
   }
 
   /// Whether something on the way to `at` says so.
@@ -502,8 +822,9 @@ private:
   /// to go on.
   [[nodiscard]] std::optional<bool> within(const clang::Stmt &inner,
                                            const clang::Stmt &outer) const {
-    // (Another way there.)
-    if (llvm::isa<clang::LabelStmt, clang::SwitchCase>(outer))
+    // (Another way there, or code that runs later.)
+    if (llvm::isa<clang::LabelStmt, clang::SwitchCase, clang::LambdaExpr>(
+            outer))
       return false;
     if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(&outer)) {
       const auto *const end = llvm::find(block->body(), &inner);
@@ -534,10 +855,22 @@ private:
         return true;
       return std::nullopt;
     };
-    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(&outer))
-      return &inner == branch->getCond()
-                 ? std::nullopt
-                 : after(branch->getCond(), &inner == branch->getThen());
+    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(&outer)) {
+      if (&inner == branch->getInit())
+        return std::nullopt;
+      if (&inner != branch->getCond())
+        if (const std::optional<bool> answer =
+                after(branch->getCond(), &inner == branch->getThen()))
+          return answer;
+      // (`if (auto next = std::next(it); next != l.end())`)
+      if (branch->getInit() == nullptr)
+        return std::nullopt;
+      if (started(branch->getInit(), clang::BO_EQ))
+        return true;
+      if (changes(branch->getInit()))
+        return false;
+      return std::nullopt;
+    }
     if (const auto *chosen = llvm::dyn_cast<clang::ConditionalOperator>(&outer))
       return &inner == chosen->getCond()
                  ? std::nullopt
@@ -563,6 +896,13 @@ private:
         return answer;
     if (counted != nullptr && counts(*counted))
       return true;
+    // (A call runs once it has what it is given.)
+    if (llvm::isa<clang::CallExpr>(outer)) {
+      if (llvm::any_of(outer.children(),
+                       [&](const clang::Stmt *each) { return changes(each); }))
+        return false;
+      return std::nullopt;
+    }
     // (A loop: whatever is in it may have run before.)
     if (changes(&outer))
       return false;
@@ -581,13 +921,322 @@ private:
   const clang::ParentMap &parents;
   const clang::ASTContext &ast;
   llvm::function_ref<bool(const clang::Stmt *)> leaves;
+  llvm::function_ref<bool(clang::QualType)> position;
+  bool cxx;
+  /// What may be added to the counter of the loop that is looked at.
+  mutable std::int64_t ahead = 0;
+  /// What is asked is whether two names are different, each way.
+  bool exchangeable = false;
   /// The two, and the one less the other.
   Sum first;
   Sum second;
   Sum between;
 };
 
+/// Places of C++, and how each is written.
+class Places {
+public:
+  Places(Tests &tests, const clang::Stmt &at, const clang::ASTContext &ast,
+         llvm::function_ref<bool(clang::QualType)> position)
+      : tests(tests), at(at), ast(ast), position(position) {}
+
+  [[nodiscard]] PlacesApart apart(const PlaceGiven &one,
+                                  const PlaceGiven &other) {
+    Written left;
+    Written right;
+    const auto reads = [&](const PlaceGiven &given, Written &into) {
+      return given.pointed ? readTarget(given.expression, into)
+                           : read(given.expression, into);
+    };
+    if (!reads(one, left) || !reads(other, right))
+      return PlacesApart::No;
+    if (const PlacesApart found = compare(left, right);
+        found != PlacesApart::No)
+      return found;
+    // (`Row &a = rows[i], &b = rows[j];`)
+    const bool first = expand(left);
+    const bool second = expand(right);
+    return first || second ? compare(left, right) : PlacesApart::No;
+  }
+
+  /// The test that would tell them apart, `i != j`, and what it would say.
+  [[nodiscard]] const std::string &wanted() const { return test; }
+  [[nodiscard]] PlacesApart would() const { return telling; }
+
+private:
+  /// Notes that `one` and `other`, which no test tells apart, may be compared.
+  void wants(const clang::Expr &one, const clang::Expr &other,
+             PlacesApart apart, bool addresses = false) {
+    const auto written = [&](const clang::Expr &each) {
+      const llvm::StringRef text = sourceText(
+          clang::CharSourceRange::getTokenRange(each.getSourceRange()),
+          ast.getSourceManager(), ast.getLangOpts());
+      return (addresses ? "&" : "") + text.str();
+    };
+    if (!test.empty() || (!addresses && !tests.comparable(one, other)))
+      return;
+    const std::string first = written(one);
+    const std::string second = written(other);
+    if (first == second || first.empty() || second.empty())
+      return;
+    test = first + " != " + second;
+    telling = apart;
+  }
+
+  /// One step to a part: a member, an element by its index or key, what an
+  /// iterator or a pointer points to, or what a `std::unique_ptr` owns.
+  struct Step {
+    enum class Kind : std::uint8_t { Member, Element, Target, Owned };
+    Kind kind;
+    const clang::ValueDecl *member = nullptr;
+    Tests::Index index = {};
+  };
+  struct Written {
+    /// The name that it begins with: null for `this`, and for a `Target`.
+    const clang::DeclRefExpr *root = nullptr;
+    llvm::SmallVector<Step, 4> steps;
+  };
+
+  /// `expression` without what hands it on: `std::move(rows[i])`.
+  static const clang::Expr *handed(const clang::Expr *expression) {
+    for (;;) {
+      expression = expression->IgnoreParenImpCasts();
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(expression);
+      const unsigned builtin = call == nullptr ? 0 : call->getBuiltinCallee();
+      if (call == nullptr || call->getNumArgs() != 1 ||
+          (builtin != clang::Builtin::BImove &&
+           builtin != clang::Builtin::BIforward &&
+           builtin != clang::Builtin::BIas_const))
+        return expression;
+      expression = call->getArg(0);
+    }
+  }
+
+  [[nodiscard]] bool read(const clang::Expr &expression, Written &into) const {
+    const clang::Expr *e = handed(&expression);
+    if (llvm::isa<clang::CXXThisExpr>(e))
+      return true;
+    if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
+      into.root = named;
+      return llvm::isa<clang::VarDecl>(named->getDecl());
+    }
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
+      if (!llvm::isa<clang::FieldDecl>(member->getMemberDecl()) ||
+          member->getMemberDecl()->getType()->isReferenceType() ||
+          !(member->isArrow() ? readTarget(*member->getBase(), into)
+                              : read(*member->getBase(), into)))
+        return false;
+      into.steps.push_back(
+          {.kind = Step::Kind::Member, .member = member->getMemberDecl()});
+      return true;
+    }
+    if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(e)) {
+      const clang::Expr *array = element->getBase()->IgnoreParenImpCasts();
+      return array->getType()->isArrayType() && read(*array, into) &&
+             addElement(into, *element->getIdx());
+    }
+    if (const auto *star = llvm::dyn_cast<clang::UnaryOperator>(e))
+      return star->getOpcode() == clang::UO_Deref &&
+             readTarget(*star->getSubExpr(), into);
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
+    return call != nullptr && readCall(*call, into);
+  }
+
+  static bool addElement(Written &into, const clang::Expr &index) {
+    into.steps.push_back(
+        {.kind = Step::Kind::Element, .index = {.written = &index}});
+    return true;
+  }
+
+  /// What the pointer, iterator or owner `expression` leads to.
+  [[nodiscard]] bool readTarget(const clang::Expr &expression,
+                                Written &into) const {
+    const clang::Expr *e = handed(&expression);
+    if (llvm::isa<clang::CXXThisExpr>(e))
+      return true;
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      return read(*address->getSubExpr(), into);
+    if (const auto *arrow = llvm::dyn_cast<clang::CXXOperatorCallExpr>(e);
+        arrow != nullptr && arrow->getOperator() == clang::OO_Arrow)
+      return readTarget(*arrow->getArg(0), into);
+    if (CxxKinds::tableIs(e->getType(), "apart")) {
+      if (!read(*e, into))
+        return false;
+      into.steps.push_back({.kind = Step::Kind::Owned});
+      return true;
+    }
+    if (!e->getType()->isPointerType() && !position(e->getType()))
+      return false;
+    into.steps.push_back({.kind = Step::Kind::Target, .index = {.written = e}});
+    return true;
+  }
+
+  [[nodiscard]] bool readCall(const clang::CallExpr &call,
+                              Written &into) const {
+    const auto *method =
+        llvm::dyn_cast_or_null<clang::CXXMethodDecl>(call.getDirectCallee());
+    if (method == nullptr || !isLibrary(*method) || !call.isLValue())
+      return false;
+    if (const auto *operation =
+            llvm::dyn_cast<clang::CXXOperatorCallExpr>(&call)) {
+      const clang::Expr *object = operation->getArg(0);
+      if (operation->getOperator() == clang::OO_Star &&
+          operation->getNumArgs() == 1)
+        return readTarget(*object, into);
+      return operation->getOperator() == clang::OO_Subscript &&
+             operation->getNumArgs() == 2 && byKey(object->getType()) &&
+             read(*object, into) && addElement(into, *operation->getArg(1));
+    }
+    const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(&call);
+    const clang::Expr *object =
+        member == nullptr ? nullptr : member->getImplicitObjectArgument();
+    if (object == nullptr || object->getType()->isPointerType())
+      return false;
+    if (call.getNumArgs() == 1)
+      return CxxKinds::memberIs(*method, object->getType(), "element") &&
+             byKey(object->getType()) && read(*object, into) &&
+             addElement(into, *call.getArg(0));
+    const bool front = CxxKinds::memberIs(*method, object->getType(), "first");
+    if ((!front && !CxxKinds::memberIs(*method, object->getType(), "last")) ||
+        !read(*object, into))
+      return false;
+    // (Of a container that is a name: `rows.back()`.)
+    object = object->IgnoreParenImpCasts();
+    if (!front && !llvm::isa<clang::DeclRefExpr, clang::MemberExpr>(object))
+      return false;
+    into.steps.push_back({.kind = Step::Kind::Element,
+                          .index = {.last = front ? nullptr : object}});
+    return true;
+  }
+
+  /// Whether two keys that are not equal name two elements of `container`: not
+  /// where the program says which are.
+  static bool byKey(clang::QualType container) {
+    const auto *made =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            container.getNonReferenceType()->getAsCXXRecordDecl());
+    if (made == nullptr || !isLibrary(*made))
+      return false;
+    const auto types = CxxKinds::typeArguments(*made);
+    return llvm::all_of(
+        llvm::drop_begin(types, std::min<std::size_t>(2, types.size())),
+        [](clang::QualType each) {
+          const clang::CXXRecordDecl *record = each->getAsCXXRecordDecl();
+          return record == nullptr || isLibrary(*record);
+        });
+  }
+
+  [[nodiscard]] PlacesApart compare(const Written &left, const Written &right) {
+    if ((left.root == nullptr) != (right.root == nullptr))
+      return PlacesApart::No;
+    if (left.root != nullptr && left.root->getDecl() != right.root->getDecl()) {
+      if (left.root->refersToEnclosingVariableOrCapture() ||
+          right.root->refersToEnclosingVariableOrCapture())
+        return PlacesApart::No;
+      if (tests.objects(*left.root, *right.root, at))
+        return PlacesApart::Objects;
+      if (left.steps.empty() && right.steps.empty() &&
+          left.root->getDecl()->getType()->isReferenceType() &&
+          right.root->getDecl()->getType()->isReferenceType())
+        wants(*left.root, *right.root, PlacesApart::Objects,
+              /*addresses=*/true);
+      return PlacesApart::No;
+    }
+    for (const auto &[one, other] : llvm::zip(left.steps, right.steps)) {
+      if (one.kind != other.kind || one.member != other.member)
+        return PlacesApart::No;
+      if (one.kind == Step::Kind::Target && differ(one, other))
+        return PlacesApart::Objects;
+      if (one.kind == Step::Kind::Element && differ(one, other))
+        return PlacesApart::Elements;
+      if (one.index.written != nullptr && other.index.written != nullptr)
+        wants(*one.index.written, *other.index.written,
+              one.kind == Step::Kind::Element ? PlacesApart::Elements
+                                              : PlacesApart::Objects);
+    }
+    return PlacesApart::No;
+  }
+
+  [[nodiscard]] bool differ(const Step &one, const Step &other) {
+    const clang::StringLiteral *first = literal(one);
+    const clang::StringLiteral *second = literal(other);
+    return first != nullptr && second != nullptr
+               ? first->getBytes() != second->getBytes()
+               : tests.indexes(one.index, other.index, at);
+  }
+  static const clang::StringLiteral *literal(const Step &step) {
+    return step.index.written == nullptr
+               ? nullptr
+               : llvm::dyn_cast<clang::StringLiteral>(
+                     step.index.written->IgnoreUnlessSpelledInSource());
+  }
+
+  /// Puts what a local reference was made to in its place, if that is the
+  /// same place still.
+  [[nodiscard]] bool expand(Written &written) {
+    const auto *variable =
+        written.root == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(written.root->getDecl());
+    if (variable == nullptr || llvm::isa<clang::ParmVarDecl>(variable) ||
+        !variable->getType()->isReferenceType() || !variable->hasInit())
+      return false;
+    Written made;
+    if (!read(*variable->getInit(), made))
+      return false;
+    llvm::SmallVector<const clang::Expr *, 4> indexes;
+    for (const Step &step : made.steps)
+      if (step.index.last != nullptr)
+        return false;
+      else if (step.index.written != nullptr && literal(step) == nullptr)
+        indexes.push_back(step.index.written);
+    if (!tests.standsFor(*variable, indexes, at))
+      return false;
+    made.steps.append(written.steps);
+    written = std::move(made);
+    return true;
+  }
+
+  Tests &tests;
+  const clang::Stmt &at;
+  const clang::ASTContext &ast;
+  std::string test;
+  PlacesApart telling = PlacesApart::No;
+  llvm::function_ref<bool(clang::QualType)> position;
+};
+
 } // namespace
+
+PlacesApart placesApart(const PlaceGiven &one, const PlaceGiven &other,
+                        const clang::FunctionDecl &function,
+                        const clang::ParentMap &parents,
+                        const clang::ASTContext &ast,
+                        llvm::function_ref<bool(clang::QualType)> position,
+                        std::string *test) {
+  // (Whether nothing after `statement` runs once it did.)
+  const auto leaves = [](const clang::Stmt *statement) {
+    while (const auto *block =
+               llvm::dyn_cast_or_null<clang::CompoundStmt>(statement))
+      statement = block->body_empty() ? nullptr : block->body_back();
+    if (statement == nullptr)
+      return false;
+    if (const auto *value = llvm::dyn_cast<clang::Expr>(statement))
+      statement = value->IgnoreUnlessSpelledInSource();
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
+      return call->getDirectCallee() != nullptr &&
+             call->getDirectCallee()->isNoReturn();
+    return llvm::isa<clang::ReturnStmt, clang::BreakStmt, clang::ContinueStmt,
+                     clang::GotoStmt, clang::CXXThrowExpr>(statement);
+  };
+  Tests tests(function, parents, ast, leaves, position);
+  Places places(tests, one.expression, ast, position);
+  const PlacesApart apart = places.apart(one, other);
+  if (apart != PlacesApart::No || test == nullptr)
+    return apart;
+  *test = places.wanted();
+  return test->empty() ? apart : places.would();
+}
 
 bool toldApart(const clang::Expr &one, const clang::Expr &other,
                const clang::Stmt &at, const clang::FunctionDecl &function,

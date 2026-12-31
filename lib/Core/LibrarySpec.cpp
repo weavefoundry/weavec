@@ -1333,13 +1333,14 @@ bool LibrarySpecParser::parseClass(bool function) {
           clause != "walks" && clause != "counts" && clause != "halves" &&
           clause != "least" && clause != "part" && clause != "parts" &&
           clause != "invokes" && clause != "refills" && clause != "steps" &&
-          clause != "replaces" && clause != "answers")
+          clause != "backward" && clause != "replaces" && clause != "answers")
         return fail(
             "expected 'spawns', 'fresh', 'makes', 'reads', 'moves', "
             "'writes', 'fills', 'locks', 'reaches', 'swaps', 'keeps', "
             "'compares', 'adopts', 'signal-safe', 'searches', "
             "'starts', 'ends', 'walks', 'counts', 'halves', 'least', 'part', "
-            "'parts', 'invokes', 'refills', 'steps', 'replaces' or 'answers'");
+            "'parts', 'invokes', 'refills', 'steps', 'backward', "
+            "'replaces' or 'answers'");
       spec.functions.emplace(qualified, clause);
     } else if (clause == "erased" || clause == "shared" || clause == "thread" ||
                clause == "lock" || clause == "reenters" ||
@@ -1402,7 +1403,9 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "rstarts" || clause == "rends" || clause == "places" ||
                clause == "puts" || clause == "keyed" || clause == "removes" ||
                clause == "nonempty" || clause == "unchecked" ||
-               clause == "elements" || clause == "heads" || clause == "tails") {
+               clause == "elements" || clause == "heads" || clause == "tails" ||
+               clause == "first" || clause == "last" || clause == "extent" ||
+               clause == "element") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {

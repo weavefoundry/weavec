@@ -15994,7 +15994,8 @@ private:
   /// object it may change and `other`, which points into the object, or
   /// `holds` it.
   std::string apartNote(const Call &call, const clang::Expr &changer,
-                        const clang::Expr &other, bool holds) {
+                        const clang::Expr &other, bool holds,
+                        const std::string &test = {}) {
     const clang::QualType given = other.getType();
     if (CxxKinds::anyCallable(given) || lambdaOf(&other) != nullptr)
       return givenObject(call, changer, other);
@@ -16035,6 +16036,11 @@ private:
           !function.isTemplateInstantiation()) {
         wanted.insertions = {{written.getBeginLoc(), copy + "("}, {end, ")"}};
         wanted.description = "pass a copy, '" + text + "'";
+        // (Amendment 263.)
+        if (!test.empty())
+          wanted.description +=
+              ", or test before the call that they are two, 'if (" + test +
+              ")'";
         kinds.want(call.at, std::move(wanted));
       }
       return "pass a copy, '" + text + "': what " + callee +
@@ -16673,6 +16679,18 @@ private:
         return true;
     }
     return false;
+  }
+
+  /// The place that `expression`, an argument of `call` or its object, is or
+  /// points to.
+  [[nodiscard]] static PlaceGiven given(const Call &call,
+                                        const clang::Expr &expression,
+                                        const clang::ParmVarDecl *parameter) {
+    return {.expression = expression,
+            .pointed = expression.getType()->isPointerType() &&
+                       (&expression == call.object ||
+                        (parameter != nullptr &&
+                         parameter->getType()->isPointerType()))};
   }
 
   /// Two places that are never one, nor one in the other, by how they are
@@ -18134,6 +18152,31 @@ private:
          (call.object != nullptr && callsLibrary(objectType(call)))) &&
         aliasesHeld())
       return true;
+    // Amendment 263: `if (i != j) merge(rows[i], rows[j]);`
+    const auto areTold = [&](const Passed &changer, const Passed &other,
+                             std::string *test = nullptr) {
+      const PlacesApart apart = placesApart(
+          given(call, *changer.expression, changer.parameter),
+          given(call, *other.expression, other.parameter), function, parents,
+          ast,
+          [](clang::QualType type) {
+            const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+            return record != nullptr && isLibrary(*record) &&
+                   iterator(type).has_value();
+          },
+          test);
+      // (Two objects of a tree may be one in the other.)
+      const auto within = [&](clang::QualType one, clang::QualType two) {
+        return clang::ASTContext::hasSameUnqualifiedType(
+                   one.getNonReferenceType(), two.getNonReferenceType())
+                   ? kinds.ownsItsOwn(one)
+                   : kinds.reachesObject(one, two);
+      };
+      return apart == PlacesApart::Elements ||
+             (apart == PlacesApart::Objects &&
+              !within(other.place, changer.place) &&
+              !within(changer.place, other.place));
+    };
     // Amendment 109: an element that may be the other one, or that is in the
     // object or the container the other one is.
     const auto element = [&](const Passed &changer, const Loan &mine,
@@ -18143,7 +18186,7 @@ private:
           mine.deeper || !mine.root.overlaps(theirs.root) ||
           later(mine, theirs) || CxxKinds::anyCallable(changer.place) ||
           CxxKinds::anyCallable(other.place) ||
-          !kinds.lendsParts(changer.place))
+          !kinds.lendsParts(changer.place) || areTold(changer, other))
         return false;
       if (theirs.root.field == nullptr && mine.root.field != nullptr &&
           leavesPart(call, other.parameter, mine.root.field))
@@ -18200,6 +18243,9 @@ private:
             for (const Loan &theirs : other.value.loans)
               if (element(changer, mine, other, theirs) &&
                   !stands(changer, other)) {
+                std::string test;
+                if (!areTold(changer, other, &test))
+                  test.clear();
                 error(call.at, rule::CallAlias,
                       spell(changer.expression, ast) + ", which " +
                           called(call.callee) + " may change, " +
@@ -18207,8 +18253,12 @@ private:
                                                      : "may be ") +
                           spell(other.expression, ast),
                       call.at,
-                      apartNote(call, *changer.expression, *other.expression,
-                                /*holds=*/false));
+                      (test.empty() ? std::string()
+                                    : "test before the call that they are two: "
+                                      "'if (" +
+                                          test + ")'; or ") +
+                          apartNote(call, *changer.expression,
+                                    *other.expression, /*holds=*/false, test));
                 return true;
               }
     // Amendment 133: what the callable changes in the object, below what the
