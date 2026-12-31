@@ -76,6 +76,20 @@ static void joinEnds(std::vector<Set> &v) {
   }
 }
 
+struct Edge {
+  std::size_t from, to;
+  int weight;
+};
+static int span(std::vector<Set> &v, const std::vector<Edge> &edges) {
+  int joined = 0;
+  for (const Edge &edge : edges)
+    if (edge.from != edge.to && !v[edge.to].names.empty()) {
+      merge(v[edge.from], v[edge.to]);
+      ++joined;
+    }
+  return joined;
+}
+
 int main() {
   Forest forest(8);
   int joined = 0;
@@ -112,6 +126,12 @@ int main() {
   std::vector<Set> ends(list.begin(), list.end());
   joinEnds(ends);
   std::printf("%zu %s\n", ends[0].names.size(), ends[0].names.front().c_str());
+
+  std::vector<Set> nodes(4);
+  for (std::size_t i = 0; i < nodes.size(); ++i)
+    nodes[i].names.push_back("the name of node number " + std::to_string(i));
+  std::printf("%d ", span(nodes, {{0, 1, 3}, {1, 1, 2}, {0, 2, 1}, {3, 1, 4}}));
+  std::printf("%zu\n", nodes[0].names.size());
 }
 
 // CHECK: joined 6, 4 in one
@@ -120,3 +140,4 @@ int main() {
 // CHECK-NEXT: 0 2 0 2 1 
 // CHECK-NEXT: 2 0 2 0 
 // CHECK-NEXT: 5 the list's element number 1
+// CHECK-NEXT: 2 3

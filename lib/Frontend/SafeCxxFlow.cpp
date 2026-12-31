@@ -17991,6 +17991,34 @@ private:
       return standsGiven(changer) || standsGiven(other);
     };
 
+    // Amendment 263: `if (i != j) merge(rows[i], rows[j]);`
+    const auto areTold = [&](const Passed &changer, const Passed &other,
+                             std::string *test = nullptr) {
+      if (changer.expression == nullptr || other.expression == nullptr ||
+          changer.place.isNull() || other.place.isNull())
+        return false;
+      const PlacesApart apart = placesApart(
+          given(call, *changer.expression, changer.parameter),
+          given(call, *other.expression, other.parameter), function, parents,
+          ast,
+          [](clang::QualType type) {
+            const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+            return record != nullptr && isLibrary(*record) &&
+                   iterator(type).has_value();
+          },
+          test);
+      // (Two objects of a tree may be one in the other.)
+      const auto within = [&](clang::QualType one, clang::QualType two) {
+        return clang::ASTContext::hasSameUnqualifiedType(
+                   one.getNonReferenceType(), two.getNonReferenceType())
+                   ? kinds.ownsItsOwn(one)
+                   : kinds.reachesObject(one, two);
+      };
+      return apart == PlacesApart::Elements ||
+             (apart == PlacesApart::Objects &&
+              !within(other.place, changer.place) &&
+              !within(changer.place, other.place));
+    };
     // Amendment 206: the views in an object that the callee is given, or is
     // called on, point into what else it is given and may change:
     // `print(words, text)`, `cursor.next(list)`.
@@ -18121,7 +18149,7 @@ private:
                    kinds.lendsParts(changer.place)) &&
                   (mine.root.same(theirs.root) ||
                    !apart(changer, mine, other, theirs)))) &&
-                !stands(changer, other)) {
+                !stands(changer, other) && !areTold(changer, other)) {
               const bool below = theirs.depth > mine.depth || theirs.deeper ||
                                  mine.root.same(theirs.root);
               const char *how =
@@ -18152,31 +18180,6 @@ private:
          (call.object != nullptr && callsLibrary(objectType(call)))) &&
         aliasesHeld())
       return true;
-    // Amendment 263: `if (i != j) merge(rows[i], rows[j]);`
-    const auto areTold = [&](const Passed &changer, const Passed &other,
-                             std::string *test = nullptr) {
-      const PlacesApart apart = placesApart(
-          given(call, *changer.expression, changer.parameter),
-          given(call, *other.expression, other.parameter), function, parents,
-          ast,
-          [](clang::QualType type) {
-            const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
-            return record != nullptr && isLibrary(*record) &&
-                   iterator(type).has_value();
-          },
-          test);
-      // (Two objects of a tree may be one in the other.)
-      const auto within = [&](clang::QualType one, clang::QualType two) {
-        return clang::ASTContext::hasSameUnqualifiedType(
-                   one.getNonReferenceType(), two.getNonReferenceType())
-                   ? kinds.ownsItsOwn(one)
-                   : kinds.reachesObject(one, two);
-      };
-      return apart == PlacesApart::Elements ||
-             (apart == PlacesApart::Objects &&
-              !within(other.place, changer.place) &&
-              !within(changer.place, other.place));
-    };
     // Amendment 109: an element that may be the other one, or that is in the
     // object or the container the other one is.
     const auto element = [&](const Passed &changer, const Loan &mine,

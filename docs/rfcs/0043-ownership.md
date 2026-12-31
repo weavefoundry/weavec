@@ -3601,20 +3601,24 @@ conversion agents reported (S7). They override the body.
      what is stale (`Stale::part`). Test:
      `test/Safe/ownership-released-elements.c`.
 294. **Two objects that a test tells apart.** `call-alias` asked a call that is
-     given two elements of one array whether their names are apart, `i` and `i +
-     1`, and nothing else: `if (i != j) merge(&l->items[i], &l->items[j]);` was
-     an error, as was the pair of every `for (j = i + 1; …)`, with no way to say
-     it. Where both arguments point to structs of one type, and no block that
-     such a struct owns holds another (or both are elements of one array), they
-     are one object or have nothing in common, and a test decides which. What
-     holds at the call is read off the statements round it, from the inside out:
-     the conditions of the branches and loops that it is in, the tests before it
-     whose branch leaves, what a local was started with (`size_t last = l->count
-     - 1;`), and a counter that only goes up from where it began. It ends at the
-     first statement that may change one of the names. The two may be named by
-     their indexes, or by pointers (`if (a != b)`) that locals hold. Without a
-     test the error proposes one. Tests: `test/Safe/ownership-told-apart.c`,
-     `test/Guards/told-apart.c`.
+     given two elements of one array whether their names are apart, `i` and `i
+     + 1`, and nothing else: `if (i != j) merge(&l->items[i], &l->items[j]);`
+     was an error, as was the pair of every `for (j = i + 1; …)`, with no way
+     to say it. Where both arguments point to structs of one type, and no block
+     that such a struct owns holds another (or both are elements of one array),
+     they are one object or have nothing in common, and a test decides which.
+     What holds at the call is read off the statements round it, from the
+     inside out: the conditions of the branches and loops that it is in, the
+     tests before it whose branch leaves, what a local was started with
+     (`size_t last = l->count - 1;`), and a counter that only goes up from
+     where it began. It ends at the first statement that may change one of the
+     names. The two may be named by their indexes, or by pointers (`if (a !=
+     b)`) that locals hold. An index may be a member of a local or of what a
+     local points to (`e->from`), or an element (`at[i]`, `edges[i].from`); it
+     lasts until a call that may write, or a store through a pointer or to a
+     member of that name. Without a test the error proposes one. Tests:
+     `test/Safe/ownership-told-apart.c`,
+     `test/Safe/ownership-told-apart-members.c`, `test/Guards/told-apart.c`.
 295. **What is null gives nothing up** (#91). `free(b->text); b->text = NULL; …
      free(b->text);`, and a release after `if (b->text) return;`, left `b->text`
      "moved". A place that holds null, and nothing else, where a call is given

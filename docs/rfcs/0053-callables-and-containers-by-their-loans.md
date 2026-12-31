@@ -3781,28 +3781,38 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      and the steps that lead from it to the object: a member, an element by its
      index or its key, what an iterator or a pointer points to, and what a
      `std::unique_ptr` owns. A local reference stands for what it was made to,
-     while the names in that are as they were. The two are apart where the first
-     step that may differ does: by constants (`v[0]` and `v[1]`, `m["a"]` and
-     `m["b"]`), by how the indexes are made (`v[i]` and `v[i + 1]`, `v[v.size()
-     - 2]` and `v.back()`, `*it` and `*std::next(it)`), or by a test, a loop or
-     an assignment on the way to the call, as in C: of numbers, of iterators, of
-     keys that are strings, and of addresses (`&a == &b`). A name counts while
-     nothing on the way may change it: a local number, pointer, iterator or
-     string of which the function only reads the value, assigns it or steps it,
-     a string that the function was given by reference to `const`, as long as no
-     function of the program is called since, and not one that a lambda has by
-     reference. `std::swap(x, y)` of the two names that were compared leaves
-     them different. Indexes and keys count for the library's containers and for
-     arrays: not for an `operator[]` of the program, nor for a container with an
-     order or a hash of the program, for which two keys that differ may be one.
-     Two elements of a container are apart whatever is in them. Two objects of
-     which only the addresses or the iterators differ may be one in the other,
-     so those count only where neither type can own the other (a node of a tree
-     owns nodes). The clauses `first`, `last`, `extent` and `element` of the
-     table say what `front`, `back`, `size` and `at` are, and `backward` that
-     `std::prev` goes back. The note of the error proposes the test that would
-     do, `if (i != j)`, beside the copy. Tests: `test/Safe/cxx-told-apart.cpp`,
-     `test/Guards/told-apart.cpp`.
+     while the names in that are as they were. The two are apart where the
+     first step that may differ does: by constants (`v[0]` and `v[1]`, `m["a"]`
+     and `m["b"]`), by how the indexes are made (`v[i]` and `v[i + 1]`,
+     `v[v.size() - 2]` and `v.back()`, `*it` and `*std::next(it)`), or by a
+     test, a loop or an assignment on the way to the call, as in C: of numbers,
+     of iterators, of keys that are strings, and of addresses (`&a == &b`). A
+     name counts while nothing on the way may change it: a local number,
+     pointer, iterator or string of which the function only reads the value,
+     assigns it or steps it, a string that the function was given by reference
+     to `const`, as long as no function of the program is called since, and not
+     one that a lambda has by reference. `std::swap(x, y)` of the two names
+     that were compared leaves them different. A name may be a member too, an
+     element, or a part of a structured binding: `edge.from != edge.to`,
+     `it->from`, `edges[i].from`, `const auto &[from, to] = edge;`. Such a name
+     begins with a local, and counts while nothing on the way may change what
+     is in memory: a call of the program, one of the library's that is given
+     more than values and references to `const`, an assignment to a member of
+     that name or through a reference or a pointer, and a suspension. A member
+     of a local object that has no other name needs only that the function does
+     not assign it. Indexes and keys count for the library's containers and for
+     arrays: not for an `operator[]` of the program, nor for a container with
+     an order or a hash of the program, for which two keys that differ may be
+     one. Two elements of a container are apart whatever is in them. Two
+     objects of which only the addresses or the iterators differ may be one in
+     the other, so those count only where neither type can own the other (a
+     node of a tree owns nodes). The clauses `first`, `last`, `extent` and
+     `element` of the table say what `front`, `back`, `size` and `at` are, and
+     `backward` that `std::prev` goes back. The note of the error proposes the
+     test that would do, `if (i != j)`, beside the copy. What a `std::span`
+     holds is not its element's own: `spans[i][0]` and `spans[j][0]` may be
+     one. Tests: `test/Safe/cxx-told-apart.cpp`,
+     `test/Safe/cxx-told-apart-members.cpp`, `test/Guards/told-apart.cpp`.
 
 ## Measured gates
 
