@@ -3600,6 +3600,21 @@ conversion agents reported (S7). They override the body.
      `n->kids[1]`, and only what names the same member of the same element reads
      what is stale (`Stale::part`). Test:
      `test/Safe/ownership-released-elements.c`.
+294. **Two objects that a test tells apart.** `call-alias` asked a call that is
+     given two elements of one array whether their names are apart, `i` and `i +
+     1`, and nothing else: `if (i != j) merge(&l->items[i], &l->items[j]);` was
+     an error, as was the pair of every `for (j = i + 1; …)`, with no way to say
+     it. Where both arguments point to structs of one type, and no block that
+     such a struct owns holds another (or both are elements of one array), they
+     are one object or have nothing in common, and a test decides which. What
+     holds at the call is read off the statements round it, from the inside out:
+     the conditions of the branches and loops that it is in, the tests before it
+     whose branch leaves, what a local was started with (`size_t last = l->count
+     - 1;`), and a counter that only goes up from where it began. It ends at the
+     first statement that may change one of the names. The two may be named by
+     their indexes, or by pointers (`if (a != b)`) that locals hold. Without a
+     test the error proposes one. Tests: `test/Safe/ownership-told-apart.c`,
+     `test/Guards/told-apart.c`.
 
 ## Measured gates
 

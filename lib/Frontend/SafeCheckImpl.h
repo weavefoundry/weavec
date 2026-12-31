@@ -49,6 +49,7 @@ class CXXRecordDecl;
 class Decl;
 class FieldDecl;
 class FunctionDecl;
+class ParentMap;
 class Preprocessor;
 class RecordDecl;
 class SourceManager;
@@ -986,6 +987,14 @@ void findCollected(const clang::ASTContext &ast,
 /// them, each part to the same part: a swap.
 [[nodiscard]] bool exchanges(const clang::CallExpr &call, unsigned one,
                              unsigned other, const clang::ASTContext &ast);
+/// Amendment 294: whether the pointers `one` and `other`, which `at` is given
+/// in `function`, are two, by what is tested on the way there. `leaves`:
+/// whether nothing after a statement in its block runs once it ran.
+[[nodiscard]] bool
+toldApart(const clang::Expr &one, const clang::Expr &other,
+          const clang::Stmt &at, const clang::FunctionDecl &function,
+          const clang::ParentMap &parents, const clang::ASTContext &ast,
+          llvm::function_ref<bool(const clang::Stmt *)> leaves);
 /// Those of `zeros` that `function` never changes.
 ZeroArguments keptZeros(const clang::FunctionDecl &function,
                         ZeroArguments zeros, const clang::ASTContext &ast);

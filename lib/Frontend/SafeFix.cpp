@@ -2366,6 +2366,11 @@ struct FixPlanner::Impl {
         test(branch->getCond());
         return true;
       }
+      // (`while (c && --c->refs == 0)`, which releases a list.)
+      bool VisitWhileStmt(clang::WhileStmt *loop) {
+        test(loop->getCond());
+        return true;
+      }
       // (`bool last = --o->refs == 0;`, tested once a lock was given back.)
       bool VisitVarDecl(clang::VarDecl *variable) {
         if (variable->hasLocalStorage() && variable->getType()->isIntegerType())
@@ -2920,6 +2925,13 @@ struct FixPlanner::Impl {
     return inOthers->contains(record.getDefinition());
   }
 
+  /// Whether the unit releases the block of `member` from there.
+  bool gaveUp(const clang::FieldDecl *member) {
+    const std::map<Slot, Holder> &all = holding();
+    const auto found = all.find(Slot{pattern(member), 0});
+    return found != all.end() && found->second.taken;
+  }
+
   /// D5: why a member's class is one of views, or nothing. It has no base and
   /// no virtual function, and either its objects are plain values (its members
   /// are scalars, pointers, references, views and structs of scalars, and it
@@ -2932,10 +2944,11 @@ struct FixPlanner::Impl {
     // (A pointer to a WEAVEC_ALIASED object is a reference already: RFC 0068.)
     if (refersToAliased(member->getType(), ast))
       return {};
-    // In C, a field of a local struct.
+    // In C, a field of a local struct. (One whose block the unit releases from
+    // there is an owner: RFC 0061, amendment 65.)
     if (!ast.getLangOpts().CPlusPlus)
       return member->getType()->isPointerType() &&
-                     !keptInOthers(*member->getParent())
+                     !keptInOthers(*member->getParent()) && !gaveUp(member)
                  ? "a struct keeps a borrowed pointer in '" + nameOf(member) +
                        "'"
                  : "";
@@ -5618,6 +5631,16 @@ struct FixPlanner::Impl {
     if (!known)
       visit(definition->getBody(), visit);
     if (!known && (!every || !any))
+      return {};
+    // (`c->refs++; return c;`: what it returns is a share of its own.)
+    bool counted = false;
+    forEachStatement(definition->getBody(), [&](const clang::Stmt *each) {
+      const auto step = countStep(*each, ast, /*declared=*/false);
+      counted =
+          counted || (step && step->by > 0 && variableOf(step->object) == own &&
+                      countOf(own->getType()) != nullptr);
+    });
+    if (counted)
       return {};
     std::vector<Planned> planned;
     if (auto each =

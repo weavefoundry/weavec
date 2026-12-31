@@ -8545,6 +8545,49 @@ private:
     return record != nullptr ? !leadsTo(type, record) : !type->isVoidType();
   }
 
+  /// Amendment 294: whether two arguments point to structs of one type of
+  /// which none is in what the other owns: they are one, or have nothing in
+  /// common.
+  [[nodiscard]] bool inSiblings(const clang::CallExpr &call, const Value &one,
+                                const Value &other, unsigned i,
+                                unsigned j) const {
+    const clang::QualType first =
+        call.getArg(i)->IgnoreParenImpCasts()->getType();
+    const clang::QualType second =
+        call.getArg(j)->IgnoreParenImpCasts()->getType();
+    return first->isPointerType() && second->isPointerType() &&
+           first->getPointeeType()->isRecordType() &&
+           clang::ASTContext::hasSameUnqualifiedType(
+               first->getPointeeType(), second->getPointeeType()) &&
+           neverNested(call, one, other, i);
+  }
+  /// Whether the function tested that they are two.
+  [[nodiscard]] bool areTold(const clang::CallExpr &call, unsigned i,
+                             unsigned j) const {
+    return toldApart(
+        *call.getArg(i), *call.getArg(j), call, function, parents, ast,
+        [](const clang::Stmt *each) { return ends(each, /*leaves=*/true); });
+  }
+  /// How it may: `if (i != j)`.
+  [[nodiscard]] std::string testNote(const clang::CallExpr &call, unsigned i,
+                                     unsigned j) const {
+    const auto indexOf = [&](unsigned at) -> const clang::ArraySubscriptExpr * {
+      const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+          call.getArg(at)->IgnoreParenImpCasts());
+      return address == nullptr ? nullptr
+                                : llvm::dyn_cast<clang::ArraySubscriptExpr>(
+                                      address->getSubExpr()->IgnoreParens());
+    };
+    const clang::ArraySubscriptExpr *first = indexOf(i);
+    const clang::ArraySubscriptExpr *second = indexOf(j);
+    const bool numbers = first != nullptr && second != nullptr &&
+                         sameSlot(first->getBase(), second->getBase());
+    return cat("test before the call that they are two: 'if (",
+               text(numbers ? first->getIdx() : call.getArg(i)),
+               " != ", text(numbers ? second->getIdx() : call.getArg(j)),
+               ")'; or ");
+  }
+
   /// Amendment 80: the element that `read` names, by local variables that
   /// nothing else changes.
   [[nodiscard]] std::optional<Slot> elementSlot(const Place &place,
@@ -27438,6 +27481,11 @@ private:
                        ast) &&
              neverNested(call, arguments[i].value, arguments[j].value,
                          static_cast<unsigned>(i))) ||
+            (!block &&
+             inSiblings(call, arguments[i].value, arguments[j].value,
+                        static_cast<unsigned>(i), static_cast<unsigned>(j)) &&
+             areTold(call, static_cast<unsigned>(i),
+                     static_cast<unsigned>(j))) ||
             releasesNoneOf(call, static_cast<unsigned>(j)))
           continue;
         const OwnerSummaries::Alike *const alike =
@@ -27494,8 +27542,14 @@ private:
               alike != nullptr && !alike->message.empty()
                   ? cat("in '", calleeName(call),
                         "', where both are one object, ", alike->message)
-                  : aliasNote(call, static_cast<unsigned>(i),
-                              static_cast<unsigned>(j)),
+                  : cat(inSiblings(call, arguments[i].value, arguments[j].value,
+                                   static_cast<unsigned>(i),
+                                   static_cast<unsigned>(j))
+                            ? testNote(call, static_cast<unsigned>(i),
+                                       static_cast<unsigned>(j))
+                            : std::string(),
+                        aliasNote(call, static_cast<unsigned>(i),
+                                  static_cast<unsigned>(j))),
               std::move(wanted));
         aliased = true;
         break;

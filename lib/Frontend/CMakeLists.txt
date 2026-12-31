@@ -72,6 +72,7 @@ weavec_add_library(
           SafeSpelling.cpp
           SafeSteps.cpp
           SafeCollected.cpp
+          SafeApart.cpp
           SafeSwaps.cpp
           SafeHeld.cpp
           SafeHoles.cpp

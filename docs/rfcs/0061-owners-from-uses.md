@@ -768,6 +768,17 @@ written by hand.
     the function that looks for the block returns when it is not there, its
     callers release a block that something else may still own: the fix, likely,
     is `abort();` at its end. Test `test/Convert/process-table.c`.
+65. **Shares released in a loop, and structs that own what a parameter gave
+    them.** `while (c && --c->refs == 0) { … free(c); … }` releases a list of
+    counted blocks as `if (--c->refs == 0)` does one, and the count was not
+    found there, only under an `if`. A member that a struct is made with,
+    `struct version v = {.first = first};`, was declared `WEAVEC_BORROWED` where
+    the parameter was not an owner yet, although the unit releases the block
+    from that member: it is left for the round that declares the parameter an
+    owner. And a function that counts one more owner of its parameter and
+    returns it (`c->refs++; return c;`) returns a share, not a view of the
+    parameter: no `WEAVEC_LIFETIMEBOUND` is written. Test:
+    `test/Convert/copy-on-write.c`.
 
 ## Measured gates
 

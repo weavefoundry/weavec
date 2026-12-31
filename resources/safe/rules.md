@@ -4915,6 +4915,28 @@ void put_again(struct longs *v) {
 
 Give it a copy: `long x = v->items[0]; longs_put(v, &x);`.
 
+Two elements of one array may be one element. A test that they are two is enough, whether of the indexes or of the pointers. So is a loop whose second counter starts above the first:
+
+```c accepted
+struct item { int id; char *WEAVEC_OWNED name; };
+struct table { struct item *WEAVEC_OWNED WEAVEC_COUNTED_BY(count) items; size_t count; };
+static void replace(struct item *into, struct item *from) {
+  free(into->name);
+  into->name = from->name;
+  from->name = NULL;
+}
+void replace_at(struct table *t, size_t i, size_t j) {
+  if (i != j)
+    replace(&t->items[i], &t->items[j]);
+}
+void replace_equal(struct table *t) {
+  for (size_t i = 0; i < t->count; i++)
+    for (size_t j = i + 1; j < t->count; j++)
+      if (t->items[i].id == t->items[j].id)
+        replace(&t->items[i], &t->items[j]);
+}
+```
+
 A function in the same file is read as if it were given the overlap, and the call is accepted if the body would be: one that keeps nothing of the object across what it releases.
 
 ```c accepted
