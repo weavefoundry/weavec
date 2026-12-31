@@ -194,10 +194,11 @@ private:
           to->isPointerType() &&
           (from->isArrayType() ||
            (from->isPointerType() &&
-            ast.hasSameUnqualifiedType(to->getPointeeType(),
-                                       from->getPointeeType())));
+            clang::ASTContext::hasSameUnqualifiedType(to->getPointeeType(),
+                                                      from->getPointeeType())));
       if (!numbers && !pointers &&
-          !ast.hasSameUnqualifiedType(to.getNonReferenceType(), from))
+          !clang::ASTContext::hasSameUnqualifiedType(to.getNonReferenceType(),
+                                                     from))
         return nullptr;
     }
     return e;
@@ -559,7 +560,7 @@ private:
     }
     if (condition != nullptr)
       if (const std::optional<bool> answer = after(condition, true))
-        return *answer;
+        return answer;
     if (counted != nullptr && counts(*counted))
       return true;
     // (A loop: whatever is in it may have run before.)

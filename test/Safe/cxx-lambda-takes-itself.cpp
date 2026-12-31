@@ -265,8 +265,7 @@ std::vector<std::string_view> i(const Node &) {
     }
   };
   walk(Node{"x", {}});
-  // expected-error@+2 {{'found' points into a temporary 'Node', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
-  // expected-error@+1 {{what is returned points into a temporary 'Node', which does not outlive the function [weavec-safe:escape]}}
+  // expected-error@+1 {{'found' points into a temporary 'Node', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
   return found;
 }
 struct Sink {
@@ -316,8 +315,7 @@ std::vector<std::string_view> k(const std::vector<Node> &all) {
   for (const Node &n : all)
     // expected-error@+1 {{'walk' points into a temporary 'std::string', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
     walk(n, "");
-  // expected-error@+2 {{'found' points into a temporary 'std::string', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
-  // expected-error@+1 {{what is returned points into a temporary 'std::string', which does not outlive the function [weavec-safe:escape]}}
+  // expected-error@+1 {{'found' points into a temporary 'std::string', which was destroyed at the end of its statement [weavec-safe:stale-borrow]}}
   return found;
 }
 } // namespace walks

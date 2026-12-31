@@ -3615,6 +3615,15 @@ conversion agents reported (S7). They override the body.
      their indexes, or by pointers (`if (a != b)`) that locals hold. Without a
      test the error proposes one. Tests: `test/Safe/ownership-told-apart.c`,
      `test/Guards/told-apart.c`.
+295. **What is null gives nothing up** (#91). `free(b->text); b->text = NULL; …
+     free(b->text);`, and a release after `if (b->text) return;`, left `b->text`
+     "moved". A place that holds null, and nothing else, where a call is given
+     it or it is stored is null afterwards (after a `realloc` too it may hold a
+     block, as before). An error of a leak on some paths names the test that
+     leads there (amendment 107) where the block was given up on the others, and
+     now where the place is null on them too: `returning while 'b' may still own
+     its block, when 'a' is null`, after `while (a && b)`. Test:
+     `test/Safe/ownership-released-null.c`.
 
 ## Measured gates
 

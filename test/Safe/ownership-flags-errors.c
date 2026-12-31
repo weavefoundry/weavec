@@ -141,7 +141,7 @@ void x14(int n) {
   bool own = true;
   // CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'a' is used after it may have been released by 'free' [weavec-safe:owner-moved]
   while (n--) { if (own) { free(a); } }
-// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'a' goes out of scope while it may still own its block, when 'a' is not null [weavec-safe:owner-leak]
+// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'a' goes out of scope while it may still own its block [weavec-safe:owner-leak]
 }
 void x15(unsigned char k) {
   char *a = malloc(10);

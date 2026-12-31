@@ -114,7 +114,7 @@ Value bad1() {
     int x = 1;
     v = [&] { return Value{P(std::make_shared<Ref>(x))}; }();
   }
-  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{'v' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 Value bad2() {
   Value v;
@@ -123,7 +123,7 @@ Value bad2() {
     P p = std::make_shared<Ref>(x);
     v = [&] { return wrap(p); }();
   }
-  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{'v' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 Value bad3() {
   Value v;
@@ -134,7 +134,7 @@ Value bad3() {
       return wrap(p);
     }();
   }
-  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{'v' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 Value bad4() {
   Value v;
@@ -142,7 +142,7 @@ Value bad4() {
     int x = 1;
     v = [](P p) { return wrap(p); }(std::make_shared<Ref>(x));
   }
-  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{'v' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 Value bad5() {
   Value v;
@@ -151,7 +151,7 @@ Value bad5() {
     Lit l{{P(std::make_shared<Ref>(x))}};
     v = [&] { return copy(l); }();
   }
-  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{'v' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 Value bad6() {
   Value v;
@@ -167,7 +167,7 @@ Value bad6() {
         },
         l.node);
   }
-  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{'v' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 Value bad7() {
   Value v;
@@ -176,7 +176,7 @@ Value bad7() {
     P p = std::make_shared<Ref>(x);
     v = [p] { return wrap(p); }();
   }
-  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{'v' holds a borrow of 'x' and is returned [weavec-safe:escape]}}
+  return v; // expected-error {{'v' points into 'x', whose lifetime has ended [weavec-safe:stale-borrow]}}
 }
 Value bad8(const Expr &e) {
   return std::visit(

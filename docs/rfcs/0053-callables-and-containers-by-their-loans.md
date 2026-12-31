@@ -3733,6 +3733,45 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      object whose member is left moved names both (`'spawn.body' is left
      moved`). Tests `test/Safe/cxx-turns-of-loops.cpp`,
      `test/Guards/turns-of-loops.cpp`.
+260. **The language modes** (#91). The rules are the same in every mode, and two
+     things that C++23 changed in the syntax tree were not seen. `return p;`
+     moves from the local, of any type (P2266), which the tree says with a
+     conversion, so that a pointer to a local, returned by its name, was taken
+     for a plain reference and passed; and what a function made of a pointer
+     that it was given was taken for a part of its object. The temporaries of
+     the range of a loop live as long as the loop (P2718): each of them is an
+     object of its own, and ends where the loop does, beside the one that the
+     range names (`for (std::string_view w : words(text + "."))`, of a
+     generator). A member function that returns a plain pointer that it was
+     given, in any mode, returns nothing of its object. Test:
+     `test/Safe/cxx-language-modes.cpp`, in C++20, C++23 and C++26.
+261. **Results by the body** (#91). What a member function returns of its object
+     was read off its body: which member, and how deep. A function that is no
+     member, and a member's result that is of an argument, were read by their
+     types: `std::string &name(Item &item) { return item.name; }` pointed into
+     all of `item`, and `item.tags.clear()` ended it. Where the unit has the
+     body, and all that it returns is a part of its object or of what it was
+     given by a reference or a pointer, a call's result is that part of each
+     argument. A declaration that says less than the body is followed as before,
+     and is an error at the definition. A function with an explicit object
+     parameter (`auto &items(this Self &&self)`) is read as a member function
+     is, and one that takes its object by `&&` may return what is in it: its
+     caller sees that the result points into a temporary. A pointer or a
+     reference to what is gone, when it is returned, is one error and not two.
+     Tests: `test/Safe/cxx-results-by-body.cpp`,
+     `test/Safe/cxx-expressions-23.cpp`.
+262. **An owner that goes on** (#91). `left.next = right.get(); return
+     Split{key, std::move(right)};` was an error: a borrow of a local, stored in
+     an object that outlives it. The block outlives the local: a pointer in
+     memory is a reference (RFC 0058), and the local `std::unique_ptr` gives its
+     block to another owner on every way from there. The store is accepted when
+     a statement after it, in the same block or in one around it, moves the
+     local or returns it, whatever its conditions are. A pointer into what the
+     object owns (`&right->items[0]`), one stored after the move, and a move
+     under a test are errors as before. An object is kept by what is stored in
+     one of its members (`'this' is kept by`) only if a pointer in there can
+     name it: a tree's root, stored with a list of its leaves in it, names
+     leaves. Test: `test/Safe/cxx-owner-goes-on.cpp`.
 
 ## Measured gates
 

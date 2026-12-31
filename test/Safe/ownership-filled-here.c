@@ -74,7 +74,7 @@ void g(struct queue *q) {
   while (pop(q, &job)) {
     puts(job.name);
   }
-// expected-error@+1 {{'job.name' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
+// expected-error@+1 {{'job.name' goes out of scope while it may still own its block, when 'pop(q, &job)' is true [weavec-safe:owner-leak]}}
 }
 void h(struct queue *q) {
   struct job job;

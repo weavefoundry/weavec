@@ -138,7 +138,7 @@ void t4(Bag &b) {
 }
 const std::string &t5() {
   Bag b;
-  return b(1); // expected-error {{what is returned points into 'b', which does not outlive the function [weavec-safe:escape]}}
+  return b(1); // expected-error {{what is returned points into 'b.v', which does not outlive the function [weavec-safe:escape]}}
 }
 const std::string &t6() {
   return Bag().at(1); // expected-error {{what is returned points into a temporary 'Bag', which does not outlive the function [weavec-safe:escape]}}

@@ -180,7 +180,7 @@ void g8(struct section *s, struct section *t) {
     puts(p);
 }
 void g9(struct section *s, struct section *t) {
-  struct section a = {0}, *u = &a;
+  struct section a = {.label = strdup("a")}, *u = &a;
   if (t)
     u = t;
   const char *p = u->label;

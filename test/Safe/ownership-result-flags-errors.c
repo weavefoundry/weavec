@@ -56,7 +56,7 @@ void w7(FILE *f, int x) {
     bool ok = decode(&i, f);
     if (ok) note(1);
     if (x) note(2);
-// expected-error@+1 {{'i.pixels' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
+// expected-error@+1 {{'i.pixels' goes out of scope while it may still own its block, when 'ok' is true [weavec-safe:owner-leak]}}
 }
 void k6(FILE *f, int x) {
     struct image i;

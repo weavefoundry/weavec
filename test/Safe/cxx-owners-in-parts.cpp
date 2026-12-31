@@ -28,7 +28,7 @@ struct C {
   W &k() { auto c = std::make_unique<W>(); W &r = *c; one = Slot{std::move(c), {}}; return r; }
   W &l() { auto c = std::make_unique<W>(); W &r = *c; all.push_back({.child = std::move(c), .size = {}}); return r; }
   W *m() { auto c = std::make_unique<W>(); W *r = c.get(); all.insert(all.begin(), {std::move(c), {}}); return r; }
-  W &n() { auto c = std::make_unique<W>(); W &r = *c; { std::vector<Slot> t; t.push_back({std::move(c), {}}); } return r; } // expected-error {{'r' points into 't', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{what is returned points into 't', which does not outlive the function [weavec-safe:escape]}}
+  W &n() { auto c = std::make_unique<W>(); W &r = *c; { std::vector<Slot> t; t.push_back({std::move(c), {}}); } return r; } // expected-error {{'r' points into 't', whose lifetime has ended [weavec-safe:stale-borrow]}}
   W &o() { auto c = std::make_unique<W>(); W &r = *c; Slot s{std::move(c), {}}; return r; } // expected-error {{what is returned points into 's.child', which does not outlive the function [weavec-safe:escape]}}
   W &p() { Slot s{std::make_unique<W>(), {}}; W &r = *s.child; all.push_back(std::move(s)); return r; }
   W &q() { Slot s{std::make_unique<W>(), {}}; W &r = *s.child; all.push_back({std::move(s.child), s.size}); return r; }

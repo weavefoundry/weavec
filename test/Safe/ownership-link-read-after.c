@@ -582,7 +582,6 @@ static void detach5(Playlist *p, Song *s) {
   if (p->last == s)
     p->last = s->prev;
   if (p->now == s)
-// expected-error@+1 {{'s->next' is used after it may have been moved into 'p->first' [weavec-safe:owner-moved]}}
     p->now = s->next;
   free(s);
 }

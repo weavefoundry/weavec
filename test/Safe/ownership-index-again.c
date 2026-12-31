@@ -36,7 +36,7 @@ bool b1(Named *t, const char *WEAVEC_NULL_TERMINATED w) {
   // expected-error@+2 {{'t->kids[*w - 'a']' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   // CHECK: :[[@LINE+1]]:{{.*}}: note: the function assigns it again further on, but '*w - 'a'' may give another index there: keep the index in a local, and use it in both
   Named *k = t->kids[*w - 'a'];
-  // expected-error@+1 {{returning while 'k' may still own its block [weavec-safe:owner-leak]}}
+  // expected-error@+1 {{returning while 'k' may still own its block, when 'look_named(k, w + 1)' is false [weavec-safe:owner-leak]}}
   if (!k || !look_named(k, w + 1)) return false;
   if (!any_named(k)) { free(k->name); free(k); t->kids[*w - 'a'] = NULL; }
   // expected-error@+1 {{returning while 'k' may still own its block, when 'any_named(k)' is true [weavec-safe:owner-leak]}}

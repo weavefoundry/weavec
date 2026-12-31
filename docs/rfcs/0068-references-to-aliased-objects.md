@@ -417,6 +417,15 @@ None.
     a pointer to it (`Loan::whole`), and no call ends it. What the callable
     captured of what the object owns (`std::string &name = node.name;`) is a
     borrow, as before. Test: `test/Safe/cxx-aliased-captured.cpp`.
+12. **Owners taken from a container that changes** (#91). A B+ tree splits a
+    node: the leaves behind the middle move to a new node, `inner.kids.erase(…)`
+    takes their empty places out, and the new node is returned. The leaves refer
+    to one another (`next`), so that the new node was read as a borrow of the
+    old one, which `erase` ended. An owner whose objects are in blocks, and
+    which refers to objects of aliased classes only, is a borrow of nothing that
+    a container loses after it was taken out. The note of a borrow by a class's
+    pointer to its own kind says what to declare: `WEAVEC_ALIASED`. Tests:
+    `test/Safe/cxx-aliased-taken.cpp`, `test/Guards/aliased-bplus-tree.cpp`.
 
 ## Measured gates
 

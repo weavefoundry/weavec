@@ -665,7 +665,7 @@ Node *WEAVEC_OWNED loses_rest(Node *WEAVEC_OWNED a, Node *WEAVEC_OWNED b) {
     t = &(*t)->next;
   }
   *t = a;
-// expected-error@+1 {{returning while 'b' may still own its block [weavec-safe:owner-leak]}}
+// expected-error@+1 {{returning while 'b' may still own its block, when 'a' is null [weavec-safe:owner-leak]}}
   return h;
 }
 Node *WEAVEC_OWNED reads_first(Node *WEAVEC_OWNED a) {
@@ -709,7 +709,7 @@ Node *WEAVEC_OWNED leaves_loop(Node *WEAVEC_OWNED a, int *n) {
   }
   if (*n > 20)
     *t = NULL;
-// expected-error@+1 {{returning while 'a' may still own its block [weavec-safe:owner-leak]}}
+// expected-error@+1 {{returning while 'a' may still own its block, when '++*n > 10' is true [weavec-safe:owner-leak]}}
   return h;
 }
 void list_not_ended(Node *WEAVEC_OWNED a, List *l) {

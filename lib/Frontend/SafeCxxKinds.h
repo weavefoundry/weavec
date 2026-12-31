@@ -2489,9 +2489,19 @@ public:
   /// `into` can point to: one in the object's bytes (amendment 22).
   [[nodiscard]] bool ownBytes(clang::QualType type, unsigned depth,
                               clang::QualType into) {
-    if (depth == 0)
-      return true;
     type = type.getNonReferenceType();
+    if (depth == 0) {
+      // (RFC 0053, amendment 262: the object itself, unless no pointer in
+      // `into` can name one: a tree's root, in what holds pointers to leaves.)
+      llvm::SmallVector<clang::QualType, 4> named;
+      const clang::CXXRecordDecl *holder = into->getAsCXXRecordDecl();
+      return holder == nullptr || holder->isLambda() || !type->isRecordType() ||
+             erased(into) || !pointees(into, named) || named.empty() ||
+             llvm::any_of(named, [&](clang::QualType pointee) {
+               return pointee->isVoidType() || pointee->isAnyCharacterType() ||
+                      related(type, pointee) || holdsInside(type, pointee);
+             });
+    }
     while (const clang::ArrayType *array = ast.getAsArrayType(type)) {
       type = array->getElementType();
       if (--depth == 0)

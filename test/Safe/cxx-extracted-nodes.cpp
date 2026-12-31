@@ -16,7 +16,7 @@ struct E { std::map<int, A> m; std::map<std::string, std::string> s; std::set<st
   std::string_view c() { auto e = v.extract(v.begin()); return e.value(); }
   const std::string &d() { auto e = s.extract(s.begin()); return e.mapped(); } // expected-error {{what is returned points into 'e', which does not outlive the function [weavec-safe:escape]}}
   std::string_view f() { auto e = s.extract(s.begin()); return e.key(); } // expected-error {{what is returned points into 'e', which does not outlive the function [weavec-safe:escape]}}
-  std::string_view g() { std::string_view x; { auto e = s.extract(s.begin()); x = e.key(); } return x; } // expected-error {{'x' points into 'e', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{what is returned points into 'e', which does not outlive the function [weavec-safe:escape]}}
+  std::string_view g() { std::string_view x; { auto e = s.extract(s.begin()); x = e.key(); } return x; } // expected-error {{'x' points into 'e', whose lifetime has ended [weavec-safe:stale-borrow]}}
   std::unique_ptr<int> h() { auto e = o.extract(o.begin()); return std::move(e.mapped()); }
   int i() { auto it = o.begin(); int &r = *it->second; auto e = o.extract(it); e = {}; return r; } // expected-error {{'r' points into 'o', which 'extract' may have changed [weavec-safe:stale-borrow]}}
   int j() { auto it = o.begin(); auto e = o.extract(it); return *it->second; } // expected-error {{'it' points into 'o', which 'extract' may have changed [weavec-safe:stale-borrow]}}

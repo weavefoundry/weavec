@@ -111,7 +111,7 @@ void stops(void) {
     if (p && p->text)
       break;
   }
-// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'p' goes out of scope while it may still own its block [weavec-safe:owner-leak]
+// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'p' goes out of scope while it may still own its block, when 'p->text' is not null [weavec-safe:owner-leak]
 }
 void twice(void) {
   struct node *p, *c;

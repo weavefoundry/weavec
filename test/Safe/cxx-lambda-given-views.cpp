@@ -37,6 +37,6 @@ private:
   std::string_view last_;
   std::vector<std::string_view> all_;
 };
-std::string_view b8(std::string_view s) { std::string_view w; auto add = [&](std::string_view p) { w = p; }; { std::string t(s); add(t); } return w; } // expected-error {{'w' points into 't', whose lifetime has ended [weavec-safe:stale-borrow]}} // expected-error {{what is returned points into 't', which does not outlive the function [weavec-safe:escape]}}
+std::string_view b8(std::string_view s) { std::string_view w; auto add = [&](std::string_view p) { w = p; }; { std::string t(s); add(t); } return w; } // expected-error {{'w' points into 't', whose lifetime has ended [weavec-safe:stale-borrow]}}
 std::size_t b9() { std::vector<std::string_view> w; auto add = [&](auto p) { w.push_back(p); }; { std::string t; add(std::string_view(t)); } return w[0].size(); } // expected-error {{'w' points into 't', whose lifetime has ended [weavec-safe:stale-borrow]}}
 std::size_t b10() { std::string_view w; auto add = [w](std::string_view p) mutable { auto n = w.size(); w = p; return n; }; { std::string t; add(t); } return add(""); } // expected-error {{'add' points into 't', whose lifetime has ended [weavec-safe:stale-borrow]}}

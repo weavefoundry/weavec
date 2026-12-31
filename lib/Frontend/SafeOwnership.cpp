@@ -12563,6 +12563,11 @@ private:
           },
           llvm::dyn_cast_or_null<clang::CallExpr>(by));
     }
+    // Amendment 295: what is known to be null here gives nothing up, and is
+    // null afterwards: `free(b->text); b->text = NULL; … free(b->text);`.
+    if (how != How::Realloc && !located.place.path.empty() &&
+        stateOf(flow, located.place).bits == StateNull)
+      return;
     const bool full = stateOf(flow, located.place).bits == StateHolds;
     // Amendment 279: what had the links of a node that is released, by another
     // name of the node, is no place any more: `z = z0; … put(t, z, c);
@@ -36530,8 +36535,10 @@ private:
     const auto holds = [&](const Flow &flow) {
       return (stateOf(flow, place).bits & StateHolds) != 0;
     };
+    // (Or null, where a call left nothing or it was given up as null.)
     const auto moved = [&](const Flow &flow) {
-      return (stateOf(flow, place).bits & (StateMoved | StatePending)) != 0;
+      const unsigned bits = stateOf(flow, place).bits;
+      return (bits & (StateMoved | StatePending)) != 0 || bits == StateNull;
     };
     const clang::CFGBlock *block = atBlock;
     llvm::SmallPtrSet<const clang::CFGBlock *, 8> seen;
@@ -36551,13 +36558,23 @@ private:
       const clang::Expr *condition = next->from->succ_size() == 2
                                          ? next->from->getLastCondition()
                                          : nullptr;
-      if (apart && condition != nullptr &&
+      // (That it is not null itself goes without saying.)
+      if (apart && condition != nullptr && !isTestOf(*condition, place) &&
           !llvm::isa_and_nonnull<clang::SwitchStmt>(
               next->from->getTerminatorStmt()))
         return whether(*condition, next->successor == 0);
       block = next->from;
     }
     return {};
+  }
+  /// Whether `condition` only says whether `place` is null.
+  [[nodiscard]] bool isTestOf(const clang::Expr &condition,
+                              const Place &place) const {
+    const clang::Expr *tested = condition.IgnoreParenImpCasts();
+    if (const auto *negated = llvm::dyn_cast<clang::UnaryOperator>(tested);
+        negated != nullptr && negated->getOpcode() == clang::UO_LNot)
+      tested = negated->getSubExpr()->IgnoreParenImpCasts();
+    return tested->getType()->isPointerType() && text(tested) == text(place);
   }
   /// `, when 'p' is null`.
   [[nodiscard]] std::string whether(const clang::Expr &condition,
