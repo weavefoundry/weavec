@@ -1353,6 +1353,9 @@ building it and from what the gates found. They override the body.
     arguments, and likely where it is anything else that reads nothing which was
     declared between the two; if it does, or has a lambda, no fix is offered.
     Test: `test/Driver/safe-fix-declared-earlier.cpp`.
+36. **A pack.** An annotation of a parameter that an instance of a template has
+    from a pack is written in the pack's declaration: `A &&WEAVEC_ESCAPES
+    ...args`. Test: `test/Driver/safe-fix-pack.cpp`.
 
 ## Measured gates
 

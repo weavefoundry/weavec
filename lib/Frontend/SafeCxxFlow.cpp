@@ -665,6 +665,16 @@ struct Flow {
 
 /// The unit's `MemberFacts`, each found once, where first asked for.
 struct CalleeFacts {
+  /// Amendment 257: the constructor of a class of the program that a template
+  /// of the library runs, itself or by what it calls of the library's, to make
+  /// an object of what it is given: `std::make_unique<Row>(name, count)`,
+  /// `rows.emplace_back(name, count)`.
+  struct Making {
+    const clang::CXXConstructorDecl *constructor = nullptr;
+    /// What each of its parameters is given there, but for default arguments.
+    std::vector<const clang::Expr *> given;
+  };
+  DeclMap<const clang::FunctionDecl *, std::optional<Making>> making;
   /// Amendment 85: what the callables in the locals of a function hold, for
   /// the lambdas written in it.
   DeclMap<const clang::VarDecl *, Loans> held;
@@ -2745,6 +2755,317 @@ private:
     return value;
   }
 
+  using Making = CalleeFacts::Making;
+  /// Amendment 257: what `call`, of a template of the library, makes of its
+  /// arguments, if that is one object of a class of the program, and the first
+  /// of the arguments that its constructor is given (`v.emplace(at, name)`).
+  [[nodiscard]] std::optional<std::pair<Making, unsigned>>
+  makingOf(const Call &call) {
+    if (call.callee == nullptr || !isLibrary(*call.callee) ||
+        call.callee->getPrimaryTemplate() == nullptr || call.arguments.empty())
+      return std::nullopt;
+    if (kinds.callees == nullptr)
+      kinds.callees = std::make_shared<CalleeFacts>();
+    const auto [known, isNew] =
+        kinds.callees->making.try_emplace(call.callee, std::nullopt);
+    if (isNew)
+      known->second = makingIn(*call.callee);
+    if (!known->second.has_value() ||
+        known->second->given.size() > call.arguments.size())
+      return std::nullopt;
+    const Making &made = *known->second;
+    const auto skipped =
+        static_cast<unsigned>(call.arguments.size() - made.given.size());
+    // (What it is given is what the call was, in the same order.)
+    for (std::size_t i = 0; i < made.given.size(); ++i)
+      if (!clang::ASTContext::hasSameUnqualifiedType(
+              writtenThere(made.given[i])->getType().getNonReferenceType(),
+              call.arguments[skipped + i]
+                  .expression->getType()
+                  .getNonReferenceType()))
+        return std::nullopt;
+    return std::pair(made, skipped);
+  }
+  /// `expression` without what converts it, and without `std::forward`.
+  [[nodiscard]] static const clang::Expr *
+  writtenThere(const clang::Expr *expression) {
+    for (unsigned step = 0; step < 16; ++step) {
+      const clang::Expr *inner = strip(expression)->IgnoreParenImpCasts();
+      if (const auto *made =
+              llvm::dyn_cast<clang::MaterializeTemporaryExpr>(inner))
+        inner = made->getSubExpr();
+      else if (const auto *bound =
+                   llvm::dyn_cast<clang::CXXBindTemporaryExpr>(inner))
+        inner = bound->getSubExpr();
+      else if (const auto *of = llvm::dyn_cast<clang::CXXConstructExpr>(inner);
+               of != nullptr && of->getNumArgs() != 0 &&
+               llvm::all_of(llvm::drop_begin(of->arguments()),
+                            [](const clang::Expr *each) {
+                              return llvm::isa<clang::CXXDefaultArgExpr>(each);
+                            }))
+        inner = of->getArg(0);
+      else if (const auto *converts =
+                   llvm::dyn_cast<clang::CXXMemberCallExpr>(inner);
+               converts != nullptr &&
+               llvm::isa_and_nonnull<clang::CXXConversionDecl>(
+                   converts->getMethodDecl()))
+        inner = converts->getImplicitObjectArgument();
+      else if (const auto *passes = llvm::dyn_cast<clang::CallExpr>(inner);
+               passes != nullptr && passesThrough(*passes))
+        inner = passes->getArg(0);
+      if (inner == expression)
+        break;
+      expression = inner;
+    }
+    return expression;
+  }
+  /// The one constructor of the program that `callee`, of the library, runs.
+  [[nodiscard]] static std::optional<Making>
+  makingIn(const clang::FunctionDecl &callee) {
+    std::optional<Making> found;
+    bool one = true;
+    llvm::SmallPtrSet<const clang::FunctionDecl *, 32> seen;
+    llvm::SmallVector<const clang::FunctionDecl *, 32> all{&callee};
+    const auto reads = [&](const clang::FunctionDecl *each) {
+      if (each != nullptr && isLibrary(*each))
+        all.push_back(each);
+    };
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr || !one)
+        return;
+      if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(statement)) {
+        reads(plain->getDirectCallee());
+      } else if (const auto *inherited =
+                     llvm::dyn_cast<clang::CXXInheritedCtorInitExpr>(
+                         statement)) {
+        reads(inherited->getConstructor());
+      } else if (const auto *construct =
+                     llvm::dyn_cast<clang::CXXConstructExpr>(statement)) {
+        const clang::CXXConstructorDecl *constructor =
+            construct->getConstructor();
+        reads(constructor);
+        if (!isLibrary(*constructor) && !constructor->getParent()->isLambda() &&
+            construct->getNumArgs() != 0 &&
+            !constructor->isCopyOrMoveConstructor()) {
+          one = !found.has_value() || found->constructor == constructor;
+          Making made{.constructor = constructor, .given = {}};
+          for (const clang::Expr *each : construct->arguments())
+            if (!llvm::isa<clang::CXXDefaultArgExpr>(each))
+              made.given.push_back(each);
+          found = std::move(made);
+        }
+      }
+      for (const clang::Stmt *child : statement->children())
+        self(child, self);
+    };
+    while (!all.empty() && seen.size() < 512 && one) {
+      const clang::FunctionDecl *definition = nullptr;
+      if (!all.pop_back_val()->hasBody(definition) ||
+          definition->isDependentContext() || !seen.insert(definition).second)
+        continue;
+      if (const auto *constructor =
+              llvm::dyn_cast<clang::CXXConstructorDecl>(definition))
+        for (const clang::CXXCtorInitializer *each : constructor->inits())
+          visit(each->getInit(), visit);
+      visit(definition->getBody(), visit);
+    }
+    return one ? found : std::nullopt;
+  }
+
+  /// `init` is `parameter`, what it owns or a part of it, or a pointer or a
+  /// view to that: `name`, `&name`, `name.c_str()`, `std::string_view(name)`.
+  [[nodiscard]] bool ofParameter(const clang::Expr *init,
+                                 const clang::ParmVarDecl &parameter) {
+    for (unsigned step = 0; init != nullptr && step < 16; ++step) {
+      init = strip(init)->IgnoreParenImpCasts();
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(init))
+        return named->getDecl() == &parameter;
+      if (const auto *made = llvm::dyn_cast<clang::CXXConstructExpr>(init)) {
+        if (made->getNumArgs() == 0 || !mayBorrowFrom(made->getType()))
+          return false;
+        init = made->getArg(0);
+      } else if (const auto *unary =
+                     llvm::dyn_cast<clang::UnaryOperator>(init)) {
+        if (unary->getOpcode() != clang::UO_AddrOf)
+          return false;
+        init = unary->getSubExpr();
+      } else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(init)) {
+        if (member->isArrow())
+          return false;
+        init = member->getBase();
+      } else if (const auto *method =
+                     llvm::dyn_cast<clang::CXXMemberCallExpr>(init)) {
+        if (method->getMethodDecl() == nullptr ||
+            !isLibrary(*method->getMethodDecl()) ||
+            !(method->isGLValue() || mayBorrowFrom(method->getType())))
+          return false;
+        init = method->getImplicitObjectArgument();
+      } else if (const auto *plain = llvm::dyn_cast<clang::CallExpr>(init);
+                 plain != nullptr && passesThrough(*plain)) {
+        init = plain->getArg(0);
+      } else {
+        return false;
+      }
+    }
+    return false;
+  }
+  /// The object that `constructor` makes refers to its parameter `index`, a
+  /// reference, when it is made: a member does, or a base.
+  // NOLINTNEXTLINE(misc-no-recursion)
+  [[nodiscard]] bool bindsGiven(const clang::CXXConstructorDecl &constructor,
+                                unsigned index, unsigned depth = 0) {
+    const clang::FunctionDecl *definition = nullptr;
+    // (`using Base::Base;`)
+    if (const clang::InheritedConstructor from =
+            constructor.getInheritedConstructor();
+        from && depth <= 4)
+      return bindsGiven(*from.getConstructor(), index, depth + 1);
+    if (depth > 4 || !constructor.hasBody(definition) ||
+        definition->isDependentContext() ||
+        index >= definition->getNumParams() ||
+        !definition->getParamDecl(index)->getType()->isReferenceType())
+      return false;
+    const clang::ParmVarDecl &parameter = *definition->getParamDecl(index);
+    // NOLINTNEXTLINE(misc-no-recursion)
+    const auto binds = [&](const clang::CXXCtorInitializer *each) {
+      if (each->getMember() != nullptr)
+        return mayBorrowFrom(each->getMember()->getType()) &&
+               ofParameter(each->getInit(), parameter);
+      const auto *made = llvm::dyn_cast<clang::CXXConstructExpr>(
+          strip(each->getInit())->IgnoreParenImpCasts());
+      if (made == nullptr || isLibrary(*made->getConstructor()))
+        return false;
+      for (unsigned i = 0; i < made->getNumArgs(); ++i)
+        if (ofParameter(made->getArg(i), parameter) &&
+            bindsGiven(*made->getConstructor(), i, depth + 1))
+          return true;
+      return false;
+    };
+    const auto *code =
+        llvm::dyn_cast<clang::CompoundStmt>(definition->getBody());
+    return llvm::any_of(
+               llvm::cast<clang::CXXConstructorDecl>(definition)->inits(),
+               binds) ||
+           (code != nullptr &&
+            llvm::any_of(code->body(), [&](const clang::Stmt *statement) {
+              const clang::Expr *to = nullptr;
+              const clang::Expr *from = nullptr;
+              if (const auto *whole =
+                      llvm::dyn_cast<clang::ExprWithCleanups>(statement))
+                statement = whole->getSubExpr();
+              if (const auto *gives =
+                      llvm::dyn_cast<clang::BinaryOperator>(statement);
+                  gives != nullptr && gives->getOpcode() == clang::BO_Assign) {
+                to = gives->getLHS();
+                from = gives->getRHS();
+              } else if (const auto *assigns =
+                             llvm::dyn_cast<clang::CXXOperatorCallExpr>(
+                                 statement);
+                         assigns != nullptr &&
+                         assigns->getOperator() == clang::OO_Equal) {
+                to = assigns->getArg(0);
+                from = assigns->getArg(1);
+              }
+              const auto *member = to == nullptr
+                                       ? nullptr
+                                       : llvm::dyn_cast<clang::MemberExpr>(
+                                             to->IgnoreParenImpCasts());
+              return member != nullptr &&
+                     llvm::isa<clang::CXXThisExpr>(
+                         member->getBase()->IgnoreParenImpCasts()) &&
+                     mayBorrowFrom(member->getType()) &&
+                     ofParameter(from, parameter);
+            }));
+  }
+  /// The object that `constructor` makes holds nothing of its parameter
+  /// `index`: the members that name it, by which alone it is named, hold no
+  /// borrow (`name(std::move(name))`, a `std::string`).
+  [[nodiscard]] bool holdsNoneOf(const clang::CXXConstructorDecl &constructor,
+                                 unsigned index) {
+    const clang::FunctionDecl *definition = nullptr;
+    // (One that the compiler wrote, or `using Base::Base;`, names none.)
+    if (!constructor.isUserProvided() || constructor.isImplicit() ||
+        constructor.getInheritedConstructor() ||
+        !constructor.hasBody(definition) || definition->isDependentContext() ||
+        index >= definition->getNumParams())
+      return false;
+    const clang::ParmVarDecl &parameter = *definition->getParamDecl(index);
+    const auto mentions = [&](const clang::Stmt *statement,
+                              const auto &self) -> bool {
+      const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(statement);
+      return statement != nullptr &&
+             ((named != nullptr && named->getDecl() == &parameter) ||
+              llvm::isa<clang::LambdaExpr>(statement) ||
+              llvm::any_of(
+                  statement->children(),
+                  [&](const clang::Stmt *child) { return self(child, self); }));
+    };
+    const auto holdsNone = [&](clang::QualType type) {
+      return !mayBorrowFrom(type) && !kinds.holdsErased(type) &&
+             !kinds.polymorphicHolder(type) && !leadsToHolders(type) &&
+             !CxxKinds::anyCallable(type);
+    };
+    return !mentions(definition->getBody(), mentions) &&
+           llvm::all_of(
+               llvm::cast<clang::CXXConstructorDecl>(definition)->inits(),
+               [&](const clang::CXXCtorInitializer *each) {
+                 return !mentions(each->getInit(), mentions) ||
+                        (each->getMember() != nullptr &&
+                         holdsNone(each->getMember()->getType()));
+               });
+  }
+  /// What `call` makes of its arguments holds nothing of `argument`.
+  [[nodiscard]] bool madeWithout(const Call &call,
+                                 const Call::Argument &argument) {
+    if (std::less<>()(&argument, call.arguments.begin()) ||
+        !std::less<>()(&argument, call.arguments.end()))
+      return false;
+    const auto index =
+        static_cast<unsigned>(&argument - call.arguments.begin());
+    if (const auto *constructor =
+            llvm::dyn_cast_or_null<clang::CXXConstructorDecl>(call.callee);
+        constructor != nullptr && !isLibrary(*constructor))
+      return !constructor->isCopyOrMoveConstructor() &&
+             holdsNoneOf(*constructor, index);
+    const auto made = makingOf(call);
+    return made.has_value() && index >= made->second &&
+           holdsNoneOf(*made->first.constructor, index - made->second);
+  }
+  /// Amendment 257: the library makes an object of what `call` is given, and to
+  /// give it a reference to another type it makes a temporary that is gone when
+  /// the call returns: `std::make_unique<View>("text")`, of a class that keeps
+  /// its `const std::string &`.
+  bool keepsConverted(const Call &call) {
+    const auto made = makingOf(call);
+    if (!made.has_value())
+      return false;
+    const auto &[of, skipped] = *made;
+    for (unsigned i = 0; i < of.given.size(); ++i) {
+      const auto *temporary = llvm::dyn_cast<clang::MaterializeTemporaryExpr>(
+          of.given[i]->IgnoreParens());
+      if (temporary == nullptr || !bindsGiven(*of.constructor, i))
+        continue;
+      const std::string type =
+          "'" +
+          temporary->getType().getUnqualifiedType().getAsString(
+              ast.getPrintingPolicy()) +
+          "'";
+      const clang::Expr *given = call.arguments[skipped + i].expression;
+      error(given->getExprLoc(), rule::Escape,
+            "the new '" + of.constructor->getParent()->getNameAsString() +
+                "' would refer to a temporary " + type + " that " +
+                called(call.callee) +
+                " makes of this, which is gone when the call returns",
+            of.constructor->getParamDecl(i)->getLocation(),
+            "make the " + type +
+                " first, in a local that outlives the object, and give that; "
+                "or keep a copy in a member");
+      return true;
+    }
+    return false;
+  }
+
   /// Amendment 198: what a `std::pair` or a `std::tuple` with an element that
   /// is a reference holds, which the library makes from an argument for each:
   /// `std::tie(rows, count)` names `rows`, and nothing in it.
@@ -3697,7 +4018,8 @@ private:
                         (names && call.callee != nullptr &&
                          call.callee->getReturnType()->isLValueReferenceType());
     const auto apart = [&](const Call::Argument &argument) {
-      if (argument.parameter != nullptr && lentForCall(*argument.parameter))
+      if ((argument.parameter != nullptr && lentForCall(*argument.parameter)) ||
+          (!marked && !names && madeWithout(call, argument)))
         return true;
       if (argument.parameter == nullptr || constructs || marked)
         return false;
@@ -9081,7 +9403,8 @@ private:
   /// What a view takes from an argument it may store (§7, widened).
   [[nodiscard]] Value stored(const Flow &flow, const Call::Argument &argument,
                              const Call *into = nullptr) {
-    if (into != nullptr && onlyRuns(argument, *into))
+    if (into != nullptr &&
+        (onlyRuns(argument, *into) || madeWithout(*into, argument)))
       return {};
     Value value =
         usedAtEnd(flow, argument.expression, storedBy(flow, argument, into));
@@ -28622,7 +28945,7 @@ private:
         alias(flow, call, call.object != nullptr ? &target : nullptr,
               targetChanges || throughMember(call), starts, facts, before);
     if (!conflicts)
-      conflicts = sharedByGiven(flow, call);
+      conflicts = sharedByGiven(flow, call) || keepsConverted(call);
     const std::optional<Call> passes = starts ? std::nullopt : passedOn(call);
     const Value passesObject = passes.has_value() && passes->object != nullptr
                                    ? objectOf(flow, *passes)

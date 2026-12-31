@@ -180,6 +180,12 @@ struct FixPlanner::Impl {
         return parameter;
       const auto *first = llvm::cast<clang::FunctionDecl>(pattern(function));
       const unsigned index = parameter->getFunctionScopeIndex();
+      // (`A &&...args`: each of them is written there.)
+      if (first != function->getFirstDecl())
+        for (const clang::ParmVarDecl *each : first->parameters())
+          if (each->isParameterPack() &&
+              each->getName() == parameter->getName())
+            return each;
       return index < first->getNumParams() ? first->getParamDecl(index)
                                            : parameter;
     }
@@ -1786,6 +1792,8 @@ struct FixPlanner::Impl {
         type = macro.getInnerLoc();
       } else if (auto parens = type.getAs<clang::ParenTypeLoc>()) {
         type = parens.getInnerLoc();
+      } else if (auto pack = type.getAs<clang::PackExpansionTypeLoc>()) {
+        type = pack.getPatternLoc();
       } else if (auto array = type.getAs<clang::ArrayTypeLoc>()) {
         type = array.getElementLoc();
         behind -= behind != 0 ? 1 : 0;

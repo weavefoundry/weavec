@@ -2139,6 +2139,81 @@ struct Holder {
 };
 ```
 
+#### Temporaries that the library makes
+
+`std::make_unique`, `emplace_back` and the like make a temporary where the constructor takes a reference to another type than the one they are given. It is gone when the call returns. Let the class keep a copy, or give it an object that stays.
+
+```cpp rejected
+class Label {
+  const std::string &text_;
+public:
+  explicit Label(const std::string &text) : text_(text) {}
+  std::size_t size() const { return text_.size(); }
+};
+std::size_t measure() {
+  const auto label = std::make_unique<Label>("a text");  // a std::string
+  return label->size();
+}
+```
+
+```cpp accepted
+class Label {
+  std::string text_;
+public:
+  explicit Label(std::string text) : text_(std::move(text)) {}
+  std::size_t size() const { return text_.size(); }
+};
+std::size_t measure() {
+  const auto label = std::make_unique<Label>("a text");
+  return label->size();
+}
+```
+
+#### Factories that pass their arguments on
+
+A template that stores what it makes keeps what the constructor keeps of the arguments. It says so on its pack, and its callers are then checked.
+
+```cpp rejected
+struct Part {
+  virtual ~Part() = default;
+};
+class Bus {
+  std::vector<std::unique_ptr<Part>> parts_;
+public:
+  template <class Kind, class... Given> void attach(Given &&...given) {
+    parts_.push_back(std::make_unique<Kind>(std::forward<Given>(given)...));
+  }
+};
+struct Text : Part {
+  std::string &out;
+  explicit Text(std::string &out) : out(out) {}
+};
+void connect(Bus &bus, std::string &WEAVEC_ESCAPES out) {
+  bus.attach<Text>(out);
+}
+```
+
+```cpp accepted
+struct Part {
+  virtual ~Part() = default;
+};
+class Bus {
+  std::vector<std::unique_ptr<Part>> parts_;
+public:
+  template <class Kind, class... Given>
+  void attach(Given &&WEAVEC_ESCAPES ...given) {
+    parts_.push_back(std::make_unique<Kind>(std::forward<Given>(given)...));
+  }
+};
+struct Text : Part {
+  std::string &out;
+  explicit Text(std::string &out) : out(out) {}
+};
+void connect(Bus &bus, std::string &WEAVEC_ESCAPES out) {
+  bus.attach<Text>(out);
+}
+```
+
 #### Borrows of a locked member
 
 Another thread may change the member as soon as the lock is released, so return a copy.

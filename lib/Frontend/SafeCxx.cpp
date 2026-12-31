@@ -4423,6 +4423,10 @@ private:
         return;
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
         runs(call->getDirectCallee());
+      } else if (const auto *inherited =
+                     llvm::dyn_cast<clang::CXXInheritedCtorInitExpr>(
+                         statement)) {
+        runs(inherited->getConstructor());
       } else if (const auto *construct =
                      llvm::dyn_cast<clang::CXXConstructExpr>(statement)) {
         const clang::CXXConstructorDecl *constructor =
@@ -4777,6 +4781,73 @@ private:
                         });
   }
 
+  /// RFC 0053, amendment 257: a template of the program (`D &attach(A
+  /// &&...args)`) says that it keeps what it is given, and hands `parameter`,
+  /// in the body made for this call, only to templates of the library that make
+  /// an object whose constructor takes it by value: a number, or a value of the
+  /// parameter's own type (what that borrows, the flow follows).
+  bool handsByValue(const clang::FunctionDecl &callee,
+                    const clang::ParmVarDecl &parameter) {
+    const clang::FunctionDecl *definition = nullptr;
+    const clang::QualType given =
+        parameter.getType().getNonReferenceType().getUnqualifiedType();
+    if (isLibrary(callee) || !parameter.getType()->isReferenceType() ||
+        !callee.hasBody(definition) || !definition->isTemplateInstantiation() ||
+        definition->isDependentContext())
+      return false;
+    const auto *own =
+        definition->getParamDecl(parameter.getFunctionScopeIndex());
+    const auto takes = [&](const clang::CallExpr &call, unsigned index) {
+      const clang::FunctionDecl *to = call.getDirectCallee();
+      if (to == nullptr || !isLibrary(*to) ||
+          llvm::isa<clang::CXXOperatorCallExpr>(call) ||
+          to->getPrimaryTemplate() == nullptr)
+        return false;
+      const std::vector<const clang::CXXConstructorDecl *> &made = makes(*to);
+      if (made.size() != 1 || made.front()->getNumParams() != call.getNumArgs())
+        return false;
+      const clang::QualType type =
+          made.front()->getParamDecl(index)->getType().getUnqualifiedType();
+      return (type->isArithmeticType() && given->isArithmeticType()) ||
+             clang::ASTContext::hasSameType(type, given) ||
+             // (A `std::function` holds a copy of the lambda.)
+             (CxxKinds::anyLambda(given) && !type->isReferenceType() &&
+              CxxKinds::anyCallable(type) && CxxKinds(ast).erased(type));
+    };
+    // Every use of it is `std::forward<A>(args)`, an argument of such a call.
+    bool lets = true;
+    const auto visit = [&](const clang::Stmt *statement,
+                           const auto &self) -> void {
+      if (statement == nullptr || !lets)
+        return;
+      if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(statement);
+          named != nullptr && named->getDecl() == own) {
+        lets = false;
+        return;
+      }
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(statement);
+      for (const clang::Stmt *child : statement->children()) {
+        const auto *forwards = llvm::dyn_cast_or_null<clang::CallExpr>(child);
+        const auto *named =
+            forwards == nullptr || forwards->getNumArgs() != 1 ||
+                    !namesArgument(forwards->getBuiltinCallee())
+                ? nullptr
+                : llvm::dyn_cast<clang::DeclRefExpr>(
+                      forwards->getArg(0)->IgnoreParenImpCasts());
+        if (named != nullptr && named->getDecl() == own && call != nullptr) {
+          const auto at = llvm::find(call->arguments(), forwards);
+          if (at != call->arguments().end() &&
+              takes(*call, static_cast<unsigned>(
+                               std::distance(call->arguments().begin(), at))))
+            continue;
+        }
+        self(child, self);
+      }
+    };
+    visit(definition->getBody(), visit);
+    return lets;
+  }
+
   /// What to write if `callee`, a function of the program that another file
   /// has the body of, keeps nothing of what it is given: only its class says
   /// that it may.
@@ -4843,6 +4914,12 @@ private:
         (bodyLets(callee, parameter) || storesCopy(callee, parameter) ||
          movesOn(callee, parameter, given)))
       return;
+    if (keeps(type) && handsByValue(callee, parameter)) {
+      // (Of a pointer, what it points to is kept.)
+      if (given->isPointerType())
+        keep(valueOrigins(&argument), at, what);
+      return;
+    }
     // Amendment 25: the table says that the object keeps it. (One that a
     // constructor is given through a parameter of this function goes where the
     // object does.)

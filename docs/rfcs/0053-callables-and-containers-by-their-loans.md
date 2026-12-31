@@ -3664,6 +3664,37 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      `found.push_back(n.name)`, so that a walk over a tree may collect names. Of
      a local or a temporary of the body it is an error there. Test:
      `test/Safe/cxx-lambda-takes-itself.cpp`.
+257. **What the library makes of what it is given.**
+     `std::make_unique<Row>(name, count)`, `rows.emplace_back(name, count)`,
+     `rows.try_emplace(key, name, count)` and `std::optional<Row>(std::in_place,
+     name, count)` run a constructor of the program inside a function of the
+     library. The rules took such a call by its types: an argument that a member
+     of the class could borrow was borrowed, and nothing was known of what the
+     library made on the way. Both were wrong. In
+     `std::make_unique<View>("text")`, of a class that keeps a `const
+     std::string &`, the library makes the `std::string` from the literal, the
+     object refers to it, and it is gone when the call returns: a use after free
+     that no rule saw. And `std::make_unique<Node>(std::string("x"), parent)`,
+     whose constructor copies the name and keeps the parent, was an error
+     because a `Node` holds a reference to some `std::string`. The unit has the
+     bodies of the library's templates, and now they are read: if one
+     constructor of the program is run there, and it is given what the call was
+     given, in order, then (a) an argument whose parameter only members that
+     hold no borrow name in the constructor is not borrowed, there and where a
+     constructor is called directly; and (b) a parameter that is a reference,
+     for which the library makes a temporary, and which a member or a base keeps
+     (it, a pointer or a view to it or to a part of it), is `escape` at the
+     argument: `the new 'View' would refer to a temporary 'std::string' that
+     'make_unique' makes of this, which is gone when the call returns`. In a
+     template of the program that passes its arguments on, the error stands in
+     the template and says which call made it. (c) A template that keeps what it
+     is given says so on its pack (`template <class D, class... A> D &attach(A
+     &&WEAVEC_ESCAPES ...args)`). A call of it is then no error for an argument
+     that the constructor takes by value: a number, a value of the parameter's
+     own type, or a lambda that a `std::function` holds a copy of; of a pointer,
+     what it points to is kept. What a value borrows, the flow follows as
+     before. Tests: `test/Safe/cxx-made-by-the-library.cpp`,
+     `cxx-factories-that-keep.cpp`.
 
 ## Measured gates
 
