@@ -637,6 +637,17 @@ struct Lend {
 };
 using Lends = llvm::SmallVector<std::pair<const clang::VarDecl *, Lend>, 2>;
 
+/// Amendment 192: two local iterators into one container. `later` is after
+/// `earlier` where they are `apart`, and there or after it otherwise.
+struct Stepped {
+  const clang::VarDecl *later = nullptr;
+  const clang::VarDecl *earlier = nullptr;
+  bool apart = false;
+  /// One went on since: they are two as long as the container keeps its order.
+  bool moved = false;
+  bool operator==(const Stepped &) const = default;
+};
+
 struct Flow {
   bool reached = false;
   llvm::DenseMap<const clang::VarDecl *, Borrow> borrows;
@@ -662,11 +673,9 @@ struct Flow {
   /// `*this` keep, on some path; and that another parameter does, or a member
   /// of what it refers to (RFC 0073, amendment 2).
   llvm::SmallVector<std::pair<Place, Borrow>, 1> kept;
-  /// Amendment 192: local iterators that are at different elements of one list,
-  /// map or set, on every path.
-  llvm::SmallVector<std::pair<const clang::VarDecl *, const clang::VarDecl *>,
-                    1>
-      stepped;
+  /// Amendment 192: local iterators that are at different elements of one
+  /// container, on every path.
+  llvm::SmallVector<Stepped, 1> stepped;
 };
 
 } // namespace
@@ -850,8 +859,18 @@ static bool join(Flow &into, const Flow &from) {
     return !llvm::is_contained(from.empty, field);
   });
   const std::size_t stepped = into.stepped.size();
-  llvm::erase_if(into.stepped, [&](const auto &pair) {
-    return !llvm::is_contained(from.stepped, pair);
+  llvm::erase_if(into.stepped, [&](Stepped &pair) {
+    const auto *const other =
+        llvm::find_if(from.stepped, [&](const Stepped &e) {
+          return e.later == pair.later && e.earlier == pair.earlier;
+        });
+    if (other == from.stepped.end())
+      return true;
+    const Stepped before = pair;
+    pair.apart = pair.apart && other->apart;
+    pair.moved = pair.moved || other->moved || pair.apart != other->apart;
+    changed = changed || !(before == pair);
+    return false;
   });
   return changed || into.guards.size() != guards || into.sent.size() != sent ||
          into.empty.size() != empty || into.stepped.size() != stepped;
@@ -15810,19 +15829,7 @@ private:
   /// with `before`, that it leaves one element away: `it++`.
   [[nodiscard]] static const clang::VarDecl *
   copiedFrom(const clang::Expr *expression, bool before) {
-    while (expression != nullptr) {
-      expression = strip(expression)->IgnoreParenImpCasts();
-      if (const auto *temporary =
-              llvm::dyn_cast<clang::MaterializeTemporaryExpr>(expression))
-        expression = temporary->getSubExpr();
-      else if (const auto *made =
-                   llvm::dyn_cast<clang::CXXConstructExpr>(expression);
-               made != nullptr && made->getNumArgs() == 1 &&
-               isLibrary(*made->getConstructor()))
-        expression = made->getArg(0);
-      else
-        break;
-    }
+    expression = copiedValue(expression);
     if (before) {
       const auto *step =
           llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(expression);
@@ -15839,6 +15846,24 @@ private:
                    variable->getType()->isReferenceType()
                ? nullptr
                : variable->getCanonicalDecl();
+  }
+  /// `expression` without the copies of the library's that are made of it.
+  [[nodiscard]] static const clang::Expr *
+  copiedValue(const clang::Expr *expression) {
+    while (expression != nullptr) {
+      expression = strip(expression)->IgnoreParenImpCasts();
+      if (const auto *temporary =
+              llvm::dyn_cast<clang::MaterializeTemporaryExpr>(expression))
+        expression = temporary->getSubExpr();
+      else if (const auto *made =
+                   llvm::dyn_cast<clang::CXXConstructExpr>(expression);
+               made != nullptr && made->getNumArgs() == 1 &&
+               isLibrary(*made->getConstructor()))
+        expression = made->getArg(0);
+      else
+        break;
+    }
+    return expression;
   }
 
   /// `use` of a local iterator leaves it where it is.
@@ -15860,7 +15885,7 @@ private:
       return known->second;
     const std::optional<bool> steps = iterator(typeOf(variable));
     const bool seen =
-        steps.has_value() && !*steps &&
+        steps.has_value() &&
         everyUse(&body, variable, [&](const clang::DeclRefExpr &use) {
           if (leavesPlace(use))
             return true;
@@ -15892,16 +15917,36 @@ private:
   /// Amendment 192: `auto next = std::next(it);`, `auto gone = it++;`: two
   /// elements, until either iterator is given another place.
   void step(Flow &flow, const clang::VarDecl &variable) {
-    llvm::erase_if(flow.stepped, [&](const auto &pair) {
-      return pair.first == &variable || pair.second == &variable;
+    llvm::erase_if(flow.stepped, [&](const Stepped &pair) {
+      return pair.later == &variable || pair.earlier == &variable;
     });
     const clang::Expr *init = variable.getInit();
     if (init == nullptr || variable.getType()->isReferenceType())
       return;
+    // (`auto gone = it++;`: `it` is the later one.)
     const clang::VarDecl *from = copiedFrom(init, /*before=*/true);
-    if (const auto *call =
-            llvm::dyn_cast<clang::CallExpr>(strip(init)->IgnoreParenImpCasts());
-        from == nullptr && call != nullptr) {
+    const auto *call =
+        llvm::dyn_cast<clang::CallExpr>(strip(init)->IgnoreParenImpCasts());
+    bool ahead = false;
+    bool apart = true;
+    if (from != nullptr) {
+      const auto *back = steppedBack(init);
+      ahead = back != nullptr;
+    } else if (const auto *sum =
+                   llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(call);
+               sum != nullptr) {
+      // (`it + 1`.)
+      const auto *count =
+          sum->getNumArgs() != 2 || (sum->getOperator() != clang::OO_Plus &&
+                                     sum->getOperator() != clang::OO_Minus)
+              ? nullptr
+              : llvm::dyn_cast<clang::IntegerLiteral>(
+                    sum->getArg(1)->IgnoreParenImpCasts());
+      if (count != nullptr && !count->getValue().isZero()) {
+        from = copiedFrom(sum->getArg(0), /*before=*/false);
+        ahead = sum->getOperator() == clang::OO_Plus;
+      }
+    } else if (call != nullptr) {
       const Call described = describe(*call);
       if (standardFunction(described, "steps") &&
           !described.arguments.empty() &&
@@ -15909,13 +15954,156 @@ private:
                        [](const Call::Argument &argument) {
                          return llvm::isa<clang::CXXDefaultArgExpr>(
                              argument.expression);
-                       }))
+                       })) {
         from = copiedFrom(described.arguments.front().expression,
                           /*before=*/false);
+        ahead = !standardFunction(described, "backward");
+      }
+    }
+    // (`auto next = it; ++next;`)
+    if (from == nullptr) {
+      from = copiedFrom(init, /*before=*/false);
+      ahead = true;
+      apart = false;
     }
     if (from != nullptr && from != &variable && stepsInSight(*from) &&
         stepsInSight(variable))
-      flow.stepped.emplace_back(&variable, from);
+      flow.stepped.push_back({.later = ahead ? &variable : from,
+                              .earlier = ahead ? from : &variable,
+                              .apart = apart});
+  }
+  /// `it--`, which `init` is a copy of.
+  [[nodiscard]] static const clang::CXXOperatorCallExpr *
+  steppedBack(const clang::Expr *init) {
+    const auto *step =
+        llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(copiedValue(init));
+    return step != nullptr && step->getOperator() == clang::OO_MinusMinus
+               ? step
+               : nullptr;
+  }
+
+  /// `use` moves a local iterator, or gives it another place: what is known of
+  /// it still. `++next` and `next = list.erase(next)` leave it after `it`.
+  void moveStepped(Flow &flow, const clang::DeclRefExpr &use) {
+    const clang::VarDecl *variable = variableOf(use)->getCanonicalDecl();
+    const auto *by = llvm::dyn_cast_or_null<clang::CXXOperatorCallExpr>(
+        parents.getParentIgnoreParens(&use));
+    const bool on = by != nullptr && by->getNumArgs() != 0 &&
+                    by->getArg(0)->IgnoreParens() == &use &&
+                    by->getOperator() == clang::OO_PlusPlus;
+    const bool back = by != nullptr && by->getNumArgs() != 0 &&
+                      by->getArg(0)->IgnoreParens() == &use &&
+                      by->getOperator() == clang::OO_MinusMinus;
+    const bool erased = by != nullptr && by->getNumArgs() == 2 &&
+                        by->getOperator() == clang::OO_Equal &&
+                        by->getArg(0)->IgnoreParens() == &use &&
+                        erasesItself(*by->getArg(1), *variable);
+    llvm::erase_if(flow.stepped, [&](Stepped &pair) {
+      if (pair.later != variable && pair.earlier != variable)
+        return false;
+      // (`auto next = it; ++it;`: the other one is the later one.)
+      if (!pair.apart && !pair.moved && (on || back) &&
+          (pair.later == variable) != on)
+        std::swap(pair.later, pair.earlier);
+      if (pair.later == variable ? !on && !erased : !back)
+        return true;
+      pair.moved = pair.moved || pair.apart;
+      pair.apart = pair.apart || on || back;
+      return false;
+    });
+  }
+  /// `list.erase(next)`, which gives the place after it.
+  [[nodiscard]] bool erasesItself(const clang::Expr &value,
+                                  const clang::VarDecl &variable) {
+    const auto *call =
+        llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(copiedValue(&value));
+    if (call == nullptr || call->getNumArgs() != 1 ||
+        call->getMethodDecl() == nullptr ||
+        copiedFrom(call->getArg(0), /*before=*/false) != &variable)
+      return false;
+    const clang::QualType object = call->getImplicitObjectArgument()->getType();
+    return isLibrary(*call->getMethodDecl()) &&
+           CxxKinds::memberIs(*call->getMethodDecl(), object, "removes") &&
+           CxxKinds::memberIs(*call->getMethodDecl(), object, "searches");
+  }
+  /// Whether nothing where `later` is in scope changes the order of a
+  /// container of `type`: `list.splice(list.end(), list, it)`.
+  [[nodiscard]] bool keepsOrder(const clang::VarDecl &later,
+                                clang::QualType type) {
+    const auto [known, isNew] = orderKept.try_emplace(&later, false);
+    if (!isNew)
+      return known->second;
+    const clang::Stmt *scope = scopeOf(later);
+    if (scope == nullptr || type.isNull())
+      return false;
+    type = type.getNonReferenceType();
+    if (type->isPointerType())
+      type = type->getPointeeType();
+    bool keeps = true;
+    const auto leads = [&](const clang::Expr *given) {
+      return given != nullptr && !given->getType().isConstQualified() &&
+             (given->isGLValue() || given->getType()->isPointerType() ||
+              mayBorrowFrom(given->getType())) &&
+             (CxxKinds::anyCallable(given->getType()) ||
+              clang::ASTContext::hasSameUnqualifiedType(
+                  given->getType()->isPointerType()
+                      ? given->getType()->getPointeeType()
+                      : given->getType(),
+                  type) ||
+              kinds.reachesObject(given->getType()->isPointerType()
+                                      ? given->getType()->getPointeeType()
+                                      : given->getType(),
+                                  type));
+    };
+    forEachStatement(scope, [&](const clang::Stmt *each) {
+      const auto *made = llvm::dyn_cast<clang::CXXConstructExpr>(each);
+      if (llvm::isa<clang::CoroutineSuspendExpr>(each) ||
+          (made != nullptr && !isLibrary(*made->getConstructor()) &&
+           llvm::any_of(made->arguments(), leads)))
+        keeps = false;
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(each);
+      if (!keeps || call == nullptr)
+        return;
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      const auto *method = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(callee);
+      if (callee == nullptr) {
+        keeps = false;
+      } else if (!isLibrary(*callee)) {
+        const auto *member = llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+        keeps = !llvm::any_of(call->arguments(), leads) &&
+                (member == nullptr || method == nullptr || method->isConst() ||
+                 !leads(member->getImplicitObjectArgument()));
+      } else if (const auto *member =
+                     llvm::dyn_cast<clang::CXXMemberCallExpr>(call);
+                 member != nullptr && method != nullptr && !method->isConst()) {
+        const clang::QualType object =
+            member->getImplicitObjectArgument()->getType();
+        const auto is = [&](llvm::StringRef clause) {
+          return CxxKinds::memberIs(*method, object, clause);
+        };
+        keeps = !leads(member->getImplicitObjectArgument()) || is("removes") ||
+                is("starts") || is("ends") || is("element") || is("first") ||
+                is("last");
+      } else if (method == nullptr || method->isStatic()) {
+        // (`std::sort`, `std::swap(a, b)` of two lists.)
+        keeps = !llvm::any_of(call->arguments(), leads);
+      }
+    });
+    orderKept[&later] = keeps;
+    return keeps;
+  }
+  llvm::DenseMap<const clang::VarDecl *, bool> orderKept;
+  /// The statement that has the scope of the local `variable`.
+  [[nodiscard]] const clang::Stmt *
+  scopeOf(const clang::VarDecl &variable) const {
+    const clang::Stmt *scope = nullptr;
+    forEachStatement(&body, [&](const clang::Stmt *each) {
+      if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(each);
+          declared != nullptr &&
+          llvm::is_contained(declared->decls(), &variable))
+        scope = parents.getParent(declared);
+    });
+    return scope;
   }
 
   /// Amendment 192: the local iterators that a call which removes one element
@@ -15929,18 +16117,86 @@ private:
       return beside;
     const clang::Expr *given = call.arguments.front().expression;
     const std::optional<bool> steps = iterator(given->getType());
-    if (!steps.has_value() || *steps)
+    // (A vector's `erase` leaves what is before the place.)
+    const bool cuts =
+        CxxKinds::memberIs(*call.method, pointerType(call), "cuts");
+    if (!steps.has_value() || (*steps && !cuts))
       return beside;
+    if (cuts) {
+      if (const clang::VarDecl *gone = copiedFrom(given, /*before=*/false))
+        for (const Stepped &pair : flow.stepped)
+          if (pair.apart && pair.later == gone &&
+              keepsOrder(*gone, pointerType(call)))
+            beside.push_back(pair.earlier);
+      return beside;
+    }
     if (const clang::VarDecl *left = copiedFrom(given, /*before=*/true)) {
       if (stepsInSight(*left))
         beside.push_back(left);
       return beside;
     }
     if (const clang::VarDecl *gone = copiedFrom(given, /*before=*/false))
-      for (const auto &[one, other] : flow.stepped)
-        if (one == gone || other == gone)
-          beside.push_back(one == gone ? other : one);
+      for (const Stepped &pair : flow.stepped)
+        if (pair.apart && (pair.later == gone || pair.earlier == gone) &&
+            (!pair.moved || keepsOrder(*pair.later, pointerType(call))))
+          beside.push_back(pair.later == gone ? pair.earlier : pair.later);
     return beside;
+  }
+
+  /// Amendment 263: `*it` and `*next`, or what is called on them, are two
+  /// elements.
+  [[nodiscard]] bool areStepped(const Flow &flow, const clang::Expr &one,
+                                const clang::Expr &other) {
+    if (flow.stepped.empty())
+      return false;
+    const clang::VarDecl *first = iteratorAt(one);
+    const clang::VarDecl *second = iteratorAt(other);
+    return first != nullptr && second != nullptr &&
+           llvm::any_of(flow.stepped, [&](const Stepped &pair) {
+             return pair.apart && !containerOf(*pair.earlier).isNull() &&
+                    ((pair.later == first && pair.earlier == second) ||
+                     (pair.later == second && pair.earlier == first)) &&
+                    (!pair.moved ||
+                     keepsOrder(*pair.later, containerOf(*pair.earlier)));
+           });
+  }
+  /// The local iterator that `expression` reads the element of: `*it`, `it->`.
+  [[nodiscard]] static const clang::VarDecl *
+  iteratorAt(const clang::Expr &expression) {
+    const auto *step = llvm::dyn_cast<clang::CXXOperatorCallExpr>(
+        strip(&expression)->IgnoreParenImpCasts());
+    return step != nullptr && step->getNumArgs() == 1 &&
+                   (step->getOperator() == clang::OO_Star ||
+                    step->getOperator() == clang::OO_Arrow)
+               ? copiedFrom(step->getArg(0), /*before=*/false)
+               : nullptr;
+  }
+  /// The type of the container that a local iterator was taken from, as its
+  /// declaration shows: null if it does not.
+  [[nodiscard]] static clang::QualType
+  containerOf(const clang::VarDecl &variable) {
+    const clang::VarDecl *at = &variable;
+    for (unsigned steps = 0; at != nullptr && steps != 4; ++steps) {
+      const clang::Expr *init = copiedValue(at->getInit());
+      if (const auto *call =
+              llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(init)) {
+        // (A view may give one object for several places.)
+        const clang::QualType object =
+            call->getImplicitObjectArgument()->getType();
+        const clang::CXXMethodDecl *method = call->getMethodDecl();
+        return method != nullptr && isLibrary(*method) &&
+                       (CxxKinds::memberIs(*method, object, "starts") ||
+                        CxxKinds::memberIs(*method, object, "ends") ||
+                        CxxKinds::memberIs(*method, object, "searches"))
+                   ? object
+                   : clang::QualType();
+      }
+      const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(init);
+      at = copiedFrom(
+          call != nullptr && call->getNumArgs() != 0 ? call->getArg(0) : init,
+          /*before=*/false);
+    }
+    return {};
   }
 
   /// An iterator, and whether it steps by any number (`v.begin() + n`).
@@ -17997,6 +18253,8 @@ private:
       if (changer.expression == nullptr || other.expression == nullptr ||
           changer.place.isNull() || other.place.isNull())
         return false;
+      if (areStepped(flow, *changer.expression, *other.expression))
+        return true;
       const PlacesApart apart = placesApart(
           given(call, *changer.expression, changer.parameter),
           given(call, *other.expression, other.parameter), function, parents,
@@ -30938,10 +31196,7 @@ private:
     // (RFC 0047 amendment; RFC 0044's flow skipped it).
     const bool written = assigned.contains(&named);
     if (!flow.stepped.empty() && !leavesPlace(named))
-      llvm::erase_if(flow.stepped, [&](const auto &pair) {
-        return pair.first == variable->getCanonicalDecl() ||
-               pair.second == variable->getCanonicalDecl();
-      });
+      moveStepped(flow, named);
     if (written && !typeOf(*variable)->isReferenceType())
       return;
     variable = variable->getCanonicalDecl();

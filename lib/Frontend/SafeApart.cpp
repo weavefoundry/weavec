@@ -1413,9 +1413,12 @@ private:
   }
 
   [[nodiscard]] PlacesApart compare(const Written &left, const Written &right) {
-    // (`spans[i][k]` and `spans[j][k]` may be one element of what both view.)
+    // (`spans[i][k]` and `spans[j][k]` may be one element of what both view, as
+    // may what two pointers point to.)
     const auto viewedFrom = [&](std::size_t next) {
-      const auto isViewed = [](const Step &step) { return step.viewed; };
+      const auto isViewed = [](const Step &step) {
+        return step.viewed || step.kind == Step::Kind::Target;
+      };
       return llvm::any_of(llvm::drop_begin(left.steps, next), isViewed) ||
              llvm::any_of(llvm::drop_begin(right.steps, next), isViewed);
     };

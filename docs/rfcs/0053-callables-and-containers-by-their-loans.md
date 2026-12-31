@@ -3813,6 +3813,22 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      holds is not its element's own: `spans[i][0]` and `spans[j][0]` may be
      one. Tests: `test/Safe/cxx-told-apart.cpp`,
      `test/Safe/cxx-told-apart-members.cpp`, `test/Guards/told-apart.cpp`.
+264. **An iterator after another** (#91). `for (auto next = std::next(it); next
+     != l.end();) next = l.erase(next);` ended `it`: amendment 192 knew that
+     `next` is another element than `it` only until either went on. It is after
+     `it` still when it goes on (`++next`), or is what `erase` returned for it,
+     and those keep the pair now, with which of the two is the later one. Once
+     one went on, they are two as long as the container keeps its order, so
+     nothing in the scope of the later one may change that: a call of the
+     program that is given the container, or something that leads to it, a
+     member of the container that does more than remove or read, or a callable.
+     `auto next = it; ++next;` makes such a pair too, as do `it + 1` and, the
+     other way round, `std::prev(it)`. The elements of the two are two objects
+     for `call-alias` (amendment 263): `it->absorb(*next);`. A `std::vector`
+     leaves what is before the place that it removes, which the clause `cuts` of
+     the table says: `j = v.erase(j)` leaves `i` where `j` is after it. Tests:
+     `test/Safe/cxx-iterators-in-order.cpp`,
+     `test/Guards/iterators-in-order.cpp`.
 
 ## Measured gates
 

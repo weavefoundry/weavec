@@ -1402,10 +1402,10 @@ bool LibrarySpecParser::parseClass(bool function) {
                clause == "searches" || clause == "starts" || clause == "ends" ||
                clause == "rstarts" || clause == "rends" || clause == "places" ||
                clause == "puts" || clause == "keyed" || clause == "removes" ||
-               clause == "nonempty" || clause == "unchecked" ||
-               clause == "elements" || clause == "heads" || clause == "tails" ||
-               clause == "first" || clause == "last" || clause == "extent" ||
-               clause == "element") {
+               clause == "cuts" || clause == "nonempty" ||
+               clause == "unchecked" || clause == "elements" ||
+               clause == "heads" || clause == "tails" || clause == "first" ||
+               clause == "last" || clause == "extent" || clause == "element") {
       if (!expect('(', "after '" + clause + "'"))
         return false;
       do {

@@ -2123,7 +2123,8 @@ class std::optional : values, nullable, positions, resets(reset), makes(emplace)
 # or the end; `starts`: the first, or the end; `ends`: the end; `rstarts` and
 # `rends`: the same from the last; `places`: the one that it put there, also
 # as the first of a pair; `puts`: that, where it is given one value. What is
-# given to one that `removes` is at an element; `at` has the element that a
+# given to one that `removes` is at an element, and one that `cuts` leaves the
+# elements before that where they are; `at` has the element that a
 # `keyed` one looks for, or stops the program. A function that `walks` uses
 # the elements between its first two iterators, or of its first argument, and
 # nothing past them, whatever the callable it is given says (`sort` does not:
@@ -2135,7 +2136,7 @@ class std::span : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegi
 class std::initializer_list : starts(begin), ends(end);
 class std::basic_string_view : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend);
 class std::basic_string : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), removes(erase);
-class std::vector : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), places(emplace), puts(insert), removes(erase);
+class std::vector : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), places(emplace), puts(insert), removes(erase), cuts(erase);
 class std::deque : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), places(emplace), puts(insert), removes(erase);
 class std::list : starts(begin, cbegin), ends(end, cend), rstarts(rbegin, crbegin), rends(rend, crend), searches(erase), places(emplace), puts(insert), removes(erase);
 class std::forward_list : starts(begin, cbegin), ends(end, cend), searches(erase_after), places(emplace_after);

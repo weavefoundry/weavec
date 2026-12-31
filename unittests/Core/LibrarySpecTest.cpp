@@ -925,6 +925,8 @@ TEST(LibrarySpecTest, ClassRowsNameThreadsAndLocks) {
     EXPECT_TRUE(table.classMember(name, "extent", "size")) << name;
     EXPECT_TRUE(table.classMember(name, "element", "at")) << name;
   }
+  EXPECT_TRUE(table.classMember("std::vector", "cuts", "erase"));
+  EXPECT_FALSE(table.classMember("std::deque", "cuts", "erase"));
   EXPECT_TRUE(table.classMember("std::map", "element", "at"));
   EXPECT_TRUE(table.classMember("std::unordered_map", "element", "at"));
   EXPECT_FALSE(table.classMember("std::vector", "element", "assign"));
