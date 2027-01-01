@@ -16242,7 +16242,12 @@ private:
     if (named == nullptr)
       return false;
     bool plain = true;
+    // (Amendment 319: `for (e = h->b[i]; e; e = next) { … } h->b[i] = NULL;`.)
+    const clang::Stmt *cleared =
+        through == nullptr ? clearedAtEnd(*loop, slot, by) : nullptr;
     forEachStatement(loop->getBody(), [&](const clang::Stmt *each) {
+      if (cleared != nullptr && within(cleared, each))
+        return;
       const bool after = sources.isBeforeInTranslationUnit(by->getEndLoc(),
                                                            each->getBeginLoc());
       if (llvm::isa<clang::ReturnStmt, clang::GotoStmt, clang::BreakStmt,
@@ -16267,7 +16272,34 @@ private:
             plain && !sameSlot(step->getSubExpr(), index) &&
             (through == nullptr || variableOf(step->getSubExpr()) != through);
     });
-    return plain && releasedAfter(loop, slot, array);
+    return plain && (cleared != nullptr || releasedAfter(loop, slot, array));
+  }
+
+  /// Amendment 319: the statement of the body of `loop`, after `by`, that
+  /// stores null in `slot`, which `by` moved a block out of; null if a turn
+  /// may end before it.
+  [[nodiscard]] const clang::Stmt *clearedAtEnd(const clang::ForStmt &loop,
+                                                const clang::Expr *slot,
+                                                const clang::Stmt *by) const {
+    const auto *body = llvm::dyn_cast<clang::CompoundStmt>(loop.getBody());
+    if (body == nullptr)
+      return nullptr;
+    bool goesOn = false;
+    forEachStatement(body, [&](const clang::Stmt *each) {
+      goesOn = goesOn || llvm::isa<clang::ContinueStmt>(each);
+    });
+    if (goesOn)
+      return nullptr;
+    const auto *const at =
+        llvm::find_if(body->body(), [&](const clang::Stmt *each) {
+          const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+          return assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+                 sameSlot(assign->getLHS(), slot) &&
+                 classify(assign->getRHS()).kind == Value::Kind::Null &&
+                 sources.isBeforeInTranslationUnit(by->getEndLoc(),
+                                                   each->getBeginLoc());
+        });
+    return at == body->body_end() ? nullptr : *at;
   }
 
   /// Whether the `break` leaves a loop or a `switch` inside `loop`.

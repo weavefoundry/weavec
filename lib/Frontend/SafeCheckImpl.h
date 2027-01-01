@@ -83,6 +83,11 @@ annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 /// `joined`: gets the statements that were split, `a = b, c = d;`.
 void dropParentheses(clang::FunctionDecl &function,
                      std::vector<clang::SourceRange> &joined);
+/// Whether `a` and `b` name one place, with nothing that runs in between.
+[[nodiscard]] bool isSamePlace(const clang::Expr *a, const clang::Expr *b);
+/// RFC 0042 amendment 51: in a safe C function, a pointer and the count that
+/// bounds it are set side by side, where what stands between them cannot tell.
+void joinPairs(clang::FunctionDecl &function);
 /// The conditions of a unit's functions in one form (RFC 0041 amendment 49),
 /// and what the program says of which of their ways is likely: `likely(p)`.
 class BranchHints {

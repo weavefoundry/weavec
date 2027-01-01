@@ -35,14 +35,12 @@ void d(struct gap *g, char *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) p, size_t n) {
   free(g->buf);
   g->buf = p;
   g->end = g->cap;
-// expected-error@+1 {{'cap' bounds 'buf' and is assigned without it [weavec-safe:counted-pair]}}
   g->cap = n;
 }
 void e(struct gap *g, char *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) p, size_t n) {
   free(g->buf);
   g->buf = p;
   g->line[0] = g->buf[0];
-// expected-error@+1 {{'cap' bounds 'buf' and is assigned without it [weavec-safe:counted-pair]}}
   g->cap = n;
 }
 void f(struct gap *g, char *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) p, size_t n) {
@@ -50,14 +48,12 @@ void f(struct gap *g, char *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) p, size_t n) {
   g->buf = p;
   if (n)
     g->end = 1;
-// expected-error@+1 {{'cap' bounds 'buf' and is assigned without it [weavec-safe:counted-pair]}}
   g->cap = n;
 }
 void h(struct gap *g, char *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) p, size_t n) {
   free(g->buf);
   g->buf = p;
   g->end = strlen("abc");
-// expected-error@+1 {{'cap' bounds 'buf' and is assigned without it [weavec-safe:counted-pair]}}
   g->cap = n;
 }
 void i(struct gap *g, int *x, int k, char *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) p,

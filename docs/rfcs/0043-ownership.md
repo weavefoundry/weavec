@@ -3865,6 +3865,14 @@ conversion agents reported (S7). They override the body.
      new name: a use, a return and a store into an owner that outlives the local
      are errors as before. A use of the first name after the release is
      `stale-borrow`.
+319. **An element that a loop empties and then clears.** `for (i = 0; i <
+     m->cap; i++) { n = m->at[i]; while (n) { … } m->at[i] = NULL; }` was
+     `owner-slot`, as the assignment is not the next statement; without it the
+     loop was accepted, if the array is released after it (amendment 79). The
+     assignment now counts, if it is a statement of the loop's own body, nothing
+     between the two names the array or leaves the turn, and nothing that is
+     called changes an owner (`clearedAtEnd`). The array may stay then. Test
+     `test/Safe/ownership-cleared-after.c`.
 
 ## Measured gates
 

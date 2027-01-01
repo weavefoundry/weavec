@@ -507,6 +507,17 @@ static void zeroPointerLocals(const ModuleContext &module,
   }
 }
 
+bool TypedState::isPaired(const llvm::StoreInst &store,
+                          const TypedField &field) const {
+  if (!field.count)
+    return pairs.contains(&store);
+  const auto found = covers.find(&store);
+  return found != covers.end() && !field.counts.empty() &&
+         llvm::all_of(field.counts, [&](const CountBounds &count) {
+           return llvm::is_contained(found->second, count.pointerOffset);
+         });
+}
+
 /// §6: an object that an expression makes (a compound literal) is not zeroed as
 /// a local is. Where a pointer and its count are not stored as a pair (a call
 /// between them), the first of the two is checked against what the memory held,
@@ -515,8 +526,8 @@ static void zeroMade(const ModuleContext &module, llvm::Function &function,
                      llvm::ArrayRef<llvm::StoreInst *> stores) {
   llvm::SmallPtrSet<llvm::AllocaInst *, 8> made;
   for (llvm::StoreInst *store : stores) {
-    if (module.typedState.pairs.contains(store) ||
-        typedFieldOf(module, store->getPointerOperand()) == nullptr)
+    const TypedField *field = typedFieldOf(module, store->getPointerOperand());
+    if (field == nullptr || module.typedState.isPaired(*store, *field))
       continue;
     auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(
         llvm::getUnderlyingObject(store->getPointerOperand()));
@@ -583,10 +594,8 @@ static void zeroGiven(const ModuleContext &module, llvm::Function &function,
     return;
   std::set<std::pair<std::int64_t, std::int64_t>> members;
   for (llvm::StoreInst *store : stores) {
-    if (module.typedState.pairs.contains(store))
-      continue;
     const TypedField *field = typedFieldOf(module, store->getPointerOperand());
-    if (field == nullptr)
+    if (field == nullptr || module.typedState.isPaired(*store, *field))
       continue;
     llvm::APInt offset(64, 0);
     if (store->getPointerOperand()->stripAndAccumulateConstantOffsets(
@@ -650,19 +659,21 @@ void prepareTyped(ModuleContext &module, llvm::Function &function) {
       if (llvm::StoreInst *other =
               pairOf(module, *store, field->field.countOffset, true)) {
         state.pairs[store] = other;
-        state.pairs[other] = store;
-        state.seconds.insert(other);
+        state.covers[other].push_back(-field->field.countOffset);
         continue;
       }
-    } else if (field->count && field->counts.size() == 1) {
-      llvm::SmallVector<llvm::LoadInst *, 2> between;
-      if (llvm::StoreInst *other =
-              pairOf(module, *store, field->counts.front().pointerOffset, false,
-                     &between)) {
-        state.pairs[store] = other;
+    } else if (field->count) {
+      for (const CountBounds &count : field->counts) {
+        if (llvm::is_contained(state.covers[store], count.pointerOffset))
+          continue;
+        llvm::SmallVector<llvm::LoadInst *, 2> between;
+        llvm::StoreInst *other =
+            pairOf(module, *store, count.pointerOffset, false, &between);
+        if (other == nullptr || state.pairs.contains(other))
+          continue;
         state.pairs[other] = store;
         state.seconds.insert(other);
-        const CountBounds &count = field->counts.front();
+        state.covers[store].push_back(count.pointerOffset);
         if (!between.empty())
           if (llvm::Value *old = readCount(
                   module, store, store->getPointerOperand(), 0,
@@ -671,7 +682,6 @@ void prepareTyped(ModuleContext &module, llvm::Function &function) {
                   (count.flags & FieldBounds::CountSigned) != 0))
             for (llvm::LoadInst *load : between)
               state.countAt[load] = old;
-        continue;
       }
     }
   }
@@ -679,7 +689,7 @@ void prepareTyped(ModuleContext &module, llvm::Function &function) {
   zeroGiven(module, function, stores);
   for (llvm::StoreInst *store : stores) {
     const TypedField *field = typedFieldOf(module, store->getPointerOperand());
-    if (field == nullptr || state.pairs.contains(store))
+    if (field == nullptr || state.isPaired(*store, *field))
       continue;
     if (!field->count && field->field.kind == FieldBounds::Kind::Counted) {
       // A pointer stored alone: against the current count.

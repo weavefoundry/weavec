@@ -10972,6 +10972,8 @@ public:
       // RFC 0057 §3.1: before the code of any function that follows.
       adoptContract(*function);
       dropParentheses(*function, joined);
+      if (isSafe(*function, function->getASTContext().getSourceManager()))
+        joinPairs(*function);
       hints.take(*function);
       inheritAnnotations(*function);
       // (Before the code of a function that calls it is made: what the marks

@@ -3515,7 +3515,7 @@ private:
       llvm::IRBuilder<> builder(&store);
       builder.SetCurrentDebugLocation(store.getDebugLoc());
       if (field->count) {
-        if (state.pairs.contains(&store) || !value->getType()->isIntegerTy())
+        if (!value->getType()->isIntegerTy())
           continue;
         llvm::Value *old = state.oldCount.lookup(&store);
         if (old == nullptr)
@@ -3523,7 +3523,11 @@ private:
         // A count that grows alone: each pointer it bounds must have the
         // bytes in its object, which the shadow says (amendment 2); one that
         // shrinks needs nothing more.
+        const auto covers = state.covers.find(&store);
         for (const CountBounds &count : field->counts) {
+          if (covers != state.covers.end() &&
+              llvm::is_contained(covers->second, count.pointerOffset))
+            continue;
           llvm::IRBuilder<> at(&store);
           at.SetCurrentDebugLocation(store.getDebugLoc());
           llvm::Value *now =
@@ -3576,7 +3580,7 @@ private:
           // At the later store of the pair, with its new count.
           auto *count = llvm::cast<llvm::StoreInst>(pair);
           llvm::Instruction &at =
-              state.seconds.contains(count) ? *count : store;
+              state.seconds.contains(&store) ? store : *count;
           llvm::IRBuilder<> later(&at);
           later.SetCurrentDebugLocation(at.getDebugLoc());
           convert(at, value,

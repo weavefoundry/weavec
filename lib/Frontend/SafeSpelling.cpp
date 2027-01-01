@@ -84,9 +84,8 @@ static clang::Stmt *withoutVoid(clang::Stmt *statement) {
              : nullptr;
 }
 
-/// Whether `a` and `b` name one place, with nothing that runs in between.
 // NOLINTNEXTLINE(misc-no-recursion): as deep as the expression.
-static bool isSamePlace(const clang::Expr *a, const clang::Expr *b) {
+bool isSamePlace(const clang::Expr *a, const clang::Expr *b) {
   a = a->IgnoreParenImpCasts();
   b = b->IgnoreParenImpCasts();
   if (a->getStmtClass() != b->getStmtClass() ||

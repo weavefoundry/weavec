@@ -1280,6 +1280,32 @@ bytes at <address>` (the destination is not named); its object line is
     any pointer, a use before the count is set is an error (amendment 45), and
     the store of the count is compared with the block. Test:
     `test/Safe/counted-pair-blocks.c`.
+51. **A pointer and its count that stand apart (§3, `counted-pair`).** `v->at =
+    at; memset(v->at + v->n, 0, (cap - v->n) * sizeof *at); v->cap = cap;` is
+    how a table that grows is often written, and amendment 44 allows only steps
+    and stores of numbers between the two. A block of a safe C function that
+    sets a pointer and the count that bounds it is now read, and compiled, as if
+    the two stood side by side (`joinPairs` in `lib/Frontend/SafePairs.cpp`):
+    the later goes up to the earlier, or else the earlier down to the later, if
+    no statement between them can tell. Such a statement does not leave the
+    block; names no member that the one that moves reads or sets; changes no
+    local that it reads; writes no memory that could be what it reads; and calls
+    only the C library's functions, with no function and with no pointer to a
+    struct that has one of those members. (Nothing points to a count, or to a
+    pointer that one bounds: `field-address`.) What one of the two does is then
+    at most seen earlier or later by nobody. Tests
+    `test/Safe/counted-pair-apart.c`, `test/Guards/counted-pair-apart.c`.
+52. **A count that bounds several pointers (§6).** `t->keys = k; t->cap = cap;`,
+    where `cap` bounds `t->values` too, was taken for a pair that is complete,
+    and nothing compared the new count with the block of `values`: a fast unit
+    then believed it, and wrote past a block that had stayed small. A count is
+    now paired with each pointer that it bounds for itself: one that is stored
+    next to it, before it or after it, is compared with the new count, and the
+    block of every other one has to have the new count where it grows, as
+    amendment 2 says of a count that is stored alone. The same shows in the
+    other order: `t->cap = cap; t->keys = k; t->values = v;` compared the new
+    count with the blocks that were released, and stopped a program that is
+    right. Test `test/Guards/count-of-two.c`.
 
 ## Measured gates
 

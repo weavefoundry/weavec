@@ -209,9 +209,18 @@ struct TypedState {
   llvm::DenseMap<const llvm::Instruction *, llvm::Value *> countAt;
   /// A count's store: its old value, read before it.
   llvm::DenseMap<const llvm::Instruction *, llvm::Value *> oldCount;
-  /// Each store of a pair: the other; and the pairs' second stores.
+  /// The store of a counted pointer: the store of its count; and the pointers'
+  /// that come after it.
   llvm::DenseMap<const llvm::Instruction *, llvm::Instruction *> pairs;
   llvm::DenseSet<const llvm::Instruction *> seconds;
+  /// A count's store: how far from it the pointers are that are stored with
+  /// it. (RFC 0042 amendment 52: it may bound others, which it has to fit.)
+  llvm::DenseMap<const llvm::Instruction *, llvm::SmallVector<std::int64_t, 2>>
+      covers;
+  /// Whether `store`, of `field`, is stored with all that it bounds, or that
+  /// bounds it.
+  [[nodiscard]] bool isPaired(const llvm::StoreInst &store,
+                              const TypedField &field) const;
 };
 
 /// What the passes need of the module: types, the markers, the runtime's
