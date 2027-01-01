@@ -63,7 +63,7 @@ void __asan_poison_memory_region(const volatile void *address, size_t size) {
   const uintptr_t low = ((uintptr_t)address + 15) & ~(uintptr_t)15;
   const uintptr_t high = ((uintptr_t)address + size) & ~(uintptr_t)15;
   if (high > low) {
-    __atomic_store_n(&weavecRtPoisonedBytes, 1, __ATOMIC_SEQ_CST);
+    weavecRtPoisonsIn(low, high);
     weavecRtShadowSet(low, high - low, WeavecRtShadowUser);
   }
 }
@@ -200,7 +200,7 @@ static void annotate(uintptr_t begin, uintptr_t end, uintptr_t live,
     return;
   if (!containersUsed)
     __atomic_store_n(&containersUsed, 1, __ATOMIC_SEQ_CST);
-  __atomic_store_n(&weavecRtPoisonedBytes, 1, __ATOMIC_SEQ_CST);
+  weavecRtPoisonsIn(begin, end);
   from = (from < begin ? begin : from) & ~(uintptr_t)15;
   to = to > end ? end : to;
   if (color == 0 || (to > (end & ~(uintptr_t)15) && (end & 15) != 0)) {

@@ -837,7 +837,7 @@ private:
       } else {
         llvm::Value *bytes = check.CreateCall(
             module.runtime(
-                "cast",
+                record.mayBeEmpty ? "cast_new" : "cast",
                 llvm::FunctionType::get(
                     module.i64, {module.ptr, module.ptr, module.ptr}, false)),
             {object, layout, site});
@@ -859,8 +859,13 @@ private:
                              false)),
           {object, extent, declared,
            llvm::ConstantInt::get(module.i64, record.size->element)});
-    llvm::Value *checked =
-        builder.CreateCall(objectMarker(module), {object, one, extent});
+    llvm::Value *checked = builder.CreateCall(
+        objectMarker(module), {object,
+                               // (Amendment 58: what may be empty is compared.)
+                               record.mayBeEmpty && extent != one
+                                   ? llvm::ConstantInt::get(module.i64, 0)
+                                   : one,
+                               extent});
     // What the code had: the pointer it converted, now derived from the
     // checked object.
     llvm::Value *given =

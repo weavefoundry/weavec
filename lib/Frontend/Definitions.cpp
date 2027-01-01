@@ -205,9 +205,9 @@ struct Entry {
 
 class Recorder final : public clang::RecursiveASTVisitor<Recorder> {
 public:
-  explicit Recorder(clang::ASTContext &ast)
+  Recorder(clang::ASTContext &ast, const SafeUnit &unit)
       : ast(ast), sources(ast.getSourceManager()), names(ast),
-        policy(ast.getPrintingPolicy()) {
+        policy(ast.getPrintingPolicy()), unfit(unit.unfitParts) {
     policy.SuppressTagKeyword = false;
     // (C spells it `_Bool`, or `bool` where <stdbool.h> is included and
     // Clang had a diagnostic to print.)
@@ -511,6 +511,8 @@ private:
   const clang::SourceManager &sources;
   clang::ASTNameGenerator names;
   clang::PrintingPolicy policy;
+  /// What `SafeUnit::unfitParts` says.
+  const std::map<std::string, std::string> &unfit;
   std::vector<Entry> entries;
   std::set<std::string> seen;
   /// C: the tags the unit defines, and which recorded declarations name
@@ -705,11 +707,17 @@ private:
             .place = placeOf(tag.getLocation()),
             .description = description,
             .users = {},
-            .usersText =
-                kind == 'T' &&
-                        isAliased(llvm::dyn_cast<clang::CXXRecordDecl>(&tag))
-                    ? "aliased"
-                    : ""};
+            .usersText = kind == 'T' ? saidOfClass(tag) : ""};
+  }
+
+  /// What the units that only name the class `tag` ask of its definition.
+  [[nodiscard]] std::string saidOfClass(const clang::TagDecl &tag) const {
+    std::string said =
+        isAliased(llvm::dyn_cast<clang::CXXRecordDecl>(&tag)) ? "aliased" : "";
+    if (const auto found = unfit.find(tag.getQualifiedNameAsString());
+        found != unfit.end())
+      said += found->second;
+    return said;
   }
 
   /// A type as the source says it, with WeaveC's macros where Clang prints
@@ -773,7 +781,7 @@ std::string recordDefinitions(clang::ASTContext &ast, const SafeUnit &unit) {
   // (A unit of guarded code has a record where it has an object.)
   if (!safe && !unit.annotates && !unit.check)
     return {};
-  Recorder recorder(ast);
+  Recorder recorder(ast, unit);
   if (safe)
     recorder.TraverseDecl(ast.getTranslationUnitDecl());
   recorder.foreign(unit);
@@ -853,6 +861,8 @@ struct Records {
   std::vector<std::unique_ptr<llvm::LLVMContext>> contexts;
   std::vector<std::unique_ptr<llvm::object::IRObjectFile>> modules;
   unsigned foreign = 0;
+  /// One of them is a linked image, which has no records.
+  bool image = false;
   /// The bytes of each record section read, for a partial link to join.
   std::vector<llvm::StringRef> sections;
 };
@@ -954,8 +964,10 @@ static bool readObject(const llvm::object::ObjectFile &object, std::string from,
       continue;
     }
     if (image &&
-        (*name == ImageMarkSectionMachO || *name == ImageMarkSectionELF))
+        (*name == ImageMarkSectionMachO || *name == ImageMarkSectionELF)) {
+      records.image = true;
       return true;
+    }
     if (*name != DefinitionsSectionName && *name != DefinitionsSectionELF)
       continue;
     llvm::Expected<llvm::StringRef> contents = section.getContents();
@@ -1173,6 +1185,12 @@ static void checkNamedAliased(const std::vector<Records> &each,
                               llvm::ArrayRef<llvm::StringRef> names,
                               DefinitionsCompared &found,
                               std::vector<LinkError> &errors);
+static void checkNamedClasses(const std::vector<Records> &each,
+                              llvm::ArrayRef<llvm::StringRef> names, bool whole,
+                              DefinitionsCompared &found,
+                              std::vector<LinkError> &errors);
+static std::vector<llvm::StringRef>
+inputNames(const std::vector<Records> &each);
 static void compareEntry(
     const Recorded &entry, llvm::ArrayRef<const Recorded *> seen,
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
@@ -1219,6 +1237,11 @@ LinkRead readLink(llvm::ArrayRef<std::string> inputs, const LinkWanted &want,
   std::vector<LinkError> found;
   read.definitions = compareRecords(each, compare, found);
   read.foreign = checkForeignUses(each, counts, want.partial, found);
+  // (Another image may define it.)
+  if (!want.partial && compare &&
+      llvm::none_of(each, [](const Records &one) { return one.image; }))
+    checkNamedClasses(each, inputNames(each), /*whole=*/true, read.definitions,
+                      found);
   for (const LinkError &error : found) {
     errors << (error.input.empty() ? llvm::StringRef("weavec-cc")
                                    : llvm::StringRef(error.input))
@@ -1284,9 +1307,11 @@ std::vector<LinkError> undefinedUses(UnitRecords records,
   std::vector<Records> each = readUnits(records);
   std::vector<LinkError> errors;
   // (This numbers the units' names, by which the uses give theirs.)
-  std::ignore = compareRecords(each, /*compare=*/false, errors);
+  DefinitionsCompared compared =
+      compareRecords(each, /*compare=*/false, errors);
   std::ignore = checkForeignUses(each, /*counts=*/false, /*partial=*/false,
                                  errors, defined);
+  checkNamedClasses(each, inputNames(each), /*whole=*/true, compared, errors);
   return errors;
 }
 
@@ -1347,9 +1372,7 @@ static ForeignChecked checkForeignUses(const std::vector<Records> &each,
   std::size_t ours = 0;
   // (The comparison made each entry's `from` an index into the inputs'
   // names joined in the link's order.)
-  std::vector<llvm::StringRef> names;
-  for (const Records &one : each)
-    names.insert(names.end(), one.names.begin(), one.names.end());
+  const std::vector<llvm::StringRef> names = inputNames(each);
   for (const Records &one : each) {
     foreign += one.foreign;
     ours += one.ours.size();
@@ -1526,7 +1549,101 @@ static DefinitionsCompared compareRecords(std::vector<Records> &each,
   checkSent(each, names, found, errors);
   checkDerivedClasses(each, names, found, errors);
   checkNamedAliased(each, names, found, errors);
+  checkNamedClasses(each, names, /*whole=*/false, found, errors);
   return found;
+}
+
+/// RFC 0046, amendment 73: the classes that a unit only names, and whose
+/// objects its threads send or share, are safe for it where they are defined;
+/// `whole`: and some unit, of all there are, defines each.
+static void checkNamedClasses(const std::vector<Records> &each,
+                              llvm::ArrayRef<llvm::StringRef> names, bool whole,
+                              DefinitionsCompared &found,
+                              std::vector<LinkError> &errors) {
+  // (By the class's name: the number of what is asked, and where.)
+  std::map<std::string, std::map<std::string, const Recorded *>> relied;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries) {
+      llvm::StringRef name = entry.text(entry.name);
+      if (entry.kind != 'P' || !name.consume_back("\tnamed"))
+        continue;
+      const auto [of, which] = name.rsplit('\t');
+      relied[of.str()].try_emplace(which.str(), &entry);
+    }
+  if (relied.empty())
+    return;
+  llvm::StringSet<> defined;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries) {
+      if (entry.kind != 'T')
+        continue;
+      const auto use = relied.find(entry.text(entry.name).str());
+      if (use == relied.end() || !defined.insert(use->first).second || whole)
+        continue;
+      llvm::SmallVector<llvm::StringRef, 6> parts;
+      entry.text(entry.users).split(parts, ';', -1, /*KeepEmpty=*/false);
+      for (const llvm::StringRef part : parts) {
+        const auto asked = use->second.find(part.take_front(1).str());
+        if (asked == use->second.end())
+          continue;
+        const Recorded &shares = *asked->second;
+        const bool sends = shares.text(shares.users) == "thread-send";
+        const llvm::StringRef member = part.drop_front(1);
+        ++found.mismatches;
+        errors.push_back(
+            {.rule = shares.text(shares.users).str(),
+             .input = names[shares.from].str(),
+             .message = "'" + use->first + "' is not safe to " +
+                        (sends ? "send" : "share"),
+             .notes = {
+                 {.place = shares.text(shares.place).str(),
+                  .message = shares.text(shares.description).str(),
+                  .input = names[shares.from].str()},
+                 {.place = entry.text(entry.place).str(),
+                  .message =
+                      "defined here: " +
+                      (member.empty() ? std::string("a member")
+                                      : "its member '" + member.str() + "'") +
+                      (sends ? " leads to what another thread could change at "
+                               "the same time; own it, or share an object of a "
+                               "class that locks its members"
+                             : " could be changed by two threads with no lock; "
+                               "give the class a 'std::mutex' member, or make "
+                               "the member a 'std::atomic'"),
+                  .input = names[entry.from].str()}}});
+        break;
+      }
+    }
+  if (!whole)
+    return;
+  for (const auto &[name, asked] : relied) {
+    if (defined.contains(name))
+      continue;
+    const Recorded &shares = *asked.begin()->second;
+    const bool sends = shares.text(shares.users) == "thread-send";
+    ++found.mismatches;
+    errors.push_back(
+        {.rule = shares.text(shares.users).str(),
+         .input = names[shares.from].str(),
+         .message = "no file that is checked defines '" + name +
+                    "', so that it is not known to be safe to " +
+                    (sends ? "send" : "share"),
+         .notes = {{.place = shares.text(shares.place).str(),
+                    .message = shares.text(shares.description).str() +
+                               "; compile the file that defines it with "
+                               "weavec-c++ -fweavec-safe, or guard the object "
+                               "with a 'std::mutex' where it is shared",
+                    .input = names[shares.from].str()}}});
+  }
+}
+
+/// The names of the inputs that the entries' `from` counts.
+static std::vector<llvm::StringRef>
+inputNames(const std::vector<Records> &each) {
+  std::vector<llvm::StringRef> names;
+  for (const Records &one : each)
+    names.insert(names.end(), one.names.begin(), one.names.end());
+  return names;
 }
 
 /// RFC 0068, amendment 14: a class that a unit only declares, as
@@ -1544,7 +1661,7 @@ static void checkNamedAliased(const std::vector<Records> &each,
     return;
   for (const Records &one : each)
     for (const Recorded &entry : one.entries) {
-      if (entry.kind != 'T' || entry.text(entry.users) == "aliased")
+      if (entry.kind != 'T' || entry.text(entry.users).starts_with("aliased"))
         continue;
       const auto use = declared.find(entry.text(entry.name).str());
       if (use == declared.end())

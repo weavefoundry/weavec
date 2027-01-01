@@ -291,8 +291,26 @@ bool TagTest::allows(std::uint64_t masked, std::uint64_t mask,
   return truth == equal ? may : !must;
 }
 
-std::optional<TagTest> tagTest(const clang::Expr &condition,
-                               const clang::ASTContext &ast) {
+/// What the function that `call` calls returns, where that is all it does.
+static const clang::Expr *returnedBy(const clang::CallExpr &call) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  const clang::FunctionDecl *definition = nullptr;
+  if (callee == nullptr || !callee->hasBody(definition) ||
+      definition->isWeak() || definition->getNumParams() != call.getNumArgs())
+    return nullptr;
+  const auto *body =
+      llvm::dyn_cast_or_null<clang::CompoundStmt>(definition->getBody());
+  const auto *made =
+      body == nullptr || body->size() != 1
+          ? nullptr
+          : llvm::dyn_cast<clang::ReturnStmt>(body->body_front());
+  return made == nullptr ? nullptr : made->getRetValue();
+}
+
+// NOLINTNEXTLINE(misc-no-recursion)
+static std::optional<TagTest> tagTest(const clang::Expr &condition,
+                                      const clang::ASTContext &ast,
+                                      unsigned calls) {
   const auto constant =
       [&](const clang::Expr *e) -> std::optional<std::int64_t> {
     clang::Expr::EvalResult result;
@@ -319,6 +337,39 @@ std::optional<TagTest> tagTest(const clang::Expr &condition,
     if (!known)
       return std::nullopt;
     against = *known;
+  }
+  // (`kind_of(v) == TEXT`, `is_text(v)`.)
+  while (const auto *call = llvm::dyn_cast<clang::CallExpr>(tested)) {
+    const clang::Expr *returned =
+        test.through.size() + calls >= 4 ? nullptr : returnedBy(*call);
+    if (returned == nullptr || returned->getType()->isPointerType())
+      return std::nullopt;
+    test.through.push_back(call);
+    tested = returned->IgnoreParenImpCasts();
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(tested);
+        binary != nullptr && binary->isEqualityOp()) {
+      std::optional<TagTest> inner =
+          against != 0
+              ? std::nullopt
+              : tagTest(*tested, ast,
+                        calls + static_cast<unsigned>(test.through.size()));
+      if (!inner)
+        return std::nullopt;
+      inner->equal = inner->equal != test.equal;
+      inner->through.insert(inner->through.begin(), test.through.begin(),
+                            test.through.end());
+      return inner;
+    }
+    // (`return (enum kind)(v.flags & 0xf);`)
+    while (const auto *cast = llvm::dyn_cast<clang::CStyleCastExpr>(tested)) {
+      const clang::QualType from = cast->getSubExpr()->getType();
+      if (!from->isIntegralOrEnumerationType() ||
+          !cast->getType()->isIntegralOrEnumerationType() ||
+          cast->getType()->isBooleanType() ||
+          ast.getTypeSize(cast->getType()) < ast.getTypeSize(from))
+        return std::nullopt;
+      tested = cast->getSubExpr()->IgnoreParenImpCasts();
+    }
   }
   std::optional<std::int64_t> bits;
   if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(tested);
@@ -361,6 +412,11 @@ std::optional<TagTest> tagTest(const clang::Expr &condition,
   if (bits && test.value != whole)
     return std::nullopt;
   return test;
+}
+
+std::optional<TagTest> tagTest(const clang::Expr &condition,
+                               const clang::ASTContext &ast) {
+  return tagTest(condition, ast, 0);
 }
 
 } // namespace weavec::frontend

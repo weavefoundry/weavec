@@ -46,6 +46,6 @@ struct object *WEAVEC_OWNED first(const struct list *from) {
 }
 // The object may be in the struct's bytes.
 struct object *WEAVEC_OWNED within(struct bytes *b) { // expected-note {{declare it 'struct bytes *WEAVEC_ESCAPES b'}}
-  return object_ref(bytes_get(b)); // expected-error {{'b' is borrowed for this call and cannot be passed to the escaping parameter 'o' [weavec-safe:escape]}}
+  return object_ref(bytes_get(b)); // expected-error {{'b' is borrowed for this call, and 'object_ref' may keep what it is given as one of its owners, which 'struct object' counts [weavec-safe:escape]}}
 }
 // expected-note@* {{1 of 2 errors carry a fix}}

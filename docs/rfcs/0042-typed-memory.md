@@ -1260,6 +1260,16 @@ bytes at <address>` (the destination is not named); its object line is
     same value with the count (around it, or before it with a way out). Another
     struct's count, or a test the other way round, stays an error. Tests:
     `test/Safe/counted-pair-shrinks.c`, `test/Guards/count-shrinks.c`.
+49. **What a new object's pointer holds before it is set (§3).** A store into a
+    pointer whose count is not written yet waits for the count, and is compared
+    with it then. Where the count came first, the pair is compared at the
+    pointer, and the old pointer may be read for it. A constructor, or a
+    function that returns a struct in its caller's memory, has memory that
+    nobody wrote yet: a debug build compared with what was there before, and an
+    optimized one took the read for undefined and dropped the code that
+    followed. The pointers and the counts of such an object that the function
+    stores by themselves are zeroed where it starts, unless each is stored
+    before it can be read.
 
 ## Measured gates
 

@@ -65,13 +65,13 @@ P ret(std::string_view s) {
   return std::make_shared<Name>(s); // expected-error {{what is returned holds a borrow of 's', which its type 'P' does not show [weavec-safe:escape]}}
 }
 void outr(P &p, const int &x) {
-  p = std::make_shared<Ref>(x); // expected-error {{'p' would keep a borrow of the parameter 'x', which is lent for the call only [weavec-safe:escape]}}
+  p = std::make_shared<Ref>(x); // expected-error {{'p' would keep a borrow of the parameter 'x', which its type does not show [weavec-safe:escape]}}
 }
 void outrs(std::vector<P> &p, const int &x) {
-  p.push_back(std::make_shared<Ref>(x)); // expected-error {{'p' would keep a borrow of the parameter 'x', which is lent for the call only [weavec-safe:escape]}}
+  p.push_back(std::make_shared<Ref>(x)); // expected-error {{'p' would keep a borrow of the parameter 'x', which its type does not show [weavec-safe:escape]}}
 }
 void outt(std::vector<P> &p, const std::string &x) {
-  p.push_back(std::make_shared<Name>(x)); // expected-error {{'p' would keep a borrow of the parameter 'x', which is lent for the call only [weavec-safe:escape]}}
+  p.push_back(std::make_shared<Name>(x)); // expected-error {{'p' would keep a borrow of the parameter 'x', which its type does not show [weavec-safe:escape]}}
 }
 struct R {
   P p;

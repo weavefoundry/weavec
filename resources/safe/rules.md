@@ -6725,6 +6725,31 @@ public:
 };
 ```
 
+A helper may also release the lock while it does something slow. It holds the lock again wherever it returns, and its caller's borrows into what the lock guards end at the call, since other threads may have changed it:
+
+```cpp accepted
+class Log {
+  std::mutex mu_;
+  std::vector<std::string> lines_;
+  void flush(std::unique_lock<std::mutex> &lock) {
+    const std::vector<std::string> lines = std::move(lines_);
+    lines_ = {};
+    lock.unlock();
+    for (const std::string &line : lines)
+      std::printf("%s\n", line.c_str());
+    lock.lock();
+  }
+public:
+  void add(std::string line) {
+    std::unique_lock lock(mu_);
+    lines_.push_back(std::move(line));
+    flush(lock);
+  }
+};
+```
+
+Nothing that the lock guards is given to such a helper beside the guard. A helper in another file, which may release the lock for all its callers see, takes the guard by reference to `const` if it does not.
+
 In a class with many helpers, put what the lock guards into a struct of its own, and let the helpers take that struct. No helper can forget the lock, and none can take it twice, which would stop the program for good.
 
 ```cpp accepted

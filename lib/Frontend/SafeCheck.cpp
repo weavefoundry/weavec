@@ -4236,7 +4236,10 @@ public:
         return false;
       const clang::QualType object = given->getType()->getPointeeType();
       return (!object.isConstQualified() && refcountOf(object) != nullptr) ||
-             (counted && !holdsCounted(object));
+             (counted &&
+              // (`p->file` is no pointer to bytes of `*p`.)
+              !holdsCounted(object, !llvm::isa<clang::MemberExpr>(
+                                        argument->IgnoreParenImpCasts())));
     });
     blame(origins);
     // (A member that says WEAVEC_BORROWED: one that says both is that
@@ -4265,6 +4268,24 @@ public:
                       .str() +
                   "'";
     const clang::FunctionDecl *callee = call.getDirectCallee();
+    // (No declaration says that one is kept: it may be, as it is counted.)
+    if (!origins.empty() && counted && !inOne &&
+        (parameter == nullptr ||
+         !hasAnnotation(annotationsOf(parameter->getType(), ast),
+                        EscapesAnnotation))) {
+      report(argument->getExprLoc(), rule::Escape,
+             borrowed(firstOf(origins)) + ", and " +
+                 (callee == nullptr ? std::string("the function")
+                                    : "'" + callee->getNameAsString() + "'") +
+                 " may keep what it is given as one of its owners, which '" +
+                 passed->getPointeeType().getUnqualifiedType().getAsString(
+                     ast.getPrintingPolicy()) +
+                 "' counts",
+             "declare the parameter a pointer to 'const', if the function only "
+             "reads it, or mark '" +
+                 firstOf(origins).getName().str() + "' WEAVEC_ESCAPES too");
+      return;
+    }
     if (!origins.empty())
       report(argument->getExprLoc(), rule::Escape,
              borrowed(firstOf(origins)) +
@@ -4345,19 +4366,21 @@ public:
 
   /// Whether an object of `type` may have one inside it that counts its
   /// owners: one of its members, or in its bytes.
-  static bool holdsCounted(clang::QualType type) {
+  /// `bytes`: its characters may be those of another object.
+  static bool holdsCounted(clang::QualType type, bool bytes) {
     while (const clang::ArrayType *array = type->getAsArrayTypeUnsafe())
       type = array->getElementType();
     if (type->isPointerType() || type->isRealFloatingType() ||
         type->isEnumeralType())
       return false;
     if (type->isIntegerType())
-      return type->isAnyCharacterType() || type->isStdByteType();
+      return bytes && (type->isAnyCharacterType() || type->isStdByteType());
     const clang::RecordDecl *record = type->getAsRecordDecl();
     record = record == nullptr ? nullptr : record->getDefinition();
     return record == nullptr || refcountOf(type) != nullptr ||
-           llvm::any_of(record->fields(), [](const clang::FieldDecl *field) {
-             return holdsCounted(field->getType());
+           llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
+             return holdsCounted(field->getType(),
+                                 bytes && field->getType()->isArrayType());
            });
   }
 
@@ -10879,8 +10902,7 @@ public:
       // (Before the code of a function that calls it is made: what the marks
       // say and what the rules say is of one reading.)
       inferNoReturn(*function);
-      markPlaced(*function);
-      markTypes(*function);
+      markForCode(*function);
     } else if (llvm::isa<clang::NamespaceDecl, clang::LinkageSpecDecl,
                          clang::ExportDecl>(declaration)) {
       for (clang::Decl *each :
@@ -10901,8 +10923,15 @@ public:
   }
   void HandleInlineFunctionDefinition(clang::FunctionDecl *function) override {
     inheritAnnotations(*function);
-    markPlaced(*function);
-    markTypes(*function);
+    markForCode(*function);
+  }
+  /// What the code of `function` is made with. (A unit that has an error gets
+  /// no code, and its bodies may have expressions with no type.)
+  void markForCode(clang::FunctionDecl &function) {
+    if (compiler.getDiagnostics().hasUncompilableErrorOccurred())
+      return;
+    markPlaced(function);
+    markTypes(function);
   }
 
   /// RFC 0042 §5: a C unit's struct is annotated when its definition
@@ -11596,22 +11625,21 @@ private:
         listFound(error, rule, fixes().boundTarget());
       return;
     }
-    // RFC 0047 §7: a surveyed function's errors are recorded, once each.
-    if (owner && owner->surveyed) {
-      if (surveyedAt.emplace(file.getRawEncoding(), rule.str()).second)
-        out->errors.push_back(std::move(error));
-      return;
-    }
     // Ownership's different errors at one place (two owners leaked at one
     // return) are each reported.
     const bool ownership =
         rule.starts_with("owner") || rule == "stale-borrow" ||
         rule == "call-alias" ||
         (rule == "escape" && compiler.getLangOpts().CPlusPlus);
-    if (!reported
-             .emplace(file.getRawEncoding(),
-                      rule.str() + (ownership ? message.str() : ""))
-             .second)
+    const std::pair<clang::SourceLocation::UIntTy, std::string> place(
+        file.getRawEncoding(), rule.str() + (ownership ? message.str() : ""));
+    // RFC 0047 §7: a surveyed function's errors are recorded, once each.
+    if (owner && owner->surveyed) {
+      if (surveyedAt.insert(place).second)
+        out->errors.push_back(std::move(error));
+      return;
+    }
+    if (!reported.insert(place).second)
       return;
     clang::DiagnosticsEngine &diagnostics = compiler.getDiagnostics();
     diagnostics.Report(

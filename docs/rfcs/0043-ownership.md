@@ -3690,6 +3690,26 @@ conversion agents reported (S7). They override the body.
      the compiler compares it with null when the program runs. A function that
      takes a `struct conn *` may well link it, and the error stays. Test:
      `test/Guards/linked-after-context.c`.
+301. **A struct whose address is taken later (`owner-slot`).**
+     `consume(l.items); l.count = 0; list_init(&l);` was an error: the address
+     of `l` is given away somewhere, so the call to `consume` might have read
+     the block that was just given up. Nothing can have the address before the
+     function takes it. A place counts as lent at a call only if its address was
+     taken in a block from which that call is reached, or before it in the same
+     block.
+302. **A tag that an accessor reads (§6).** `if (kind_of(v) == TEXT)
+     free(v->u.text);`, and `if (is_text(v))`, test the tag as `v->kind == TEXT`
+     does, where the body of the accessor is in the file and returns the member,
+     or a comparison of it, or what another such accessor returns. The struct
+     may be given by pointer or by value, and the tag may be a bit field or some
+     bits of a word. A struct that is copied whole before its place is set again
+     (`v = *slot; *slot = none();`) gives up what it owns to the copy, if the
+     call that makes the new value reads none of it.
+303. **Functions with many tests.** Ways into one block are kept apart up to 24
+     of them. In a function with more, the last one stands for the rest, of
+     which nothing is known, and if that reading still has errors, one that
+     keeps only the paths of flags apart is tried. Both are readings as the
+     others are: the one with the fewest errors is reported.
 
 ## Measured gates
 

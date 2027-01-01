@@ -3903,6 +3903,36 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      object that would point into itself, `stale-borrow` for a token that was
      taken before the next one) name the annotation first. Test:
      `test/Safe/cxx-results-not-of-the-object.cpp`.
+269. **Structured bindings by their parts.** `auto [name, tags] = split(text);
+     use(std::move(name)); tags.clear();` ended what both names are of, for the
+     hidden object behind them was moved. A binding's name is its member, or its
+     half of a pair, where the class has no `get` of the program's: a move, a
+     change and a note are about that.
+270. **Callables that hold a share (amendment 215).** A callable that captured a
+     `std::shared_ptr` to an object with a lock, by value, reaches it with calls
+     of its own, which take the lock: `scheduler->schedule([state] {
+     state->step(); });`. So does one that is given to a parameter that says
+     `WEAVEC_SENDS`, where the object is of an abstract class that threads may
+     share: each derived class is asked for its lock where it is defined.
+
+271. **Objects whose types show no place for a borrow (§8).** `bool
+     Get(std::string_view *input, std::uint32_t *value)` was taken to leave a
+     borrow of the characters in `*value`'s object, and of `value` in `*input`,
+     since a pointer may be converted. An object keeps a borrow of what a plain
+     pointer or a reference refers to only if its type, as it is written, has a
+     member that can name it. Where a function stores one in an object that
+     shows no such place, it says `WEAVEC_ESCAPES` on the parameter, or is an
+     `escape` error, and its callers rest on that. What a view that is given
+     away refers to, the characters, may still be kept by what can view them,
+     but not the view itself.
+272. **A string that a pointer names is no view.** `[&](std::string_view key) {
+     out->assign(key); }` copies. That an argument is a pointer to a
+     `std::string`, and not a reference to one, made the callable keep `key`.
+273. **A comparator that the object refers to.** `order_->before(a, b)` in a
+     lambda, where `order_` is a `std::shared_ptr<const Order>` and `before` a
+     `const` virtual function, changes nothing that the function borrowed: what
+     a polymorphic object holds is not shown by its type, and a borrow of
+     something that changes may not be stored in one (§6).
 
 ## Measured gates
 

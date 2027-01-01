@@ -564,9 +564,26 @@ public:
     FrozenViews,
     FrozenCalls
   };
+  static constexpr std::array<Fact, 6> AllFacts{
+      Fact::Sendable, Fact::SendableMember, Fact::Shareable,
+      Fact::Frozen,   Fact::FrozenViews,    Fact::FrozenCalls};
+  /// Whether `type` has `which`.
+  [[nodiscard]] bool has(Fact which, clang::QualType type) {
+    return fact(which, type);
+  }
+  /// Amendment 73: gives `each` the classes of the program that the unit
+  /// defines and that another may only name.
+  void
+  forEachDefined(llvm::function_ref<void(const clang::CXXRecordDecl &)> each) {
+    DeclSet<const clang::CXXRecordDecl *> all;
+    Defined(all).TraverseDecl(ast.getTranslationUnitDecl());
+    for (const clang::CXXRecordDecl *record : all)
+      each(*record);
+  }
   /// RFC 0046, amendment 49: a class with virtual functions, of which the
   /// rules took every derived class to have `which`: the unit's do, and the
-  /// link asks it of the others.
+  /// link asks it of the others. Or (amendment 73) one that the unit only
+  /// names.
   struct Leaned {
     Fact which = Fact::Shareable;
     const clang::CXXRecordDecl *record = nullptr;
@@ -1561,6 +1578,14 @@ public:
                                                                   &record);
     Seen seen;
     return keepsBorrow(&record, given, seen, 0, false);
+  }
+
+  /// RFC 0053, amendment 271: the same by the types as they are written: what a
+  /// class derived from one of them may hold is none of it.
+  [[nodiscard]] bool mayBorrowWritten(const clang::CXXRecordDecl &record,
+                                      clang::QualType given) {
+    const llvm::SaveAndRestore<bool> as(asWritten, true);
+    return mayBorrowShown(record, given);
   }
 
   /// RFC 0053, amendment 126: a constructor of `record`, a class of the
@@ -3085,6 +3110,19 @@ public:
                         }) &&
            llvm::any_of(named, [&](clang::QualType target) {
              return related(target, given);
+           });
+  }
+
+  /// Amendment 15: no member of an object of just the class `made` can borrow
+  /// but whole objects of aliased classes.
+  [[nodiscard]] bool borrowsOnlyAliased(clang::QualType made) {
+    const llvm::SaveAndRestore<bool> hidesDerived(asWritten, true);
+    llvm::SmallVector<clang::QualType, 4> named;
+    Seen seen;
+    return made->isRecordType() && !holdsErased(made) &&
+           pointees(made, named, seen, 0, {.exact = true}) &&
+           llvm::all_of(named, [](clang::QualType target) {
+             return aliased(target->getAsCXXRecordDecl());
            });
   }
 
@@ -5643,9 +5681,7 @@ public:
                                                               b->getLocation());
     });
     for (const clang::CXXRecordDecl *base : bases)
-      for (const Fact which :
-           {Fact::Sendable, Fact::SendableMember, Fact::Shareable, Fact::Frozen,
-            Fact::FrozenViews, Fact::FrozenCalls}) {
+      for (const Fact which : AllFacts) {
         const clang::QualType type = ast.getCanonicalTagType(base);
         if (fact(which, type))
           if (const clang::CXXRecordDecl *unfit = failing(which, type))
@@ -5658,6 +5694,32 @@ private:
       llvm::DenseMap<const clang::CXXRecordDecl *,
                      llvm::SmallVector<const clang::CXXRecordDecl *, 2>>;
   std::optional<DerivedClasses> derived;
+
+  /// The classes of the program that the unit defines.
+  class Defined final : public CodeVisitor<Defined> {
+  public:
+    explicit Defined(DeclSet<const clang::CXXRecordDecl *> &all) : all(all) {}
+    // RecursiveASTVisitor's names.
+    // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    bool TraverseDecl(clang::Decl *declaration) {
+      // (None of the library's, nor a function's own.)
+      if (declaration != nullptr &&
+          !llvm::isa<clang::TranslationUnitDecl>(declaration) &&
+          (llvm::isa<clang::FunctionDecl>(declaration) ||
+           isLibrary(*declaration)))
+        return true;
+      return CodeVisitor<Defined>::TraverseDecl(declaration);
+    }
+    bool VisitCXXRecordDecl(clang::CXXRecordDecl *record) {
+      if (record->isThisDeclarationADefinition() && definedElsewhere(*record))
+        all.insert(record);
+      return true;
+    }
+    // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+
+  private:
+    DeclSet<const clang::CXXRecordDecl *> &all;
+  };
 
   /// The classes of the program the unit derives from each of its others.
   class Derived final : public CodeVisitor<Derived> {
@@ -5707,6 +5769,13 @@ private:
     if (record != nullptr && record->getDefinition() == nullptr &&
         saidByArguments(*record))
       return computeLibrary(which, type, *record);
+    if (record != nullptr && record->getDefinition() == nullptr &&
+        definedElsewhere(*record)) {
+      if (collecting)
+        pending.push_back(
+            {.which = which, .record = record->getCanonicalDecl()});
+      return true;
+    }
     if (record == nullptr || record->getDefinition() == nullptr)
       return false;
     record = record->getDefinition();
@@ -5751,6 +5820,22 @@ private:
            });
   }
 
+public:
+  /// RFC 0046, amendment 73: `record`, a class of the program that this unit
+  /// only names (`class Impl;`), is defined in another file, whose record says
+  /// whether its objects may be sent or shared: the link asks it. (A struct of
+  /// a library in C, `struct sqlite3;`, has none.)
+  [[nodiscard]] static bool
+  definedElsewhere(const clang::CXXRecordDecl &record) {
+    return !isLibrary(record) && record.isExternallyVisible() &&
+           record.getIdentifier() != nullptr && !record.isDependentContext() &&
+           !llvm::isa<clang::ClassTemplateSpecializationDecl>(record) &&
+           record.getDescribedClassTemplate() == nullptr &&
+           !record.getDeclContext()->isExternCContext() &&
+           !record.isInvalidDecl();
+  }
+
+private:
   /// What the lock guards in `field` may go from the thread that has the lock
   /// to the next. RFC 0046, amendment 50: the iterators of a list or a tree
   /// that the same lock guards may too (the map beside the list of a cache).

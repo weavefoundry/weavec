@@ -16,11 +16,13 @@
 #include "SafeTypes.h"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
 #include <optional>
 
 namespace clang {
+class CallExpr;
 class ParentMap;
 class Stmt;
 } // namespace clang
@@ -40,6 +42,10 @@ excludedByTag(const clang::Expr &whole, const TaggedUnion &tagged,
 /// `(v->type & bits) == value`, or not (`equal`).
 struct TagTest {
   const clang::MemberExpr *member = nullptr;
+  /// Amendment 302: the calls of accessors of the file through which it is
+  /// read, `kind_of(v) == TEXT`, the outermost first: `member` is in the body
+  /// of the last one's function.
+  llvm::SmallVector<const clang::CallExpr *, 2> through;
   std::uint64_t bits = 0;
   std::uint64_t value = 0;
   bool equal = true;

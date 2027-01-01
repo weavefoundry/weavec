@@ -33,7 +33,7 @@ struct J { virtual ~J() = default; std::vector<G *> kids; void set(std::string_v
 struct K { virtual ~K() = default; std::vector<std::unique_ptr<G>> kids; void set(std::string_view t); };
 void run2(const std::string &s, I &i, J &j, K &k) {
   i.set(s);
-  j.set(s); // expected-error {{the address of 's' is kept by 'j', and 'run2' only borrows it [weavec-safe:escape]}}
+  j.set(s); // expected-error {{'j' would keep a borrow of the parameter 's', which its type does not show [weavec-safe:escape]}}
   k.set(s); // expected-error {{'k' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
 }
 void go() { E e; std::string_view x; { std::string s = "a"; e.sync3(s); } }

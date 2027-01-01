@@ -771,6 +771,9 @@ struct SafeUnit {
     /// says its size: argument `argument` of `arguments`, or a constant.
     std::optional<DeclaredSize> size;
     unsigned arguments = 0;
+    /// Amendment 58: it is a new block, of a size that the call was given and
+    /// that may be 0: an array of no elements.
+    bool mayBeEmpty = false;
   };
   std::vector<CheckedCast> casts;
   /// RFC 0043 amendment 49: each member that a `__weavec.starts` mark names,
@@ -1035,6 +1038,10 @@ struct SafeUnit {
   /// those that it derives from one and that are not.
   std::vector<ThreadMember> reliedClasses;
   std::vector<ThreadMember> unfitClasses;
+  /// Amendment 73: of the classes that the unit defines (by their names), what
+  /// two threads may not do with an object, for units that only name them: the
+  /// number of each such fact, and the member that is the reason.
+  std::map<std::string, std::string> unfitParts;
   /// §7: what safe code asks when it runs: that no other thread does, where it
   /// changes a global that threads read (`changed`), or uses one that a lock
   /// guards without it. By the index of an `__weavec.alone` mark; `alone`, the

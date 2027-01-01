@@ -563,14 +563,21 @@ struct Fixer {
       std::map<std::string, const RuleFix *> facts;
       for (const RuleFix *fix : fixes)
         facts.emplace(fix->fact, fix);
-      // The values that each file reads one member of a union under; and each
-      // place that a parameter is kept in, one in a round.
+      // The values that each file reads one member of a union under; each
+      // place that a parameter is kept in, and what is to be said of each block
+      // before one statement, one in a round.
       const auto allAre = [&](llvm::StringRef kind) {
         return llvm::all_of(facts, [&](const auto &fact) {
           return llvm::StringRef(fact.first).starts_with(kind);
         });
       };
-      if (facts.size() > 1 && (allAre("when(") || allAre("kept_by("))) {
+      const auto ofBlock = [](const auto &fact) {
+        const llvm::StringRef said = fact.first;
+        return said.starts_with("released ") ||
+               (said.starts_with("if (") && said.ends_with(" abort();"));
+      };
+      if (facts.size() > 1 && (allAre("when(") || allAre("kept_by(") ||
+                               llvm::all_of(facts, ofBlock))) {
         const std::string first = facts.begin()->first;
         std::erase_if(facts,
                       [&](const auto &each) { return each.first != first; });

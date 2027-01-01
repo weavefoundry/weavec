@@ -84,7 +84,7 @@ void set1(Node &n, std::string_view WEAVEC_ESCAPES s) {
 }
 void set2(Node &n, const std::string &s) {
   if (auto *l = dynamic_cast<Label *>(&n))
-    // expected-error@+1 {{'l->text' would keep a borrow of the parameter 's', which is lent for the call only [weavec-safe:escape]}}
+    // expected-error@+1 {{'l->text' would keep a borrow of the parameter 's', which its type does not show [weavec-safe:escape]}}
     l->text = s;
 }
 void set3(Label &l, std::string_view s) { l.text = s; }

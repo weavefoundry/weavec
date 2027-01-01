@@ -481,6 +481,13 @@ None.
     `cxx-aliased-made.cpp`, `cxx-aliased-hidden-views.cpp`,
     `cxx-aliased-copies.cpp`, `test/Guards/aliased-handlers.cpp`,
     `test/Driver/definitions-aliased.cpp`.
+15. **Objects made over aliased ones.** `std::make_unique<Scan>(table)`, where
+    `Scan` has a `std::shared_ptr` to a table of nodes that refer to one
+    another, was taken for a view of `table`, and could not be returned. If all
+    that the object can borrow are whole objects of aliased classes, by the
+    types of its members, and what it is given refers to such an object, it is a
+    view only of the locals among that: its own share keeps the rest alive, and
+    the references in there are checked as the class says.
 
 ## Measured gates
 

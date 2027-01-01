@@ -32,8 +32,8 @@ void b1(int &n) { auto p = leaf([&n] { ++n; }); p->run(); }
 void b2(int &n) { auto p = leaf2([&n] { ++n; }); p->run(); }
 void b3(int &n) { Seq s; s.add(leaf([&n] { ++n; })); s.run(); }
 void b4(int &n) { Seq s; s.add(std::make_unique<Leaf>([&n] { ++n; })); s.run(); }
-void c1(int &n, Seq &s) { s.add(leaf([&n] { ++n; })); } // expected-error {{'s' would keep a borrow of the parameter 'n', which is lent for the call only [weavec-safe:escape]}}
-void c2(int &n, Seq &s) { s.add(std::make_unique<Leaf>([&n] { ++n; })); } // expected-error {{'s' would keep a borrow of the parameter 'n', which is lent for the call only [weavec-safe:escape]}}
+void c1(int &n, Seq &s) { s.add(leaf([&n] { ++n; })); } // expected-error {{'s' would keep a borrow of the parameter 'n', which its type does not show [weavec-safe:escape]}}
+void c2(int &n, Seq &s) { s.add(std::make_unique<Leaf>([&n] { ++n; })); } // expected-error {{'s' would keep a borrow of the parameter 'n', which its type does not show [weavec-safe:escape]}}
 std::unique_ptr<Node> c3(int &n) { return leaf([&n] { ++n; }); } // expected-error {{what is returned holds a borrow of 'n', which its type 'std::unique_ptr<Node>' does not show [weavec-safe:escape]}}
 std::unique_ptr<Node> d1() { int n = 0; return leaf([&n] { ++n; }); } // expected-error {{'leaf([&n] { ++n; })' holds a borrow of 'n' and is returned [weavec-safe:escape]}}
 std::unique_ptr<Node> d2() { int n = 0; return a2(n); } // expected-error {{'a2(n)' holds a borrow of 'n' and is returned [weavec-safe:escape]}}

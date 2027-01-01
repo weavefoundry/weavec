@@ -296,6 +296,8 @@ typedef struct {
   uint32_t type;
   /* RFC 0036 amendment 12: what the program mapped and unmapped. */
   int mapping;
+  /* RFC 0035 amendment 19: the program poisoned bytes of it. */
+  int poisoned;
 } HugeBlock;
 
 /* What a released huge block counts for in the quarantine: its size. One that
@@ -1524,6 +1526,10 @@ static long hugeIndex(uintptr_t address) {
   return (long)low - 1;
 }
 
+/* The huge block that the program poisoned bytes of last, and no other was
+ * added since (`weavecRtPoisonsIn`). */
+static uintptr_t lastPoisoned;
+
 /* Room for one more huge block in the list. The lock is held. */
 static int growHuge(void) {
   const size_t capacity = hugeCapacity != 0 ? hugeCapacity * 2 : 256;
@@ -1555,6 +1561,7 @@ static size_t addHuge(uintptr_t map, size_t mapBytes) {
   memmove(&hugeBlocks[at + 1], &hugeBlocks[at],
           (hugeCount - at) * sizeof(HugeBlock));
   memset(&hugeBlocks[at], 0, sizeof(HugeBlock));
+  __atomic_store_n(&lastPoisoned, 0, __ATOMIC_RELEASE);
   hugeBlocks[at].map = map;
   hugeBlocks[at].mapBytes = mapBytes;
   ++hugeCount;
@@ -3605,13 +3612,44 @@ int weavecRtInLiveBlock(uintptr_t address) {
          address - ref.base <= weavecRtLiveSize(word);
 }
 
-int weavecRtPoisonedBytes;
+/* RFC 0035 amendment 19: set once the program poisoned bytes (a container's
+ * unused capacity too) of a block in the region. */
+static unsigned char poisonedRegions[WeavecRtRegionCount];
+
+void weavecRtPoisonsIn(uintptr_t begin, uintptr_t end) {
+  if (begin >= end)
+    return;
+  if (inArena(begin) && inArena(end - 1)) {
+    const unsigned last =
+        (unsigned)((end - 1 - __weavec_rt_heap.base) >> __weavec_rt_heap.shift);
+    unsigned region =
+        (unsigned)((begin - __weavec_rt_heap.base) >> __weavec_rt_heap.shift);
+    for (; region <= last; ++region)
+      if (!__atomic_load_n(&poisonedRegions[region], __ATOMIC_RELAXED))
+        __atomic_store_n(&poisonedRegions[region], 1, __ATOMIC_SEQ_CST);
+    return;
+  }
+  if (begin == __atomic_load_n(&lastPoisoned, __ATOMIC_ACQUIRE) ||
+      end <= __atomic_load_n(&hugeLow, __ATOMIC_RELAXED) ||
+      begin >= __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
+    return;
+  take(&hugeLock);
+  {
+    size_t i;
+    for (i = 0; i < hugeCount; ++i)
+      if (hugeBlocks[i].map < end &&
+          begin < hugeBlocks[i].map + hugeBlocks[i].mapBytes)
+        hugeBlocks[i].poisoned = 1;
+    __atomic_store_n(&lastPoisoned, begin, __ATOMIC_RELEASE);
+  }
+  give(&hugeLock);
+}
 
 int weavecRtInOneBlock(uintptr_t address, uint64_t n) {
-  if (__atomic_load_n(&weavecRtPoisonedBytes, __ATOMIC_ACQUIRE))
-    return 0;
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
+    if (__atomic_load_n(&poisonedRegions[ref.region], __ATOMIC_ACQUIRE))
+      return 0;
     const uint32_t word = wordOf(ref);
     const uint64_t size = weavecRtLiveSize(word);
     return (word & WeavecRtWordState) == WeavecRtLive &&
@@ -3620,7 +3658,7 @@ int weavecRtInOneBlock(uintptr_t address, uint64_t n) {
   {
     HugeBlock block;
     return hugeFind(address, &block) && block.dead == 0 && !block.mapping &&
-           address >= block.base && address - block.base <= block.size &&
+           !block.poisoned && address >= block.base && address - block.base <= block.size &&
            n <= block.size - (address - block.base);
   }
 }

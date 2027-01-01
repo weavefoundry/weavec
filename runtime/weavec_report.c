@@ -603,6 +603,25 @@ static uintptr_t frameBase(uintptr_t at, uintptr_t bottom) {
   return at;
 }
 
+/* Whether the `size` bytes at `lo`, where a frame keeps a local, are in its
+ * lifetime: they are addressable, and what follows them is not. (Locals that
+ * are never alive together share the frame's bytes.) */
+static int isAlive(uintptr_t lo, uint64_t size) {
+  uint64_t i;
+  unsigned char value;
+  if (size == 0 || lo % 16 != 0 || !weavecRtInWindow(lo) ||
+      !weavecRtInWindow(lo + size))
+    return 0;
+  for (i = 0; i + 16 <= size; i += 16)
+    if (!weavecRtShadowFull(*weavecRtShadowOf(lo + i)))
+      return 0;
+  value = *weavecRtShadowOf(lo + i);
+  if (size % 16 == 0)
+    return weavecRtShadowPoison(value);
+  return !weavecRtShadowFull(value) && !weavecRtShadowPoison(value) &&
+         weavecRtShadowBytes(value) == size % 16;
+}
+
 /* RFC 0040 section 5.3: the frame that holds a stack address. Below the
  * address, at the first 32-byte boundary whose shadow is a left redzone or a
  * returned frame's, the two words a frame stores name its descriptor. */
@@ -616,6 +635,7 @@ static int describeFrame(uintptr_t address) {
   struct Line line = {report.object, report.object + sizeof report.object - 1};
   uint32_t i;
   int nearest = -1;
+  int alive = 0;
   uint64_t distance = ~(uint64_t)0;
   if (!weavecRtShadowReady() || !weavecRtInWindow(address))
     return 0;
@@ -641,15 +661,17 @@ static int describeFrame(uintptr_t address) {
   report.memory = StackMemory;
   report.frame = frame;
   report.frameBase = at;
-  /* The local the address lies in, or nearest. */
+  /* The local the address lies in, or nearest; of those that share bytes, one
+   * that is alive. */
   for (i = 0; i < frame->objects; ++i) {
     const uintptr_t lo = at + frame->object[i].offset;
     const uintptr_t hi = lo + frame->object[i].size;
     const uint64_t d = address < lo ? lo - address
                        : address >= hi ? address - hi + 1
                                        : 0;
-    if (d < distance)
-      distance = d, nearest = (int)i;
+    const int lives = isAlive(lo, frame->object[i].size);
+    if (d < distance || (d == distance && lives && !alive))
+      distance = d, nearest = (int)i, alive = lives;
   }
   report.local = nearest;
   putHex(&line, address);

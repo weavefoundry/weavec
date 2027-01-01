@@ -1370,6 +1370,12 @@ building it and from what the gates found. They override the body.
     next(l);`). A struct that a function of the file stores in a member of an
     object that it has a pointer to keeps its pointers as references: the fix is
     `WEAVEC_ESCAPES` on the parameter. Test `test/Convert/include-lexer.c`.
+39. **Statements before one statement.** Facts that are each a statement to be
+    put before the same one (`free(a);` and `free(b);` before a `return`) are no
+    rivals: the fixer writes one in a round, and the next round asks for the
+    other. And for an owner that is a member of a tagged union, or an element of
+    an array, the advice after a move is what the place needs, the tag or the
+    whole struct, and not null.
 
 ## Measured gates
 

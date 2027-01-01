@@ -991,6 +991,12 @@ override the body.
     early as a guard is; and a copy from a constant overlaps nothing that can
     be written. In `verify` mode each is checked as before. Test:
     `test/Guards/ir-containers-of-views.cpp`.
+19. **Poisoned bytes, by block (§2.3).** Amendment 17 looked a long range up in
+    the heap only while the program had poisoned nothing. In a C++ program that
+    is never so: the standard library's containers annotate their unused
+    capacity, and a parser that makes a view of the rest of its input at each
+    step took quadratic time in the checked mode. It is now remembered by region
+    of the heap, and by huge block, whether anything was poisoned there.
 
 ### Measured gates
 

@@ -276,6 +276,10 @@ different program.
     is counted there keeps the block. It does so until the share is given up or
     away, and only on the paths that counted it. Test
     `test/Safe/shares-under-lock.c`.
+14. **What a count is told.** A function that stores a pointer to a counted
+    block that it does not own, in a parameter whose declaration says nothing,
+    gives two errors: that the pointer is kept (`escape`), and that no share was
+    taken. The first is left out where the second says how to write both.
 
 ## Measured gates
 

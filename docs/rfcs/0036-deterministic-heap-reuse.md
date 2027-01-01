@@ -670,6 +670,10 @@ override the body.
     the kernel has no addresses left, the runtime sweeps and asks again. 20,000
     maps and unmaps of 1 MiB take 0.38 s, against 0.08 s without WeaveC. Test
     `test/Guards/unmapped-memory.c`.
+13. **The local that a report names.** Locals that are never alive together
+    share a frame's bytes (§2). A report about an address in such bytes names
+    the one that is alive, by the shadow, and not the one that the frame's
+    description lists first.
 
 ## Measured gates
 

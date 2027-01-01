@@ -23,5 +23,5 @@ void f9() { auto [a, b] = std::tuple<std::string, std::string>("x", "y"); sink(s
 void g3(std::pair<std::string, int> &p) { auto &[a, b] = p; sink(std::move(a)); a = "k"; }
 void g4(std::map<std::string, std::string> &m) { for (auto &[k, v] : m) sink(std::exchange(v, {})); }
 void g5() { auto [a, b] = P{"x", "y"}; const char &c = a[0]; sink(std::move(a)); sink(std::string(1, c)); } // expected-error {{'c' points into 'a', which was moved [weavec-safe:stale-borrow]}}
-void g6() { auto [a, b] = std::pair<std::string, std::string>("x", "y"); const char &c = a[0]; sink(std::move(a)); sink(std::string(1, c)); } // expected-error {{'c' points into 'this object', which was moved [weavec-safe:stale-borrow]}}
+void g6() { auto [a, b] = std::pair<std::string, std::string>("x", "y"); const char &c = a[0]; sink(std::move(a)); sink(std::string(1, c)); } // expected-error {{'c' points into 'a', which was moved [weavec-safe:stale-borrow]}}
 void g7() { auto [a, b] = P{"x", "y"}; for (int i = 0; i < 2; ++i) sink(std::move(a)); } // expected-error {{'a' is used after it was moved [weavec-safe:owner-moved]}}

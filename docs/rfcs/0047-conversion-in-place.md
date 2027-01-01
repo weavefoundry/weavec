@@ -1179,6 +1179,9 @@ building it and from what the gates found. They override the body.
     from there on; so does a member function of a class that has
     `shared_from_this()`, which had been missed. Test:
     `test/Safe/cxx-shared-until.cpp`.
+27. **A survey records each ownership error.** Two errors of different kinds or
+    about different places at one statement were recorded as one, and `weavec
+    fix` saw the second only after it had fixed the first.
 
 ## Measured gates
 

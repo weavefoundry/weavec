@@ -31,10 +31,17 @@
 
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
+
+#include <cstdlib>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace weavec::frontend::guard {
 
@@ -549,6 +556,68 @@ static void zeroMade(const ModuleContext &module, llvm::Function &function,
   }
 }
 
+/// Whether `function` is a constructor.
+static bool isConstructor(const llvm::Function &function) {
+  llvm::ItaniumPartialDemangler name;
+  // (`.weavec.safe`, `.weavec.t`)
+  const std::string symbol = function.getName().split('.').first.str();
+  if (name.partialDemangle(symbol.c_str()) || !name.isCtorOrDtor())
+    return false;
+  std::size_t size = 0;
+  char *base = name.getFunctionBaseName(nullptr, &size);
+  const bool made = base != nullptr && base[0] != '~';
+  std::free(base); // NOLINT(cppcoreguidelines-no-malloc): the demangler's
+  return made;
+}
+
+/// Amendment 49: the same for the object that a constructor makes, or that a
+/// function returns in the memory its caller gives it: nobody has written there
+/// yet. The pointers and the counts that the function stores by themselves are
+/// zeroed where it starts.
+static void zeroGiven(const ModuleContext &module, llvm::Function &function,
+                      llvm::ArrayRef<llvm::StoreInst *> stores) {
+  if (function.arg_empty())
+    return;
+  const auto *given = function.getArg(0);
+  if (!given->hasStructRetAttr() && !isConstructor(function))
+    return;
+  std::set<std::pair<std::int64_t, std::int64_t>> members;
+  for (llvm::StoreInst *store : stores) {
+    if (module.typedState.pairs.contains(store))
+      continue;
+    const TypedField *field = typedFieldOf(module, store->getPointerOperand());
+    if (field == nullptr)
+      continue;
+    llvm::APInt offset(64, 0);
+    if (store->getPointerOperand()->stripAndAccumulateConstantOffsets(
+            module.layout, offset, /*AllowNonInbounds=*/true) != given)
+      continue;
+    const std::int64_t at = offset.getSExtValue();
+    const auto pointer =
+        static_cast<std::int64_t>(module.layout.getPointerSize());
+    members.emplace(at,
+                    static_cast<std::int64_t>(module.layout.getTypeStoreSize(
+                        store->getValueOperand()->getType())));
+    if (field->count)
+      for (const CountBounds &count : field->counts)
+        members.emplace(at + count.pointerOffset, pointer);
+    else if (field->field.kind == FieldBounds::Kind::Counted &&
+             field->field.countWidth != 0)
+      members.emplace(at + field->field.countOffset, field->field.countWidth);
+  }
+  if (members.empty())
+    return;
+  llvm::BasicBlock::iterator start =
+      function.getEntryBlock().getFirstNonPHIOrDbgOrAlloca();
+  llvm::IRBuilder<> builder(&function.getEntryBlock(), start);
+  for (const auto &[at, width] : members)
+    builder.CreateMemSet(
+        builder.CreatePtrAdd(function.getArg(0),
+                             llvm::ConstantInt::getSigned(module.i64, at)),
+        llvm::ConstantInt::get(module.i8, 0), static_cast<std::uint64_t>(width),
+        llvm::Align(1));
+}
+
 void prepareTyped(ModuleContext &module, llvm::Function &function) {
   TypedState &state = module.typedState;
   zeroPointerLocals(module, function);
@@ -607,6 +676,7 @@ void prepareTyped(ModuleContext &module, llvm::Function &function) {
     }
   }
   zeroMade(module, function, stores);
+  zeroGiven(module, function, stores);
   for (llvm::StoreInst *store : stores) {
     const TypedField *field = typedFieldOf(module, store->getPointerOperand());
     if (field == nullptr || state.pairs.contains(store))

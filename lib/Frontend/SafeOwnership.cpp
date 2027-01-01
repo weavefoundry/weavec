@@ -2709,13 +2709,15 @@ private:
     if (joined == 0)
       return Kept::Joined;
     const unsigned apart = errorsWith(taking, Kept::Apart, &movedApart);
+    // (Amendment 303: where many tests make more ways into a block than are
+    // looked at, the flags alone may keep those apart that matter.)
+    if (apart != 0 &&
+        errorsWith(taking, Kept::ByFlags) < std::min(apart, joined))
+      return Kept::ByFlags;
     // (As many, and the first reading did not see which local took the block:
     // the second says what is wrong with the function.)
-    if (apart < joined || (apart == joined && movedApart < movedJoined))
-      return Kept::Apart;
-    return apart == std::numeric_limits<unsigned>::max() &&
-                   errorsWith(taking, Kept::ByFlags) < joined
-               ? Kept::ByFlags
+    return apart < joined || (apart == joined && movedApart < movedJoined)
+               ? Kept::Apart
                : Kept::Joined;
   }
 
@@ -2892,6 +2894,10 @@ private:
   /// Those of them whose address something may still have after the call that
   /// it was given to.
   llvm::DenseSet<const clang::VarDecl *> exposed;
+  /// Where it was given so.
+  llvm::DenseMap<const clang::VarDecl *,
+                 llvm::SmallPtrSet<const clang::Stmt *, 2>>
+      exposing;
   /// The variables declared in a block within the body, which end before it.
   llvm::DenseSet<const clang::VarDecl *> scoped;
   /// Whether the function assigns a pointer to a place that is no local.
@@ -3271,15 +3277,17 @@ private:
     return out;
   }
 
-  /// How to assign an owner that was moved out of `place`: null, or, for a
-  /// tagged union's, its tag, and for an array's, the struct.
+  /// How to assign an owner that was moved out of `place`: null, or, for one
+  /// in a struct that is a tagged union's member, the tag, and for an array's,
+  /// the struct.
   [[nodiscard]] static std::string assignment(const Place &place) {
     Place at{.root = place.root};
-    for (const std::uintptr_t step : place.path) {
+    for (std::size_t i = 0; i < place.path.size(); ++i) {
+      const std::uintptr_t step = place.path[i];
       if (step != StepDeref && step != StepIndex) {
         const clang::FieldDecl *field = fieldOf(step);
         if (const auto tagged = taggedUnion(*field);
-            tagged && tagged->tag != nullptr)
+            tagged && tagged->tag != nullptr && i + 2 < place.path.size())
           return text(at.with(stepOf(tagged->tag))) +
                  " = …;' (another value: storing the tag clears the union)";
         if (field->getType()->isArrayType() && field->getParent()->isStruct())
@@ -6146,8 +6154,10 @@ private:
       };
       if (const auto *address = llvm::dyn_cast<clang::Expr>(statement))
         if (const clang::VarDecl *variable = pointedInto(*address);
-            variable != nullptr && !lentForCall(*address))
+            variable != nullptr && !lentForCall(*address)) {
           exposed.insert(variable);
+          exposing[variable].insert(statement);
+        }
       if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
           assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
           assign->getType()->isPointerType()) {
@@ -16373,7 +16383,11 @@ private:
       only = parent;
       parent = parents.getParent(only);
     }
-    const bool among = llvm::isa_and_nonnull<clang::CompoundStmt>(parent);
+    // (`case INTS: free(c->ints); break;`: among them too.)
+    const clang::Stmt *list = parent;
+    while (llvm::isa_and_nonnull<clang::SwitchCase, clang::LabelStmt>(list))
+      list = parents.getParent(list);
+    const bool among = llvm::isa_and_nonnull<clang::CompoundStmt>(list);
     if (const clang::Expr *either = choiceWith(name, only))
       return branchWant(either);
     const auto bodyOf = [&]() -> bool {
@@ -27101,6 +27115,44 @@ private:
            (state.bits & StatePending) == 0 && state.how != How::Realloc;
   }
 
+  /// Whether something may have the address of `variable` where `call` runs, in
+  /// the block that is reported: not one that the function takes after it, or
+  /// on another path (amendment 301).
+  [[nodiscard]] bool exposedBefore(const clang::VarDecl *variable,
+                                   const clang::CallExpr *call) const {
+    const auto taken = exposing.find(variable);
+    if (taken == exposing.end())
+      return false;
+    if (call == nullptr || atBlock == nullptr)
+      return true;
+    const auto takes = [&](const clang::CFGBlock &block,
+                           const clang::Stmt *until) {
+      for (const clang::CFGElement &element : block)
+        if (const auto at = element.getAs<clang::CFGStmt>()) {
+          if (taken->second.contains(at->getStmt()))
+            return true;
+          if (at->getStmt() == until)
+            return false;
+        }
+      return false;
+    };
+    if (takes(*atBlock, call))
+      return true;
+    llvm::SmallPtrSet<const clang::CFGBlock *, 16> seen;
+    llvm::SmallVector<const clang::CFGBlock *, 16> work{atBlock};
+    while (!work.empty())
+      for (const clang::CFGBlock::AdjacentBlock &adjacent :
+           work.pop_back_val()->preds()) {
+        const clang::CFGBlock *from = adjacent.getReachableBlock();
+        if (from == nullptr || !seen.insert(from).second)
+          continue;
+        if (takes(*from, nullptr))
+          return true;
+        work.push_back(from);
+      }
+    return false;
+  }
+
   /// RFC 0062 §5: the places that hold a pointer to a block they gave up,
   /// where `call` runs, or (null) where an owner of a `pointee` is read by a
   /// path that is not followed.
@@ -27122,7 +27174,7 @@ private:
           place.root->hasLocalStorage() &&
           (place.path.empty() ? !llvm::isa<clang::ParmVarDecl>(place.root)
                               : !place.root->getType()->isPointerType());
-      if (local && !exposed.contains(place.root))
+      if (local && !exposedBefore(place.root, call))
         continue;
       // (A parameter's block: its caller's place may hold it still.)
       if (place.path.empty()
@@ -27137,6 +27189,10 @@ private:
         continue;
       if (call != nullptr && !givesShare(state.cause) &&
           !givesPointer(*state.cause, ast)) {
+        // (`v = *p; *p = empty();`, of a function that reads nothing of ours.)
+        if (givesNumbers(*call) && definitionOf(*call) != nullptr &&
+            namesNoGlobal(*call))
+          continue;
         // (`*a = *b;`: no pointer to keep the block of.)
         error(call->getExprLoc(), rule::OwnerSlot,
               cat("'", text(place),
@@ -30029,6 +30085,13 @@ private:
       base = value.place.place.with(StepDeref);
     else
       return;
+    // (`struct column *c = &f->columns[f->count++]; column_init(c, name);`: an
+    // element that the function does not name, as in `c->name = …;`.)
+    if (value.kind == Value::Kind::Load && value.place.place.path.empty() &&
+        borrows(value.place.place.root))
+      if (const Located object = pointeeOf(argument);
+          !object.known || !object.named)
+        return;
     llvm::SmallVector<Place, 8> fields;
     ownerFields(pointer->getPointeeType(), base, fields);
     // A parameter that is only handed on is initialized by this function.
@@ -36503,10 +36566,63 @@ private:
       return true;
     });
   }
+  /// Amendment 302: the place that `lvalue`, in the body of the last of
+  /// `calls`, is for this function: each parameter is what its call is given.
+  // NOLINTNEXTLINE(misc-no-recursion)
+  [[nodiscard]] Located
+  placeThrough(const clang::Expr *lvalue,
+               llvm::ArrayRef<const clang::CallExpr *> calls) const {
+    if (calls.empty())
+      return placeOf(lvalue);
+    lvalue = stripLoad(lvalue->IgnoreParenImpCasts());
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(lvalue)) {
+      const auto *field =
+          llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+      Located at = member->isArrow() ? pointeeThrough(member->getBase(), calls)
+                                     : placeThrough(member->getBase(), calls);
+      if (field == nullptr || !at.known || !at.named)
+        return {};
+      at.place.path.push_back(stepOf(field));
+      at.type = field->getType();
+      return at;
+    }
+    if (const clang::Expr *given = givenThrough(lvalue, calls))
+      return placeThrough(stripLoad(given->IgnoreParenImpCasts()),
+                          calls.drop_back());
+    return {};
+  }
+  /// The same for what a pointer there points to.
+  // NOLINTNEXTLINE(misc-no-recursion)
+  [[nodiscard]] Located
+  pointeeThrough(const clang::Expr *pointer,
+                 llvm::ArrayRef<const clang::CallExpr *> calls) const {
+    if (calls.empty())
+      return pointeeOf(pointer);
+    pointer = stripLoad(pointer->IgnoreParenImpCasts());
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(pointer);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+      return placeThrough(address->getSubExpr(), calls);
+    const clang::Expr *given = givenThrough(pointer, calls);
+    return given == nullptr ? Located{}
+                            : pointeeThrough(given, calls.drop_back());
+  }
+  /// The argument of the last of `calls` that `named`, in its function, is.
+  [[nodiscard]] static const clang::Expr *
+  givenThrough(const clang::Expr *named,
+               llvm::ArrayRef<const clang::CallExpr *> calls) {
+    const auto *parameter =
+        llvm::dyn_cast_or_null<clang::ParmVarDecl>(variableOf(named));
+    const unsigned index =
+        parameter == nullptr ? 0 : parameter->getFunctionScopeIndex();
+    return parameter == nullptr || index >= calls.back()->getNumArgs()
+               ? nullptr
+               : calls.back()->getArg(index);
+  }
+
   void
   refineTag(Flow &flow, const TagTest &test,
             llvm::function_ref<bool(std::uint64_t, std::uint64_t)> allows) {
-    const Located tag = placeOf(test.member);
+    const Located tag = placeThrough(test.member, test.through);
     if (!tag.known || !tag.named || tag.place.path.empty())
       return;
     Place base = tag.place;
@@ -37257,10 +37373,11 @@ private:
     work.emplace(rank[entry.getBlockID()], 0);
     unsigned steps = 0;
     const unsigned limit = 256 * (count + 4);
-    // More ways into one block than this are not looked at one by one.
+    // More ways into one block than this are not looked at one by one: the
+    // last one is that of all the others, of which nothing is known
+    // (amendment 303).
     constexpr std::size_t Ways = 24;
     // What `flow`, at the start of `block`, leaves for the blocks after it.
-    // False if there are too many ways.
     const auto pass = [&](const clang::CFGBlock *block, Flow out,
                           std::vector<std::vector<Flow>> &into, Along round) {
       const llvm::SaveAndRestore<const Flow *> restored(here);
@@ -37280,17 +37397,19 @@ private:
           if (meet(armFlow(*arm, edge.facts), edge) && round == Along::All)
             for (const std::size_t each : llvm::seq(ways.size()))
               work.emplace(rank[next->getBlockID()], each);
-        auto target = llvm::find_if(
-            ways, [&](const Flow &flow) { return flow.facts == edge.facts; });
-        if (target == ways.end()) {
-          if (ways.size() == Ways)
-            return false;
-          target = ways.insert(ways.end(), Flow());
+        const auto same = [&](const Flow &flow) {
+          return flow.facts == edge.facts;
+        };
+        auto target = llvm::find_if(ways, same);
+        if (target == ways.end() && ways.size() + 1 >= Ways) {
+          edge.facts = {};
+          target = llvm::find_if(ways, same);
         }
+        if (target == ways.end())
+          target = ways.insert(ways.end(), Flow());
         if (meet(*target, edge) && round == Along::All)
           work.emplace(rank[next->getBlockID()], target - ways.begin());
       }
-      return true;
     };
     const auto settle = [&] {
       steps = 0;
@@ -37298,9 +37417,9 @@ private:
         const auto [at, way] = *work.begin();
         work.erase(work.begin());
         const clang::CFGBlock *block = order[at];
-        if (++steps > limit ||
-            !pass(block, in[block->getBlockID()][way], in, Along::All))
+        if (++steps > limit)
           return false;
+        pass(block, in[block->getBlockID()][way], in, Along::All);
       }
       return true;
     };
@@ -37312,15 +37431,14 @@ private:
     for (unsigned round = 0; closer && round < Rounds; ++round) {
       std::vector<std::vector<Flow>> tighter(count);
       tighter[entry.getBlockID()] = in[entry.getBlockID()];
-      bool fits = true;
       for (const clang::CFGBlock *block : order)
         if (goesBack({block}, rank))
           for (const Flow &way : in[block->getBlockID()])
-            fits = fits && pass(block, way, tighter, Along::Back);
+            pass(block, way, tighter, Along::Back);
       for (const clang::CFGBlock *block : order)
         for (const Flow &way : tighter[block->getBlockID()])
-          fits = fits && pass(block, way, tighter, Along::Forward);
-      if (!fits || tighter == in)
+          pass(block, way, tighter, Along::Forward);
+      if (tighter == in)
         break;
       std::swap(in, tighter);
       for (const clang::CFGBlock *block : order)

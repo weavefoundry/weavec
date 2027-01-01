@@ -1998,7 +1998,8 @@ private:
     // type the runtime found after it (amendment 22); accesses inside the
     // one object need no check.
     if (const auto size = checkedObject(*call)) {
-      constantSizes[value] = {.bytes = *size, .mayBeNull = true};
+      if (*size != 0)
+        constantSizes[value] = {.bytes = *size, .mayBeNull = true};
       return known[value] = {.lo = call,
                              .hi = builder.CreateGEP(module.i8, call,
                                                      checkedExtent(*call))};

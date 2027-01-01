@@ -2955,6 +2955,17 @@ public:
         call != nullptr && record.delta == 0) {
       record.size = sizeOfResult(*call, ast);
       record.arguments = call->getNumArgs();
+      // (A size that is written down is that of an object.)
+      record.mayBeEmpty =
+          (record.size ||
+           hasAnnotation(annotationsOf(call->getCallReturnType(ast), ast),
+                         OwnedAnnotation)) &&
+          llvm::any_of(call->arguments(), [&](const clang::Expr *each) {
+            clang::Expr::EvalResult known;
+            return each->getType()->isIntegerType() &&
+                   (!each->EvaluateAsInt(known, ast) ||
+                    known.Val.getInt().isZero());
+          });
     }
     if (conversion->polymorphic && ast.getLangOpts().RTTI) {
       record.polymorphic = true;

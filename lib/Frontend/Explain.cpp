@@ -115,9 +115,27 @@ static llvm::StringRef reportPage(llvm::StringRef kind) {
   return found == sections.end() ? llvm::StringRef() : *found;
 }
 
+/// `text` without what the site says of the last release, where that differs
+/// from this compiler (`<!-- since 0.26.0 -->` to `<!-- /since -->`).
+static std::string ofThisVersion(llvm::StringRef text) {
+  constexpr llvm::StringLiteral End = "<!-- /since -->";
+  std::string kept;
+  while (true) {
+    const auto [before, note] = text.split("<!-- since ");
+    kept += before;
+    if (before.size() == text.size())
+      return kept;
+    text = note.split(End).second;
+    // (A note of its own lines leaves no empty ones.)
+    if (kept.empty() || kept.back() == '\n')
+      text = text.ltrim('\n');
+  }
+}
+
 /// Prints a part of a page: its links lead to the site from anywhere.
-static void print(llvm::StringRef text) {
-  text = text.rtrim();
+static void print(llvm::StringRef page) {
+  const std::string shown = ofThisVersion(page);
+  llvm::StringRef text = llvm::StringRef(shown).rtrim();
   while (true) {
     const auto [before, after] = text.split("](/");
     llvm::outs() << before;

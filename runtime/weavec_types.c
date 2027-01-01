@@ -1024,7 +1024,7 @@ static enum Answer namedAt(uintptr_t address,
 
 static __attribute__((noinline)) uint64_t
 castSlow(const void *address, const struct __weavec_rt_layout *target,
-         const struct __weavec_rt_site *site) {
+         const struct __weavec_rt_site *site, int mayBeEmpty) {
   enum Answer result;
   uint64_t run;
   if (address == NULL || target == NULL)
@@ -1061,8 +1061,9 @@ castSlow(const void *address, const struct __weavec_rt_layout *target,
     }
   } else if (result == No) {
     /* RFC 0054 amendment 28: a block of no bytes (`malloc(0)` through a
-     * pointer) holds no scalar, and the accesses are compared with that. */
-    if ((target->flags & WeavecRtLayoutScalar) != 0) {
+     * pointer) holds no scalar, and the accesses are compared with that.
+     * Amendment 58: nor a struct, where the block is new: an array of none. */
+    if (mayBeEmpty || (target->flags & WeavecRtLayoutScalar) != 0) {
       const struct weavecRtHeapObject block =
           weavecRtHeapObjectAt((uintptr_t)address);
       if (block.found && (uintptr_t)address - block.base == block.size)
@@ -1089,7 +1090,13 @@ uint64_t __weavec_rt_cast(const void *address,
         size - target->size < target->size)
       return target->size;
   }
-  return castSlow(address, target, site);
+  return castSlow(address, target, site, 0);
+}
+
+uint64_t __weavec_rt_cast_new(const void *address,
+                              const struct __weavec_rt_layout *target,
+                              const struct __weavec_rt_site *site) {
+  return castSlow(address, target, site, 1);
 }
 
 /* Amendment 51: a block of an allocator that no record knows (a mapping, the

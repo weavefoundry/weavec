@@ -1914,6 +1914,41 @@ building it and from what the gates found. They override the body.
     compares and keeps nowhere. With a second callable, which gets what the
     projection returns, it is an error still, as it is for a lambda that is
     given to anything else. Test: `test/Safe/cxx-projections.cpp`.
+72. **A thread that is detached.** `std::thread(job).detach()`, of a parameter
+    that says `WEAVEC_SENDS` and is taken by value, is no error: what the
+    callable captured goes along with the copy, and each caller is asked whether
+    it may.
+73. **Classes that a file only names.** A class with a hidden state, `class
+    Impl; const std::shared_ptr<Impl> impl_;`, could not be shared with a
+    thread, and nothing that the program could write said that it may be. Rust
+    decides it from the definition, which is in the same crate. Here a file that
+    only names a class of the program takes it to be safe to send and to share,
+    and records what it relied on. The file that defines the class records what
+    of it is not safe, and which member is the reason. The link, and `weavec
+    check`, compare the two: an unsafe class is an error there, with a note at
+    each of the two places, and so is one that no file WeaveC checked defines. A
+    struct that a C header names (`struct sqlite3;`) is not safe to share, as
+    before.
+
+    The note for a member that is `const` already no longer advises to make it
+    `const`. It names what the member leads to, and the class derived from that,
+    if that is the reason.
+74. **Helpers that release the lock for a while (§6).** `lock.unlock(); write();
+    lock.lock();` was accepted for a guard that is a local (amendment 1), and
+    refused for one that the function was given: a program that works under one
+    lock, and writes files without it, had to be cut into phases. A member
+    function of the class that has the lock may now do so. Its caller takes the
+    guard to hold the lock after the call, so that it is an error if the guard
+    may hold none where the function returns. An exception may leave it so: in a
+    handler of a `try` block in which the guard was given to such a helper, the
+    caller holds the lock only after a test or another `lock()`.
+
+    What the caller borrowed under the guard ends at the call, as before. What
+    it gives to the call beside the guard did not: `step(lock, items_.front())`,
+    of a helper that waits on a condition variable, read an element that another
+    thread may have removed meanwhile. This is a `call-alias` error now if the
+    helper's body releases the guard or hands it on to what may, and if the body
+    is in another file and the guard is not passed by reference to `const`.
 
 ## Measured gates
 

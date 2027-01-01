@@ -892,7 +892,10 @@ public:
             "'" + method->getNameAsString() +
                 "' takes a block away from the object that owns it",
             "move the owner itself ('std::move(p)') to where the block "
-            "should go");
+            "should go, or call '" +
+                method->getNameAsString() +
+                "' in the argument of the function that releases it: "
+                "'f(p.release())'");
     return true;
   }
 
@@ -945,8 +948,11 @@ public:
       error(construct->getExprLoc(), rule::RawOwner,
             "a raw pointer is handed to '" + record->getNameAsString() +
                 "' to own",
-            "make the block with its owner: 'std::make_unique', "
-            "'std::make_shared'");
+            closedByOwner(*record, written)
+                ? "open it where its owner is made, in one expression: "
+                  "'std::unique_ptr<FILE, Closer> f(std::fopen(…));'"
+                : "make the block with its owner: 'std::make_unique', "
+                  "'std::make_shared'");
     return true;
   }
 
@@ -2953,6 +2959,15 @@ public:
       const bool sends = each.on.which == Fact::Sendable ||
                          each.on.which == Fact::SendableMember;
       const std::string name = "'" + nameOf(*each.on.record) + "'";
+      // Amendment 73: a class that the unit only names.
+      if (!each.on.record->hasDefinition())
+        unit.reliedClasses.push_back(
+            {.subject = sends ? "thread-send" : "thread-share",
+             .key = keyOf(each.on) + "\tnamed",
+             .place = placeIn(ast, each.at),
+             .message = (sends ? "threads are given the owner of a "
+                               : "threads share a ") +
+                        name + " here"});
       unit.reliedClasses.push_back(
           {.subject = sends ? "thread-send" : "thread-share",
            .key = keyOf(each.on),
@@ -2961,6 +2976,26 @@ public:
                              : "threads share a ") +
                       name + " here, which may be of a class derived from it"});
     }
+    kinds.forEachDefined([&](const clang::CXXRecordDecl &record) {
+      const clang::QualType type = ast.getCanonicalTagType(&record);
+      std::string parts;
+      for (const Fact which : CxxKinds::AllFacts) {
+        if (kinds.has(which, type))
+          continue;
+        const bool sends =
+            which == Fact::Sendable || which == Fact::SendableMember;
+        const clang::FieldDecl *member = sends || which == Fact::Shareable
+                                             ? kinds.blocker(type, !sends)
+                                             : kinds.thaws(type);
+        parts += ';';
+        parts += std::to_string(static_cast<unsigned>(which));
+        if (member != nullptr)
+          parts += member->getName();
+      }
+      if (!parts.empty())
+        unit.unfitParts.try_emplace(record.getQualifiedNameAsString(),
+                                    std::move(parts));
+    });
     kinds.forEachUnfit([&](const CxxKinds::Leaned &on,
                            const clang::CXXRecordDecl &unfit) {
       const clang::QualType type = ast.getCanonicalTagType(&unfit);
@@ -5845,10 +5880,10 @@ void checkCxx(clang::ASTContext &ast, bool unitSafe, SafeUnit &unit,
               const RuleReport &report, const BoundsRules &bounds) {
   CxxUnit rules(ast, unitSafe, unit, report, bounds);
   rules.TraverseDecl(ast.getTranslationUnitDecl());
-  if (threadRules) {
-    rules.recordDerived();
+  // (What the unit's classes are is said with the rules off too.)
+  rules.recordDerived();
+  if (threadRules)
     rules.checkClosures();
-  }
 }
 
 } // namespace weavec::frontend

@@ -459,6 +459,13 @@ WEAVEC_RT_API void __weavec_rt_note_type(const void *block,
 WEAVEC_RT_API uint64_t __weavec_rt_cast(const void *address,
                                         const struct __weavec_rt_layout *target,
                                         const struct __weavec_rt_site *site);
+/* Amendment 58: the same of a block that the call just returned, for a size
+ * that may be 0: a block of no bytes is an array of no objects, and 0 is
+ * returned. */
+WEAVEC_RT_API uint64_t
+__weavec_rt_cast_new(const void *address,
+                     const struct __weavec_rt_layout *target,
+                     const struct __weavec_rt_site *site);
 /* RFC 0054 amendment 32: a safe function makes a `void *` of a pointer to
  * `type`: a block that nothing gave a type holds that, if `type` is a scalar
  * without pointers or the size of the block. */
@@ -783,8 +790,9 @@ uintptr_t weavecRtHeapSlotEnd(uintptr_t address);
  * block, none of whose bytes the program poisoned itself: then every byte is
  * addressable, whatever `n` is. */
 int weavecRtInOneBlock(uintptr_t address, uint64_t n);
-/* Set once the program poisoned bytes through ASan's interface. */
-extern int weavecRtPoisonedBytes;
+/* The program poisons bytes of [begin, end) itself, through ASan's
+ * interface. */
+void weavecRtPoisonsIn(uintptr_t begin, uintptr_t end);
 /* RFC 0054 section 1: the block's type (index + 1 in the table of types),
  * set once an allocation or a conversion gives it one. */
 void weavecRtSetBlockType(uintptr_t base, uint32_t type);

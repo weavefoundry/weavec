@@ -1322,6 +1322,13 @@ building it and from what S0 and the gates found. They override the body.
     allows. An allocator that another compiler compiled marks nothing: a block
     that it divides takes the type of the first object, as before. Test:
     `test/Guards/cast-divided-global.c`.
+58. **Arrays of no elements.** `calloc(n, sizeof(struct row))` of the program's
+    own allocator, for an `n` of 0, returns a block with no room for one object,
+    and the conversion to `struct row *` stopped the program. A block that the
+    call just returned, for a size that is not written down, may be an array of
+    no objects: the conversion passes, and each access is compared with the
+    extent, which is 0. A size that is a constant is that of an object, and is
+    compared as before.
 
 ## Measured gates
 

@@ -18,8 +18,8 @@ namespace weavec::frontend {
 /// `a != b` and `1 == a` the call of `a == b` and of `a == 1` that runs.
 /// Clang's own visits the operands alone, unless it visits all implicit code.
 // (A visitor may have a base between it and this.)
-// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 template <typename Derived>
+// NOLINTNEXTLINE(bugprone-crtp-constructor-accessibility)
 class CodeVisitor : public clang::RecursiveASTVisitor<Derived> {
 public:
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
