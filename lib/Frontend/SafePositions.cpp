@@ -433,7 +433,7 @@ bool PointerPlaces::result(const clang::CallExpr &call, unsigned depth) {
   // (What the program's functions return is compared there.)
   if (callee == nullptr || !isLibrary(*callee))
     return call.isGLValue();
-  switch (callee->getBuiltinID()) {
+  switch (builtinOf(*callee)) {
   case clang::Builtin::BImove:
   case clang::Builtin::BIforward:
   case clang::Builtin::BIforward_like:

@@ -1033,7 +1033,7 @@ public:
             "use an exception or a return value", /*expanded=*/true);
       return true;
     }
-    if (callee->getBuiltinID() == clang::Builtin::BI__builtin_launder) {
+    if (builtinOf(*callee) == clang::Builtin::BI__builtin_launder) {
       error(call->getExprLoc(), rule::PointerCast,
             "'std::launder' makes a pointer to an object the rules did "
             "not see created",
@@ -1576,7 +1576,7 @@ private:
     from = from->IgnoreImplicit();
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(from)) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
-      if (callee != nullptr && call->isCallToStdMove()) {
+      if (callee != nullptr && isMove(*call)) {
         const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
             call->getArg(0)->IgnoreParenImpCasts());
         const auto *local =
@@ -5153,7 +5153,7 @@ private:
         const auto *forwards = llvm::dyn_cast_or_null<clang::CallExpr>(child);
         const auto *named =
             forwards == nullptr || forwards->getNumArgs() != 1 ||
-                    !namesArgument(forwards->getBuiltinCallee())
+                    !namesArgument(builtinCalled(*forwards))
                 ? nullptr
                 : llvm::dyn_cast<clang::DeclRefExpr>(
                       forwards->getArg(0)->IgnoreParenImpCasts());
@@ -5226,7 +5226,7 @@ private:
                 const clang::ParmVarDecl &parameter,
                 const clang::Expr &argument, clang::SourceLocation at) {
     // (`std::move(x)` is a cast: what it is given to may keep it.)
-    if (namesArgument(callee.getBuiltinID()))
+    if (namesArgument(builtinOf(callee)))
       return;
     const clang::QualType type = parameter.getType();
     const std::string what = "'" + callee.getNameAsString() + "'";
@@ -5326,14 +5326,14 @@ private:
       found = objectOrigins(op->getSubExpr(), depth + 1);
     } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
                call != nullptr && call->getNumArgs() == 1 &&
-               (call->getBuiltinCallee() == clang::Builtin::BIaddressof ||
-                call->getBuiltinCallee() == clang::Builtin::BI__addressof ||
-                call->getBuiltinCallee() ==
+               (builtinCalled(*call) == clang::Builtin::BIaddressof ||
+                builtinCalled(*call) == clang::Builtin::BI__addressof ||
+                builtinCalled(*call) ==
                     clang::Builtin::BI__builtin_addressof)) {
       found = objectOrigins(call->getArg(0), depth + 1);
     } else if (const auto *same = llvm::dyn_cast<clang::CallExpr>(e);
                same != nullptr && same->getNumArgs() == 1 &&
-               namesArgument(same->getBuiltinCallee())) {
+               namesArgument(builtinCalled(*same))) {
       found = valueOrigins(same->getArg(0), depth + 1);
     } else if (const auto *result = llvm::dyn_cast<clang::CallExpr>(e)) {
       found = callOrigins(*result, e->getType()->getPointeeType(), depth + 1);

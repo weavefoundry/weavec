@@ -197,6 +197,7 @@ private:
   std::vector<Finding> findings();
   void linkErrors(std::vector<Finding> &all);
   void findExempt();
+  void doubtResults(std::vector<Finding> &all) const;
   void merge(std::vector<Finding> all);
   void printText();
   void printPlace(llvm::StringRef level, const std::string &file, unsigned line,
@@ -756,7 +757,38 @@ static std::string causeOf(const Finding &finding) {
   return {};
 }
 
+/// RFC 0061 amendment 86: a result that one file takes for an owner, and that
+/// another only looks at, is a choice.
+void Check::doubtResults(std::vector<Finding> &all) const {
+  std::set<llvm::StringRef> looked;
+  for (const Checked &each : units)
+    for (const RuleFix &fix : each.found.evidence)
+      if (llvm::StringRef fact = fix.fact;
+          fix.level == "fact" && fact.consume_front("looked "))
+        looked.insert(fact);
+  for (Finding &each : all) {
+    if (each.fixes.empty() ||
+        llvm::none_of(each.fixes.front().rests, [&](llvm::StringRef fact) {
+          return fact.consume_front("handed ") && looked.contains(fact);
+        }))
+      continue;
+    RuleFix &fix = each.fixes.front();
+    fix.level = "choice";
+    fix.edits.clear();
+    fix.text = "other callers of '" + fix.name +
+               "' only look at what it returns: if the block is taken out of "
+               "where '" +
+               fix.name +
+               "' found it here, let a function that returns 'WEAVEC_OWNED' "
+               "do that";
+    for (RuleNote &note : each.notes)
+      if (llvm::StringRef(note.message).starts_with("fix (likely): "))
+        note.message = "choice: " + fix.text;
+  }
+}
+
 void Check::merge(std::vector<Finding> all) {
+  doubtResults(all);
   // Errors of the language first, then a file others include before them,
   // then as they are written.
   const auto order = [&](const Finding &finding) {

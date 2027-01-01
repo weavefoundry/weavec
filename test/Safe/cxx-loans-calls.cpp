@@ -7,6 +7,8 @@
 // answered alike for a recursive class whichever of its types is asked
 // first.
 // RUN: %weavec_cxx -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cxx -fno-builtin -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <array>
 #include <cstddef>
 #include <functional>

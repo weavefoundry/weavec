@@ -4,6 +4,8 @@
 // The rules below are those of -fweavec-safe-bounds=declared (RFC 0056 §9),
 // where a pointer with no declared bound is one object.
 // RUN: %weavec_cc -fsyntax-only -ferror-limit=0 -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -fsyntax-only -ferror-limit=0 -fweavec-safe-bounds=declared -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <stdlib.h>
 #include <string.h>

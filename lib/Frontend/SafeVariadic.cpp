@@ -187,7 +187,7 @@ public:
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   bool VisitCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
-    const unsigned builtin = callee != nullptr ? callee->getBuiltinID() : 0;
+    const unsigned builtin = callee != nullptr ? builtinOf(*callee) : 0;
     switch (builtin) {
     case clang::Builtin::BI__builtin_va_start:
     case clang::Builtin::BI__builtin_c23_va_start:

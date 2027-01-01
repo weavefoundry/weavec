@@ -168,8 +168,8 @@ public:
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee != nullptr && callee->isNoReturn())
       leaves = true;
-    const bool library = callee != nullptr &&
-                         (isLibrary(*callee) || callee->getBuiltinID() != 0);
+    const bool library =
+        callee != nullptr && (isLibrary(*callee) || builtinOf(*callee) != 0);
     callsProgram = callsProgram || !library;
     // (The C library changes no struct but one that it is given.)
     const auto mayChange = [&](const clang::Expr *argument) {

@@ -955,6 +955,40 @@ written by hand.
     nothing else that the first was not given too, it is the release: `a =
     cell_alloc(2);` ends with `cell_free(a, 2);`. Where the other arguments are
     not constant, the error names the function and nothing is written.
+86. **One caller does not speak for the others.** `free(found)`, where `found`
+    is what a function of another file returned, says that the result owns a
+    block. But `hash_lookup` also returns what the table keeps, and a caller
+    that only read it (`return p ? p->type : 0;`) was then given a `free`. Each
+    file now reports the functions of other files whose result it reads through,
+    and keeps nowhere (`looked`), and a result is declared an owner by what a
+    caller does with it only if no file reports that. Otherwise it is a choice,
+    in `weavec check` too: what takes the block out of the table is another
+    function than what finds it. What `main` does with a result says nothing,
+    and neither does one of a function that is given no pointer (`xmalloc(n)`).
+87. **Macros that only write a type.** `#define PATTERN regex_t *` is the type
+    of every declaration that uses it, as a typedef is. An annotation of one of
+    them was written into the macro, so that each `PATTERN` was an owner, and a
+    function that only read one was given a release. Nothing is written into
+    such a macro any more; one that writes the whole declaration (`#define
+    VEC(T) struct { T *data; … }`) is annotated as before, and so is an argument
+    of a macro, `void f ARGS((char *s));`, where it stands.
+88. **After the name of a type.** An annotation of a pointer whose `*` a typedef
+    or a macro has goes after that name: `NodeRef WEAVEC_OWNED n`, `PATTERN
+    WEAVEC_OWNED *out`. Until now `weavec fix` had no fix there. Not for
+    `NodeRef first, second;`, where it would be of both.
+89. **What a local has there.** `p = quote(s); …; free(p); …; p = skip(line);`:
+    what `free` is given came from `quote`, and both functions were declared to
+    return owners. Where the source shows which values a local may have at a use
+    (`valuesAt`, RFC 0043 amendment 281), only those say who the owner is. And a
+    function with a `WEAVEC_LIFETIMEBOUND` parameter, whose result does not say
+    that it is an owner, returns a pointer into what it is given: it is not
+    declared an owner because an owner is given its result. The error says so
+    now, and asks for a copy or another local; so does the one for the address
+    of a local that owned a block before.
+
+    Tests: `test/Driver/safe-fix-macro-types.c`, `safe-fix-local-reused.c`,
+    `test/Safe/fix-typedefs.c`. Found by running `less` before and after its
+    conversion.
 
 ## Measured gates
 

@@ -400,7 +400,7 @@ private:
   /// C++ linkage its symbol, as the passes read a callee's (`libraryName`).
   std::string rowName(const clang::FunctionDecl &function) {
     if (function.getIdentifier() != nullptr &&
-        (!cxx || function.isExternC() || function.getBuiltinID() != 0))
+        (!cxx || function.isExternC() || builtinOf(function) != 0))
       return function.getName().str();
     return llvm::StringRef(symbolOf(function)).split('$').first.str();
   }
@@ -513,7 +513,7 @@ private:
       return;
     }
     const std::string key = rowName(function);
-    if (function.getBuiltinID() != 0 ||
+    if (builtinOf(function) != 0 ||
         core::LibrarySpec::shipped().lookup(key).has_value()) {
       bad(function.getLocation(),
           "'" + name +
@@ -1040,7 +1040,7 @@ private:
       row = std::nullopt;
     }
     // A builtin with no row is the compiler's own (`__builtin_expect`).
-    if (const unsigned builtin = callee.getBuiltinID(); builtin != 0 && !row) {
+    if (const unsigned builtin = builtinOf(callee); builtin != 0 && !row) {
       const llvm::StringRef spelled =
           callee.getIdentifier() != nullptr ? callee.getName() : "";
       if (spelled.starts_with("__builtin_") || spelled.starts_with("__sync_") ||

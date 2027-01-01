@@ -245,7 +245,7 @@ public:
                {clang::diag::warn_format_conversion_argument_type_mismatch,
                 clang::diag::warn_format_nonliteral,
                 clang::diag::warn_format_nonliteral_noargs});
-    switch (callee->getBuiltinID()) {
+    switch (builtinOf(*callee)) {
     case clang::Builtin::BI__builtin_assume:
     case clang::Builtin::BI__builtin_assume_separate_storage:
       remove(call->getExprLoc(),

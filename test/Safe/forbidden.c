@@ -1,5 +1,7 @@
 // RFC 0041 §3, rules no-asm and unsafe-block, and bad-annotation.
 // RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <setjmp.h>
 #include <stddef.h>

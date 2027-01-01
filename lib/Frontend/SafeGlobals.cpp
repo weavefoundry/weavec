@@ -529,7 +529,7 @@ public:
       called.insert(named);
     const core::LibraryMatch row = rowOf(*call);
     if (row.entry == nullptr) {
-      if (callee->getBuiltinID() == 0)
+      if (builtinOf(*callee) == 0)
         into->calls.insert(callee->getCanonicalDecl());
       return true;
     }

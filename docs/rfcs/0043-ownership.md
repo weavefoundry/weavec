@@ -3790,6 +3790,16 @@ conversion agents reported (S7). They override the body.
      one. In that second reading, `parent->first = n;` would say that an object
      owns itself. None does, and the compiler's comparison of the place with
      `at` stops the program there: what follows is not read.
+313. **A test that a local keeps.** `bool empty = l->first == NULL; n->key =
+     l->count++; if (empty) l->first = n;` tests the owner before it is
+     assigned, and was an `owner-leak`. A local of an integer type that is given
+     a test made only of names, members, comparisons, `!`, `&&` and `||` is
+     remembered with it (`Flow::saved`), until a name or a member that it reads
+     is assigned, a pointer is stored through another one, or a call may change
+     an owner. A condition on the local (`empty`, `!empty`, `empty == 0`) then
+     says of each pointer that the test compares what the test itself would say
+     (`refineSaved`): of both operands of a `&&` that held, and of a `||` that
+     did not. Test: `test/Safe/ownership-saved-tests.c`.
 
 ## Measured gates
 

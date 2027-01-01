@@ -1,6 +1,8 @@
 // RFC 0043 amendment 25: a function that clears the struct it is given, or
 // assigns each member, initializes it.
 // RUN: %weavec_cc -std=gnu17 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -std=gnu17 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <stdlib.h>
 #include <string.h>
 #include <weavec.h>

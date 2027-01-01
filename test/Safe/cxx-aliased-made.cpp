@@ -1,4 +1,6 @@
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cxx -fno-builtin -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 //
 // RFC 0068, amendment 14: an object that is made from one of an aliased class,
 // which refers to it or borrows from what it owns.

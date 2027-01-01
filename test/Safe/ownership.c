@@ -2,6 +2,8 @@
 // owner-moved, owner-leak, owner-source, owner-path, owner-slot,
 // stale-borrow and call-alias.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #define _GNU_SOURCE
 #include <weavec.h>
 #include <stdio.h>

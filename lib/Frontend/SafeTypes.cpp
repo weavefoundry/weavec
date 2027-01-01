@@ -168,7 +168,7 @@ bool allocationCall(const clang::Expr &expression) {
   if (callee == nullptr)
     return false;
   return callee->hasAttr<clang::AllocSizeAttr>() ||
-         callee->getBuiltinID() == clang::Builtin::BI__builtin_operator_new;
+         builtinOf(*callee) == clang::Builtin::BI__builtin_operator_new;
 }
 
 //===-- Tagged unions (§3) ------------------------------------------------===//
@@ -3620,7 +3620,7 @@ private:
   [[nodiscard]] static bool keptByLibrary(const clang::CallExpr &call,
                                           const clang::FunctionDecl &callee,
                                           unsigned index) {
-    if (callee.getBuiltinID() != 0)
+    if (builtinOf(callee) != 0)
       return false;
     // (The object of a member operator is its first argument.)
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&callee);
@@ -3646,7 +3646,7 @@ private:
     const clang::FunctionDecl *callee = call.getDirectCallee();
     // (The library's functions are given their ranges as the library says.)
     if (callee != nullptr &&
-        (callee->getBuiltinID() != 0 ||
+        (builtinOf(*callee) != 0 ||
          ast.getSourceManager().isInSystemHeader(callee->getLocation()))) {
       if (ast.getLangOpts().CPlusPlus)
         for (unsigned i = 0; i < call.getNumArgs(); ++i)
@@ -3873,7 +3873,7 @@ public:
     }
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement))
       if (const clang::FunctionDecl *callee = call->getDirectCallee();
-          callee != nullptr && (callee->getBuiltinID() != 0 ||
+          callee != nullptr && (builtinOf(*callee) != 0 ||
                                 marks.ast.getSourceManager().isInSystemHeader(
                                     callee->getLocation())))
         for (const clang::Expr *argument : call->arguments())
@@ -3965,7 +3965,7 @@ public:
   /// A builtin that asks about its argument's expression is given it as
   /// the program wrote it.
   bool TraverseCallExpr(clang::CallExpr *call) {
-    switch (call->getBuiltinCallee()) {
+    switch (builtinCalled(*call)) {
     case clang::Builtin::BI__builtin_object_size:
     case clang::Builtin::BI__builtin_dynamic_object_size:
     case clang::Builtin::BI__builtin_constant_p:
@@ -4090,8 +4090,8 @@ private:
       }
       if (const auto *call = llvm::dyn_cast<clang::CallExpr>(expression);
           call != nullptr && call->isGLValue() && call->getNumArgs() == 1 &&
-          (call->getBuiltinCallee() == clang::Builtin::BImove ||
-           call->getBuiltinCallee() == clang::Builtin::BIforward)) {
+          (builtinCalled(*call) == clang::Builtin::BImove ||
+           builtinCalled(*call) == clang::Builtin::BIforward)) {
         slot = &*std::next(expression->child_begin());
         continue;
       }
@@ -4209,9 +4209,9 @@ private:
     };
     if (auto *call = llvm::dyn_cast<clang::CallExpr>(&statement)) {
       if (copies(call->getDirectCallee()) ||
-          call->getBuiltinCallee() == clang::Builtin::BIaddressof ||
-          call->getBuiltinCallee() == clang::Builtin::BI__addressof ||
-          call->getBuiltinCallee() == clang::Builtin::BI__builtin_addressof)
+          builtinCalled(*call) == clang::Builtin::BIaddressof ||
+          builtinCalled(*call) == clang::Builtin::BI__addressof ||
+          builtinCalled(*call) == clang::Builtin::BI__builtin_addressof)
         return;
       for (clang::Expr *argument : call->arguments())
         each(argument);
@@ -4757,7 +4757,7 @@ public:
   bool VisitCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
     // (What Darwin's `memset`, a macro, asks of its argument.)
-    if (const unsigned builtin = callee != nullptr ? callee->getBuiltinID() : 0;
+    if (const unsigned builtin = callee != nullptr ? builtinOf(*callee) : 0;
         (builtin == clang::Builtin::BI__builtin_object_size ||
          builtin == clang::Builtin::BI__builtin_dynamic_object_size) &&
         call->getNumArgs() > 0)
@@ -5033,7 +5033,7 @@ public:
     return true;
   }
   bool TraverseCallExpr(clang::CallExpr *call) {
-    switch (call->getBuiltinCallee()) {
+    switch (builtinCalled(*call)) {
     case clang::Builtin::BI__builtin_object_size:
     case clang::Builtin::BI__builtin_dynamic_object_size:
     case clang::Builtin::BI__builtin_constant_p:
@@ -5459,7 +5459,7 @@ public:
   bool VisitCallExpr(clang::CallExpr *call) {
     const clang::FunctionDecl *callee = call->getDirectCallee();
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
-        (callee->getBuiltinID() == 0 && !callee->isExternC()))
+        (builtinOf(*callee) == 0 && !callee->isExternC()))
       return true;
     const auto match = libraryRowOf(*callee, call->getNumArgs());
     if (!match || match->entry == nullptr || match->entry->wide ||

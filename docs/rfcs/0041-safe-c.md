@@ -1371,6 +1371,36 @@ They override the body.
     with a `void *arg`, converts `t` to `void *`, which was called writing the
     struct as bytes. A comparison looks at no byte. Test:
     `test/Safe/ownership-realloc-chosen.c`.
+48. **The library's functions, whatever the command line says of builtins.**
+    `-fno-builtin`, `-fno-builtin-NAME` and a build that has one of them for its
+    own reasons (an allocator's file, a kernel's) have Clang forget that
+    `memset`, `longjmp`, `calloc`, `printf` or `std::move` are the library's,
+    and the rules that asked Clang said less or more in such a unit: a `memset`
+    of an array of owners was a call like any other, `setjmp` was no error, a
+    moved object was borrowed by the call that moved it, and `weavec fix` lacked
+    what shows that a member is null at first. `builtinOf`
+    (`lib/Frontend/SafeBuiltins.cpp`) knows them by their names and their types,
+    `builtinCalled` and `isMove` ask it of a call, and a declaration gets what
+    Clang would have said of it (`describeBuiltin`: a format, the size of an
+    allocation, that it returns twice), so that the rules, and `-Wformat`, are
+    the same. The code that Clang makes is not: the calls are made. A header's
+    fortified `memcpy` then has a body in the unit, and its address is a
+    checking thunk's as a declaration's is (RFC 0035 §2.5). Tests: the second
+    run lines of `test/Safe/ownership.c`, `typed-rules.c`, `forbidden.c`,
+    `cxx-loans-calls.cpp` and others, and `test/Guards/library-thunk.c`.
+49. **Conditions in one form.** `if (!(a && b))`, `if (unlikely(!p))`, `if ((p
+    != NULL) != 0)` and macOS's `assert`, which is a `__builtin_expect(!(e),
+    0)`, say of their operands what `if (!a || !b)` and `if (!p)` say, and the
+    rules took nothing from them: Clang's CFG has a way for each operand of `&&`
+    and `||` only where they stand alone. `BranchHints`
+    (`lib/Frontend/SafeConditions.cpp`) brings each condition of a function, and
+    each operand of a `&&` and a `||`, to that form once Clang has built it: `!`
+    goes in by De Morgan's laws, two of them go, and so does a comparison with 0
+    of what is 0 or 1 itself. The operands are the program's own expressions, in
+    their order, so that the code does what it did. Which way `__builtin_expect`
+    says is likely is kept: what says it is put back around the condition when
+    the code is made, and is out of sight while the rules read. Tests:
+    `test/Safe/conditions.c`, `cxx-conditions.cpp`, `test/Guards/conditions.c`.
 
 ## Measured gates
 

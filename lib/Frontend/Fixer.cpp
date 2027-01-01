@@ -414,6 +414,9 @@ struct Fixer {
                  (text.starts_with("zeroed ") || text.starts_with("leaves ") ||
                   text.starts_with("releases ") || text.starts_with("set ")))
                return false;
+             // (A result that no caller only looks at: amendment 86.)
+             if (text.starts_with("handed "))
+               return !says("looked " + text.substr(7).str());
              // (Objects that no file leaves with other bytes.)
              if (text.starts_with("zeroed ") &&
                  says("raw " + text.substr(7).str()))

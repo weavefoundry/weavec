@@ -210,7 +210,7 @@ static std::optional<AtomicStep> atomicStep(const clang::Stmt &statement) {
       call == nullptr ? nullptr : call->getDirectCallee();
   if (callee == nullptr || call->getNumArgs() < 2)
     return std::nullopt;
-  const unsigned id = callee->getBuiltinID();
+  const unsigned id = builtinOf(*callee);
   const auto any = [&](unsigned first, unsigned last) {
     return id >= first && id <= last;
   };

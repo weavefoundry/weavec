@@ -247,7 +247,7 @@ private:
     const clang::FunctionDecl *callee = call.getDirectCallee();
     return callee != nullptr && callee->getIdentifier() != nullptr &&
            !callee->isDefined() &&
-           (callee->getBuiltinID() != 0 ||
+           (builtinOf(*callee) != 0 ||
             ast.getSourceManager().isInSystemHeader(callee->getLocation())) &&
            core::LibrarySpec::shipped().functionIs(callee->getName().str(),
                                                    "signal-safe");
@@ -284,8 +284,8 @@ private:
     if (callee == nullptr)
       return &call;
     const clang::FunctionDecl *definition = nullptr;
-    if (librarySafe(call) || (callee->getBuiltinID() != 0 &&
-                              ast.BuiltinInfo.isConst(callee->getBuiltinID())))
+    if (librarySafe(call) || (builtinOf(*callee) != 0 &&
+                              ast.BuiltinInfo.isConst(builtinOf(*callee))))
       return values(call.arguments());
     if (!callee->isDefined(definition) || definition->isInvalidDecl() ||
         definition->isVariadic() ||

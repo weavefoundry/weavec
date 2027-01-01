@@ -1,4 +1,6 @@
 // RUN: %weavec_cc -std=gnu17 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -std=gnu17 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 //
 // RFC 0071 §2, §3: the first and the last turn of a loop, blocks that a function
 // allocated, and calls that always use more than there is.

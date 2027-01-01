@@ -1280,7 +1280,7 @@ private:
     for (;;) {
       expression = expression->IgnoreParenImpCasts();
       const auto *call = llvm::dyn_cast<clang::CallExpr>(expression);
-      const unsigned builtin = call == nullptr ? 0 : call->getBuiltinCallee();
+      const unsigned builtin = call == nullptr ? 0 : builtinCalled(*call);
       if (call == nullptr || call->getNumArgs() != 1 ||
           (builtin != clang::Builtin::BImove &&
            builtin != clang::Builtin::BIforward &&

@@ -1,6 +1,8 @@
 // RFC 0051 amendment 24: a handler that only sets a `volatile sig_atomic_t`
 // is registered by a safe function, and stops the program's loop.
 // RUN: %weavec_cc -std=gnu17 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -std=gnu17 -fsyntax-only -fweavec-safe -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 // RUN: %weavec_cc -std=gnu17 -O2 -fweavec-safe -DRUN %s -o %t && %t
 #include <signal.h>
 #include <stdatomic.h>

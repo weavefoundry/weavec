@@ -907,7 +907,7 @@ static const clang::Expr *strip(const clang::Expr *expression) {
 /// `std::move`, `std::forward`, `std::addressof` and their kin: the result
 /// is the argument.
 static bool passesThrough(const clang::CallExpr &call) {
-  switch (call.getBuiltinCallee()) {
+  switch (builtinCalled(call)) {
   case clang::Builtin::BImove:
   case clang::Builtin::BImove_if_noexcept:
   case clang::Builtin::BIforward:
@@ -3552,8 +3552,7 @@ private:
                      llvm::dyn_cast<clang::MaterializeTemporaryExpr>(init)) {
         init = temporary->getSubExpr();
       } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(init);
-                 call != nullptr && call->getNumArgs() == 1 &&
-                 call->isCallToStdMove()) {
+                 call != nullptr && call->getNumArgs() == 1 && isMove(*call)) {
         init = call->getArg(0);
       } else {
         break;
@@ -8998,7 +8997,7 @@ private:
       expression = strip(temporary->getSubExpr());
     const clang::Expr *operand = nullptr;
     if (const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(expression);
-        call != nullptr && call->isCallToStdMove())
+        call != nullptr && isMove(*call))
       operand = call->getArg(0);
     else if (call != nullptr && call->isXValue() && halfOf(*call) != nullptr)
       operand = call;
@@ -9759,7 +9758,7 @@ private:
           CxxKinds::tableIs(made->getType(), "apart"))
         given = takenFrom(made->getArg(0));
       const auto *move = llvm::dyn_cast_or_null<clang::CallExpr>(given);
-      if (move == nullptr || !move->isCallToStdMove())
+      if (move == nullptr || !isMove(*move))
         return false;
       const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(
           move->getArg(0)->IgnoreParenImpCasts());
@@ -11828,7 +11827,7 @@ private:
                      ? (operation->getOperator() != clang::OO_Arrow &&
                         operation->getOperator() != clang::OO_Star) ||
                            (shares && !onlyMember(operation))
-                     : moved == nullptr || !moved->isCallToStdMove())
+                     : moved == nullptr || !isMove(*moved))
           uses.push_back(use);
       }
       if (lambda == nullptr && llvm::isa<clang::LambdaExpr>(statement))
@@ -24852,7 +24851,7 @@ private:
     if (const auto *construct = llvm::dyn_cast<clang::CXXConstructExpr>(given))
       return among(construct->arguments());
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(given);
-        call != nullptr && call->isCallToStdMove())
+        call != nullptr && isMove(*call))
       return unsentWithin(call->getArg(0), depth + 1);
     return {};
   }
@@ -25041,7 +25040,7 @@ private:
   void sendsFix(const clang::Expr *given, clang::SourceLocation at) {
     given = strip(given);
     if (const auto *moves = llvm::dyn_cast_or_null<clang::CallExpr>(given);
-        moves != nullptr && moves->isCallToStdMove())
+        moves != nullptr && isMove(*moves))
       given = strip(moves->getArg(0));
     const auto *named = llvm::dyn_cast_or_null<clang::DeclRefExpr>(given);
     const auto *parameter =
@@ -31692,7 +31691,7 @@ private:
       expression = call->getArg(0)->IgnoreParenImpCasts();
       // (`std::get<0>(std::move(t))` is the element alone.)
       if (const auto *moves = llvm::dyn_cast<clang::CallExpr>(expression);
-          moves != nullptr && moves->isCallToStdMove())
+          moves != nullptr && isMove(*moves))
         expression = moves->getArg(0)->IgnoreParenImpCasts();
     }
     const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(expression);
@@ -31757,7 +31756,7 @@ private:
                llvm::dyn_cast_or_null<clang::MaterializeTemporaryExpr>(given))
       given = strip(temporary->getSubExpr());
     const auto *moves = llvm::dyn_cast_or_null<clang::CallExpr>(given);
-    if (moves == nullptr || !moves->isCallToStdMove())
+    if (moves == nullptr || !isMove(*moves))
       return;
     const clang::Expr *part = moves->getArg(0);
     if (!kinds.holdsOwners(part->getType()) ||
@@ -32136,7 +32135,7 @@ private:
         const auto passes = [](const clang::Stmt &each) {
           const auto *moves = llvm::dyn_cast<clang::CallExpr>(&each);
           return llvm::isa<clang::ParenExpr, clang::ImplicitCastExpr>(each) ||
-                 (moves != nullptr && moves->isCallToStdMove());
+                 (moves != nullptr && isMove(*moves));
         };
         while (parent != nullptr && passes(*parent))
           parent = parents.getParent(parent);

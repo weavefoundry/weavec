@@ -759,6 +759,9 @@ struct Flow {
   /// Amendment 121: the owner's place that a local was read from, while
   /// nothing was stored in memory since: a test of the one is of the other.
   DeclMap<const clang::VarDecl *, Place> copies;
+  /// Amendment 313: the test that a local was given (`bool empty = l->first ==
+  /// NULL;`), while nothing that it reads was stored since.
+  DeclMap<const clang::VarDecl *, const clang::Expr *> saved;
   /// Amendment 213: owners in blocks that the function does not name, by the
   /// text that reaches them (`(*root)->left`, with `root` a walker), which it
   /// found null, while nothing was stored that they may be.
@@ -1669,6 +1672,13 @@ join(Flow &into, const Flow &from,
                             const auto found = from.copies.find(each.first);
                             return found == from.copies.end() ||
                                    !(found->second == each.second);
+                          }) != 0 ||
+            changed;
+  changed = std::erase_if(into.saved,
+                          [&](const auto &each) {
+                            const auto found = from.saved.find(each.first);
+                            return found == from.saved.end() ||
+                                   found->second != each.second;
                           }) != 0 ||
             changed;
   // What `into` has not recorded is read before its records change: a
@@ -5013,8 +5023,7 @@ private:
       const clang::FunctionDecl *maker =
           call == nullptr ? nullptr : call->getDirectCallee();
       if (maker == nullptr || !maker->getReturnType()->isVoidPointerType() ||
-          maker->getBuiltinID(/*ConsiderWrapperFunctions=*/true) ==
-              clang::Builtin::BIcalloc)
+          wrappedBuiltin(*maker) == clang::Builtin::BIcalloc)
         return;
       for (const clang::FieldDecl *field : record->fields()) {
         const clang::QualType of = field->getType();
@@ -6877,6 +6886,36 @@ private:
     });
   }
 
+  /// `p = quote(s); …; free(p); …; p = skip(line); number(&p);`: the local that
+  /// `address` is of, if it does not have a block there that the source shows;
+  /// null for any other.
+  [[nodiscard]] const clang::VarDecl *
+  lentLocal(const clang::Expr *address) const {
+    const auto *of =
+        llvm::dyn_cast<clang::UnaryOperator>(address->IgnoreParenImpCasts());
+    const auto *use = of == nullptr || of->getOpcode() != clang::UO_AddrOf
+                          ? nullptr
+                          : llvm::dyn_cast<clang::DeclRefExpr>(
+                                of->getSubExpr()->IgnoreParens());
+    const clang::VarDecl *local =
+        use == nullptr ? nullptr : localOf(of->getSubExpr());
+    if (local == nullptr || isOwnerType(local->getType()) ||
+        !function.hasBody())
+      return nullptr;
+    const std::optional<ValueSet> given =
+        valuesAt(*local, *use, *function.getBody());
+    return given && !given->empty() &&
+                   llvm::none_of(*given,
+                                 [&](const clang::Expr *value) {
+                                   const Value::Kind kind =
+                                       classify(value).kind;
+                                   return kind == Value::Kind::OwnedCall ||
+                                          kind == Value::Kind::Null;
+                                 })
+               ? local
+               : nullptr;
+  }
+
   /// Amendment 23: what a pointer points to are owners where it goes and
   /// where it comes from, or in neither.
   void checkElements(const clang::Stmt *body) {
@@ -6920,6 +6959,15 @@ private:
                      .expression = each,
                      .subjects = declaredBy(declared),
                      .depth = found->depth});
+        else if (const clang::VarDecl *reused = lentLocal(each))
+          error(each->getExprLoc(), rule::OwnerSource,
+                cat("'", reused->getName(), "' owns a block elsewhere in '",
+                    function.getName(), "', and ", destination,
+                    " does not say that it points to an owner"),
+                {},
+                cat("take another local for what '", reused->getName(),
+                    "' points to here, so that one owns and the other "
+                    "borrows"));
         else
           error(each->getExprLoc(), rule::OwnerSource,
                 "'" + from + "' points to owners and " + destination +
@@ -22181,11 +22229,37 @@ private:
       why = "an owner is moved from one owner, not through '?:'";
       note = "assign in each branch of an 'if' instead";
       break;
-    default:
+    default: {
       why = "'" + from + "' is not an owner";
       note = "declare the function's result 'T *WEAVEC_OWNED' if the caller "
              "should release it";
+      // (`l->string = skip(s);`, for `char *skip(char *s
+      // WEAVEC_LIFETIMEBOUND)`.)
+      const auto *call = llvm::dyn_cast<clang::CallExpr>(stripCasts(source));
+      const clang::FunctionDecl *callee =
+          call == nullptr ? nullptr : call->getDirectCallee();
+      bool lent = false;
+      for (unsigned i = 0; callee != nullptr && i < callee->getNumParams() &&
+                           i < call->getNumArgs();
+           ++i) {
+        const Value what = classify(call->getArg(i));
+        lent = lent ||
+               (callee->getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>() &&
+                what.kind != Value::Kind::OwnedCall &&
+                (what.kind != Value::Kind::Load || !what.place.owner));
+      }
+      if (lent) {
+        why = cat("'", from, "' points into what '", callee->getName(),
+                  "' was given");
+        note = cat("store the owner itself, which moves it, or a copy",
+                   source->getType()->getPointeeType()->isCharType()
+                       ? cat(": 'strdup(", from, ")'")
+                       : std::string(),
+                   "; if a local had a block of its own before, take another "
+                   "local for this");
+      }
       break;
+    }
     }
     std::optional<Want> wanted =
         ownedWant(value.kind == Value::Kind::Address ||
@@ -23275,7 +23349,7 @@ private:
                   OrderedTypes &types,
                   const std::map<unsigned, unsigned> &apart = {}) const {
     return definitionOf(call) == nullptr && rowOf(call).entry == nullptr &&
-           call.getBuiltinCallee() == 0 &&
+           builtinCalled(call) == 0 &&
            llvm::all_of(llvm::seq(call.getNumArgs()),
                         [&](unsigned i) {
                           return apart.contains(i) ||
@@ -23322,8 +23396,8 @@ private:
                                      clang::QualType held,
                                      const clang::VarDecl *variable) const {
     if (definitionOf(call) != nullptr || rowOf(call).entry != nullptr ||
-        call.getBuiltinCallee() != 0 || held.isNull() ||
-        !held->isPointerType() || held->getPointeeType()->isPointerType())
+        builtinCalled(call) != 0 || held.isNull() || !held->isPointerType() ||
+        held->getPointeeType()->isPointerType())
       return false;
     OrderedTypes types;
     // (`update(n->index)`, with what `n` owns: that does not own `n`.)
@@ -27955,6 +28029,7 @@ private:
       if (!sparesOwners(*call)) {
         flow.holders.clear();
         flow.copies.clear();
+        flow.saved.clear();
         std::erase_if(flow.nothing, [&](const Place &each) {
           return !endedPlaces.contains(each);
         });
@@ -28038,6 +28113,7 @@ private:
         });
         noteResult(flow, variableOf(binary->getLHS()), binary->getRHS());
         noteCopy(flow, local, binary->getRHS());
+        noteSaved(flow, *binary->getLHS(), binary->getRHS());
         noteNothing(flow, *binary->getLHS(), binary->getRHS());
         flow.nothing.insert(apart.begin(), apart.end());
         if (const auto next = goesTo.find(local); next != goesTo.end())
@@ -28061,6 +28137,7 @@ private:
         forgetSlots(flow, binary->getLHS());
         noteResult(flow, variableOf(binary->getLHS()), nullptr);
         noteCopy(flow, variableOf(binary->getLHS()), nullptr);
+        noteSaved(flow, *binary->getLHS(), nullptr);
         noteNothing(flow, *binary->getLHS(), nullptr);
         forgetWalks(flow, binary->getLHS());
         noteWalk(flow, variableOf(binary->getLHS()), nullptr);
@@ -28078,6 +28155,7 @@ private:
         forgetSlots(flow, unary->getSubExpr());
         noteResult(flow, variableOf(unary->getSubExpr()), nullptr);
         noteCopy(flow, variableOf(unary->getSubExpr()), nullptr);
+        noteSaved(flow, *unary->getSubExpr(), nullptr);
         noteNothing(flow, *unary->getSubExpr(), nullptr);
         forgetWalks(flow, unary->getSubExpr());
         noteWalk(flow, variableOf(unary->getSubExpr()), nullptr);
@@ -28103,6 +28181,7 @@ private:
           settleRealloc(flow, variable, variable->getInit());
           noteResult(flow, variable, variable->getInit());
           noteCopy(flow, variable, variable->getInit());
+          noteSaved(flow, *nameOf(*variable), variable->getInit());
           noteNothing(flow, *nameOf(*variable), variable->getInit());
           noteWalk(flow, variable, variable->getInit());
           noteBeside(flow, variable, variable->getInit());
@@ -28333,7 +28412,7 @@ private:
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (callee == nullptr || call.getNumArgs() == 0)
       return false;
-    const unsigned id = callee->getBuiltinID();
+    const unsigned id = builtinOf(*callee);
     return id == clang::Builtin::BImemset ||
            id == clang::Builtin::BI__builtin_memset ||
            id == clang::Builtin::BI__builtin___memset_chk ||
@@ -28921,7 +29000,7 @@ private:
       checkRecordKept(call);
     // Byte copies and fills of what holds owners.
     if (const clang::FunctionDecl *callee = call.getDirectCallee()) {
-      const unsigned id = callee->getBuiltinID();
+      const unsigned id = builtinOf(*callee);
       const bool fill = isFill(call);
       const bool copy = id == clang::Builtin::BImemcpy ||
                         id == clang::Builtin::BI__builtin_memcpy ||
@@ -30077,7 +30156,7 @@ private:
         const clang::FunctionDecl *callee =
             call == nullptr ? nullptr : call->getDirectCallee();
         if (!llvm::isa_and_nonnull<clang::AtomicExpr>(parent) &&
-            (callee == nullptr || callee->getBuiltinID() == 0))
+            (callee == nullptr || builtinOf(*callee) == 0))
           wrong(address->getSubExpr());
       }
     });
@@ -32342,9 +32421,8 @@ private:
           // library's functions (`__builtin_va_start`), releases nothing; nor
           // does a function that is given only structs of this one.
           if (callee != nullptr && definitionOf(callee) == nullptr &&
-              ((callee->getBuiltinID() != 0 &&
-                !ast.BuiltinInfo.isPredefinedLibFunction(
-                    callee->getBuiltinID())) ||
+              ((builtinOf(*callee) != 0 &&
+                !ast.BuiltinInfo.isPredefinedLibFunction(builtinOf(*callee))) ||
                givesOnlyMade(*call, mine)))
             return;
           const std::map<unsigned, unsigned> apart =
@@ -34156,6 +34234,128 @@ private:
         read.place.place.root != nullptr && read.place.place.root != variable &&
         !llvm::is_contained(read.place.place.path, StepIndex))
       flow.copies.insert_or_assign(variable, read.place.place);
+  }
+
+  /// Whether `test` is made of names, members, comparisons and `&&`, `||` and
+  /// `!` only: it says later what it said then, if none of them was stored.
+  [[nodiscard]] static bool onlyTests(const clang::Expr &test) {
+    bool only = true;
+    forEachStatement(&test, [&](const clang::Stmt *each) {
+      const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(each);
+      const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+      const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(each);
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(each);
+      only =
+          only &&
+          (llvm::isa<clang::ParenExpr, clang::CastExpr, clang::IntegerLiteral,
+                     clang::CharacterLiteral, clang::CXXNullPtrLiteralExpr>(
+               each) ||
+           (name != nullptr &&
+            llvm::isa<clang::VarDecl, clang::EnumConstantDecl>(
+                name->getDecl()) &&
+            !name->getType().isVolatileQualified()) ||
+           (member != nullptr && !member->getType().isVolatileQualified()) ||
+           (unary != nullptr && unary->getOpcode() == clang::UO_LNot) ||
+           (binary != nullptr &&
+            (binary->isComparisonOp() || binary->isLogicalOp())));
+    });
+    return only;
+  }
+
+  /// Amendment 313: `to` was given `value` (null: another one).
+  void noteSaved(Flow &flow, const clang::Expr &to,
+                 const clang::Expr *value) const {
+    const clang::VarDecl *variable = variableOf(&to);
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(to.IgnoreParenImpCasts());
+    const auto *field =
+        member == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+    // (A test is read again for the pointers it compares.)
+    if (variable == nullptr && to.getType()->isArithmeticType())
+      return;
+    // (What is stored through a pointer may be anything that is named.)
+    if ((variable == nullptr &&
+         (field == nullptr || field->getParent()->isUnion() ||
+          to.getType()->isRecordType())) ||
+        (variable != nullptr &&
+         (addressed.contains(variable) || !variable->hasLocalStorage()))) {
+      flow.saved.clear();
+    } else {
+      std::erase_if(flow.saved, [&](const auto &each) {
+        bool reads = each.first == variable;
+        forEachStatement(each.second, [&](const clang::Stmt *part) {
+          const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(part);
+          const auto *of = llvm::dyn_cast<clang::MemberExpr>(part);
+          reads = reads ||
+                  (name != nullptr && variable != nullptr &&
+                   name->getDecl() == variable) ||
+                  (of != nullptr && field != nullptr &&
+                   of->getMemberDecl()->getCanonicalDecl() ==
+                       field->getCanonicalDecl());
+        });
+        return reads;
+      });
+    }
+    if (variable == nullptr || value == nullptr ||
+        !variable->hasLocalStorage() || addressed.contains(variable) ||
+        !variable->getType()->isIntegerType() ||
+        variable->getType().isVolatileQualified() ||
+        !value->IgnoreParenCasts()->isKnownToHaveBooleanValue() ||
+        !onlyTests(*value))
+      return;
+    bool itself = false;
+    forEachStatement(value, [&](const clang::Stmt *part) {
+      const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(part);
+      itself = itself || (name != nullptr && name->getDecl() == variable);
+    });
+    if (!itself)
+      flow.saved.insert_or_assign(variable, value);
+  }
+
+  /// What `condition` says of a test that a local keeps: `empty`, `empty == 0`.
+  void refineKept(Flow &flow, const clang::Expr &condition, bool truth) {
+    const clang::Expr *name = &condition;
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(name)) {
+      const auto *number = llvm::dyn_cast<clang::IntegerLiteral>(
+          binary->getRHS()->IgnoreParenCasts());
+      if (!binary->isEqualityOp() || number == nullptr ||
+          number->getValue().ugt(1))
+        return;
+      truth = truth == ((binary->getOpcode() == clang::BO_EQ) ==
+                        number->getValue().isOne());
+      name = binary->getLHS();
+    }
+    if (const auto test =
+            flow.saved.find(variableOf(name->IgnoreParenImpCasts()));
+        test != flow.saved.end())
+      refineSaved(flow, *test->second, truth);
+  }
+
+  /// What `test`, which a local was given, says of the pointers it compares:
+  /// that it was true, or that it was not.
+  // NOLINTNEXTLINE(misc-no-recursion): as deep as the test nests.
+  void refineSaved(Flow &flow, const clang::Expr &test, bool truth) {
+    const clang::Expr *e = test.IgnoreParenCasts();
+    if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
+        unary != nullptr && unary->getOpcode() == clang::UO_LNot) {
+      refineSaved(flow, *unary->getSubExpr(), !truth);
+      return;
+    }
+    const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e);
+    if (binary != nullptr && binary->isLogicalOp()) {
+      // (Which operand of `p || q` holds is not known.)
+      if ((binary->getOpcode() == clang::BO_LAnd) == truth) {
+        refineSaved(flow, *binary->getLHS(), truth);
+        refineSaved(flow, *binary->getRHS(), truth);
+      }
+      return;
+    }
+    if (binary != nullptr ? binary->isEqualityOp() &&
+                                binary->getLHS()->getType()->isPointerType()
+                          : e->getType()->isPointerType())
+      refine(flow, binary != nullptr ? e : test.IgnoreParens(), truth);
   }
 
   /// The local an lvalue names.
@@ -37672,6 +37872,8 @@ private:
     std::erase_if(flow.copies, [&](const auto &each) {
       return each.first == &variable || each.second.root == &variable;
     });
+    if (!flow.saved.empty())
+      noteSaved(flow, *nameOf(variable), nullptr);
     const auto either = [&](const auto &each) {
       return each.first == &variable || each.second == &variable;
     };
@@ -37990,6 +38192,8 @@ private:
       return;
     }
     refineTag(flow, *e, truth);
+    if (!flow.saved.empty() && e->getType()->isIntegerType())
+      refineKept(flow, *e, truth);
     if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e)) {
       if (const auto same = equalities.find(binary);
           same != equalities.end() &&
@@ -39570,7 +39774,7 @@ void reportObjects(clang::ASTContext &ast, FixPlanner &fixes) {
     if (callee == nullptr)
       return std::nullopt;
     if (unless != nullptr && callee->getReturnType()->isVoidPointerType() &&
-        callee->getBuiltinID(/*ConsiderWrapperFunctions=*/true) == 0) {
+        wrappedBuiltin(*callee) == 0) {
       bool sized = false;
       for (const clang::Expr *argument : call->arguments())
         forEachStatement(argument, [&](const clang::Stmt *each) {
@@ -39584,9 +39788,8 @@ void reportObjects(clang::ASTContext &ast, FixPlanner &fixes) {
       *unless = " unless " + callee->getNameAsString();
       return false;
     }
-    switch (callee->getMemoryFunctionKind() != 0
-                ? 0
-                : callee->getBuiltinID(/*ConsiderWrapperFunctions=*/true)) {
+    switch (callee->getMemoryFunctionKind() != 0 ? 0
+                                                 : wrappedBuiltin(*callee)) {
     case clang::Builtin::BIcalloc:
       return true;
     case clang::Builtin::BImalloc:

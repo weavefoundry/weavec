@@ -3,6 +3,8 @@
 // its `format` attribute names; and it calls such a function, whose arguments
 // Clang checks. The list is started, read once and ended on every path.
 // RUN: %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -fsyntax-only -fweavec-safe -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

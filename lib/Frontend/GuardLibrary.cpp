@@ -1318,7 +1318,10 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
 
 void thunkLibraryAddresses(ModuleContext &module, llvm::Module &ir) {
   for (llvm::Function &function : llvm::make_early_inc_range(ir)) {
-    if (!function.isDeclaration() || function.isIntrinsic() ||
+    // (A header's fortified `memcpy` has a body here under `-fno-builtin`.)
+    const bool wrapped = function.hasAvailableExternallyLinkage() &&
+                         function.hasFnAttribute(llvm::Attribute::AlwaysInline);
+    if ((!function.isDeclaration() && !wrapped) || function.isIntrinsic() ||
         function.isVarArg() || ModuleContext::isRuntimeName(function.getName()))
       continue;
     const llvm::StringRef name = libraryName(function.getName());

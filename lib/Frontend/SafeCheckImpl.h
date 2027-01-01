@@ -81,6 +81,34 @@ annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 /// Takes the parentheses out of a C function's body, before its rules read it
 /// and its code is made: Clang has used what they say by then.
 void dropParentheses(const clang::FunctionDecl &function);
+/// The conditions of a unit's functions in one form (RFC 0041 amendment 49),
+/// and what the program says of which of their ways is likely: `likely(p)`.
+class BranchHints {
+public:
+  /// What says it of a condition: `!expect(!condition, 0)`.
+  struct Said {
+    /// The inner `!`, whose operand the condition is.
+    clang::UnaryOperator *inner = nullptr;
+    clang::Expr *whole = nullptr;
+  };
+  /// One condition, where it stands.
+  struct Hint {
+    clang::Stmt **slot = nullptr;
+    Said negated;
+  };
+  /// Brings the conditions of `function` to their form. (While the hints are
+  /// hidden.)
+  void take(const clang::FunctionDecl &function);
+  /// Takes what was said out of the code, for the rules, and puts it back,
+  /// for the code that is made. They nest.
+  void hide();
+  void show();
+
+private:
+  std::vector<Hint> hints;
+  unsigned depth = 0;
+};
+
 /// `range` with the parentheses that it has one of: `(a)->n` begins at `a`,
 /// once its parentheses are out of the tree. In a file.
 clang::CharSourceRange balanced(clang::CharSourceRange range,
@@ -606,6 +634,22 @@ bool releasesHandle(const clang::FunctionDecl &callee, unsigned index,
 /// file of the program defines, or declares with types of its own
 /// (`int stat(struct sample *s, int x)`). The table's rows are not for it.
 [[nodiscard]] bool isProgramsOwn(const clang::FunctionDecl &function);
+/// Clang's builtin that `function` is, 0 if none: a function of the C library
+/// also where the command line says that calls of it are to be made
+/// (`-fno-builtin`; RFC 0041 amendment 48).
+[[nodiscard]] unsigned builtinOf(const clang::FunctionDecl &function);
+/// The same, of a header's wrapper of one too.
+[[nodiscard]] inline unsigned
+wrappedBuiltin(const clang::FunctionDecl &function) {
+  const unsigned id = function.getBuiltinID(/*ConsiderWrapperFunctions=*/true);
+  return id != 0 ? id : builtinOf(function);
+}
+/// The builtin that `call` calls, 0 if none; and whether it is `std::move`.
+[[nodiscard]] unsigned builtinCalled(const clang::CallExpr &call);
+[[nodiscard]] bool isMove(const clang::CallExpr &call);
+/// What Clang says of a function of the library that it knows, where the
+/// command line has it know none: its format, the size of what it returns.
+void describeBuiltin(clang::FunctionDecl &function);
 /// The table's row for a call of `callee` with `arguments` arguments, if it
 /// has one and `callee` is the library's.
 [[nodiscard]] std::optional<core::LibraryMatch>
@@ -1316,6 +1360,11 @@ void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
 /// of which it makes others (`raw`).
 void reportObjects(clang::ASTContext &ast, FixPlanner &fixes);
 
+/// RFC 0061 amendment 86: the functions of other files whose result a function
+/// of `definitions` reads and keeps nowhere: it owns no block there.
+[[nodiscard]] DeclSet<const clang::FunctionDecl *>
+lookedAt(llvm::ArrayRef<const clang::FunctionDecl *> definitions);
+
 /// RFC 0047 §1: what Safe C's bounds give Safe C++ (SafeCheck.cpp).
 struct BoundsRules {
   /// The bounds a function's declarations give its parameters (without
@@ -1515,6 +1564,9 @@ public:
   [[nodiscard]] std::string factOf(llvm::StringRef kind,
                                    const clang::Decl &declaration) const;
   void report(std::string fact);
+  /// Amendment 86: the functions whose results this unit only looks at
+  /// somewhere, as facts.
+  void looked(std::vector<RuleFix> &out);
   /// RFC 0043, amendment 184: `function`, which other files may call, never
   /// returns and does not say so.
   void neverReturns(const clang::FunctionDecl &function);

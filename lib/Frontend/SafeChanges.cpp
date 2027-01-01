@@ -1116,7 +1116,7 @@ Change UnfollowedChanges::Impl::callChange(const Body &body,
   const bool library =
       row.entry != nullptr ||
       (callee != nullptr &&
-       (callee->getBuiltinID() != 0 || callee->isImplicit() ||
+       (builtinOf(*callee) != 0 || callee->isImplicit() ||
         ast.getSourceManager().isInSystemHeader(callee->getLocation())));
   const clang::FunctionDecl *definition = definitionOf(callee);
   const auto beyond = [&](const TypeSet &types) {
@@ -2028,7 +2028,7 @@ void UnfollowedChanges::Impl::mark(clang::FunctionDecl &function) {
         llvm::any_of(call->arguments(), [](const clang::Expr *argument) {
           return argument->getType()->isFunctionPointerType();
         })) {
-      if (call->getBuiltinCallee() == 0) {
+      if (builtinCalled(*call) == 0) {
         const std::string type = marks.allocatedFor(*call);
         const auto index = numbered({.call = call});
         if (!type.empty())

@@ -25,6 +25,7 @@
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
+#include "SafeValues.h"
 #include "weavec/Core/LibrarySpec.h"
 #include "weavec/Frontend/Collector.h"
 
@@ -318,7 +319,7 @@ struct FixPlanner::Impl {
   void places(std::vector<RuleFix> &out) {
     const auto put = [&](const clang::Decl *declared, clang::TypeLoc type) {
       for (unsigned depth = 0; depth < 3; ++depth) {
-        const auto at = sigil(type, depth);
+        const auto at = sigil(type, *declared, depth);
         Insertions insertions;
         if (!at || !after(*at, "@", insertions))
           break;
@@ -1779,11 +1780,39 @@ struct FixPlanner::Impl {
 
   using Insertions = std::vector<std::pair<clang::SourceLocation, std::string>>;
 
-  /// The place after a pointer's `*` (or a reference's `&`) in its type as
-  /// written: where an annotation of the pointer goes.
+  /// The last token of a pointer as the type of `of` writes it: its `*` (or a
+  /// reference's `&`), or the name of a typedef or a macro that has that:
+  /// `NodeRef` (amendment 88). An annotation of the pointer goes after it.
   /// `behind`: of the pointer behind this many others or arrays.
-  static std::optional<clang::SourceLocation> sigil(clang::TypeLoc type,
-                                                    unsigned behind = 0) {
+  std::optional<clang::SourceLocation>
+  sigil(clang::TypeLoc type, const clang::Decl &of, unsigned behind = 0) const {
+    const std::optional<clang::SourceLocation> at = pointerIn(type, of, behind);
+    if (!at || !inTypeMacro(*at, of))
+      return at;
+    // (`PATTERN *out`, for `#define PATTERN struct pattern *`.)
+    clang::SourceLocation last;
+    return clang::Lexer::isAtEndOfMacroExpansion(*at, sources,
+                                                 ast.getLangOpts(), &last) &&
+                   last.isFileID()
+               ? std::optional(last)
+               : std::nullopt;
+  }
+
+  /// Whether `declaration` is the only one that its type is written for.
+  static bool isAlone(const clang::Decl &declaration) {
+    if (llvm::isa<clang::ParmVarDecl, clang::FunctionDecl>(declaration))
+      return true;
+    return llvm::none_of(
+        declaration.getDeclContext()->decls(), [&](const clang::Decl *other) {
+          return other != &declaration &&
+                 llvm::isa<clang::DeclaratorDecl>(other) &&
+                 other->getBeginLoc() == declaration.getBeginLoc();
+        });
+  }
+
+  /// That token, where it is written.
+  static std::optional<clang::SourceLocation>
+  pointerIn(clang::TypeLoc type, const clang::Decl &of, unsigned behind) {
     for (unsigned depth = 0; !type.isNull() && depth < 16; ++depth) {
       if (auto qualified = type.getAs<clang::QualifiedTypeLoc>()) {
         type = qualified.getUnqualifiedLoc();
@@ -1807,6 +1836,13 @@ struct FixPlanner::Impl {
         return reference.getAmpLoc();
       } else if (auto moved = type.getAs<clang::RValueReferenceTypeLoc>()) {
         return moved.getAmpAmpLoc();
+      } else if (auto named = type.getAs<clang::TypedefTypeLoc>()) {
+        const clang::QualType meant = named.getDecl()->getUnderlyingType();
+        return behind == 0 && meant->isPointerType() &&
+                       !meant->isFunctionPointerType() &&
+                       !meant->isDependentType() && isAlone(of)
+                   ? std::optional(named.getNameLoc())
+                   : std::nullopt;
       } else {
         return std::nullopt;
       }
@@ -1948,6 +1984,25 @@ struct FixPlanner::Impl {
     return true;
   }
 
+  /// Whether `at`, the `*` of `declaration`'s type, is written in a macro that
+  /// does not write the declaration too: `#define PATTERN regex_t *`, which
+  /// says the type of others, as a typedef does (amendment 87).
+  bool inTypeMacro(clang::SourceLocation at,
+                   const clang::Decl &declaration) const {
+    // (`void f PARAMS((char *name));`: an argument is written where it is.)
+    const auto written = [&](clang::SourceLocation place) {
+      while (sources.isMacroArgExpansion(place))
+        place = sources.getImmediateSpellingLoc(place);
+      return place;
+    };
+    at = written(at);
+    if (!at.isMacroID())
+      return false;
+    const clang::SourceLocation name = written(declaration.getLocation());
+    return !name.isMacroID() ||
+           sources.getExpansionLoc(name) != sources.getExpansionLoc(at);
+  }
+
   /// `text` on a declaration's pointer, or on each declaration's of a
   /// parameter or a result of a function; `arguments`, a fact's name in each.
   bool annotate(const clang::Decl *target, const Fact &fact, Insertions &out) {
@@ -1960,7 +2015,8 @@ struct FixPlanner::Impl {
           ->getName()
           .str();
     };
-    const auto put = [&](clang::TypeLoc type, std::string argument) {
+    const auto put = [&](const clang::Decl &of, clang::TypeLoc type,
+                         std::string argument) {
       if (!fact.name.empty() && argument.empty())
         return false;
       if (fact.signature) {
@@ -2000,7 +2056,7 @@ struct FixPlanner::Impl {
           }
         }
       }
-      const auto at = sigil(type, fact.depth);
+      const auto at = sigil(type, of, fact.depth);
       // (A name need not mean in a macro what it does where it is used.)
       return at &&
              (!at->isMacroID() || argument.empty() ||
@@ -2089,7 +2145,7 @@ struct FixPlanner::Impl {
                                name(each)));
                 }))
           continue;
-        if (!put(own->getTypeSourceInfo()->getTypeLoc(), name(each)))
+        if (!put(*own, own->getTypeSourceInfo()->getTypeLoc(), name(each)))
           return false;
         any = true;
       }
@@ -2102,14 +2158,14 @@ struct FixPlanner::Impl {
             return false;
           continue;
         }
-        if (!put(each->getFunctionTypeLoc().getReturnLoc(), name(each)))
+        if (!put(*each, each->getFunctionTypeLoc().getReturnLoc(), name(each)))
           return false;
       }
       return true;
     }
     if (const auto *alias = llvm::dyn_cast<clang::TypedefNameDecl>(target))
       return fact.signature && alias->getTypeSourceInfo() != nullptr &&
-             put(alias->getTypeSourceInfo()->getTypeLoc(), fact.name);
+             put(*alias, alias->getTypeSourceInfo()->getTypeLoc(), fact.name);
     const auto *declarator = llvm::dyn_cast<clang::DeclaratorDecl>(target);
     if (declarator == nullptr || declarator->getTypeSourceInfo() == nullptr)
       return false;
@@ -2144,9 +2200,10 @@ struct FixPlanner::Impl {
         variable != nullptr && fact.kind == "owned")
       return llvm::all_of(variable->redecls(), [&](const clang::VarDecl *each) {
         return each->getTypeSourceInfo() != nullptr &&
-               put(each->getTypeSourceInfo()->getTypeLoc(), fact.name);
+               put(*each, each->getTypeSourceInfo()->getTypeLoc(), fact.name);
       });
-    return put(declarator->getTypeSourceInfo()->getTypeLoc(), fact.name);
+    return put(*declarator, declarator->getTypeSourceInfo()->getTypeLoc(),
+               fact.name);
   }
 
   /// `WEAVEC_ESCAPES` for `this`: after the parameter list and its
@@ -2198,9 +2255,9 @@ struct FixPlanner::Impl {
     if (insertions.empty())
       return "";
     const clang::SourceLocation begin =
-        sources.getExpansionLoc(target->getBeginLoc());
-    clang::SourceLocation end = sources.getExpansionLoc(
-        whole ? target->getEndLoc() : target->getLocation());
+        sources.getFileLoc(target->getBeginLoc());
+    clang::SourceLocation end =
+        sources.getFileLoc(whole ? target->getEndLoc() : target->getLocation());
     end = clang::Lexer::getLocForEndOfToken(end, 0, sources, ast.getLangOpts());
     const clang::SourceLocation inserted = insertions.front().first;
     // (A parameter is written in each declaration of its function: the note is
@@ -3084,7 +3141,11 @@ struct FixPlanner::Impl {
     llvm::SmallVector<const clang::VarDecl *, 4> locals;
     /// One of them is given a new block too.
     bool fresh = false;
+    /// It may point into what a function was given, which says so: it is no
+    /// owner.
+    bool inside = false;
     DeclSet<std::pair<const clang::VarDecl *, unsigned>> seen;
+    llvm::SmallPtrSet<const clang::DeclRefExpr *, 8> uses;
   };
 
   //===--------------------------------------------------------------------===//
@@ -4203,6 +4264,47 @@ struct FixPlanner::Impl {
     return any && !others;
   }
 
+  /// The values that `use`, of a local of `function`, may have: `p = quote(s);
+  /// … free(p); … p = skip(line);` releases what `quote` returned (amendment
+  /// 89). None if that is not known. (What is stored through the address of the
+  /// local is no value that the source shows.)
+  static std::optional<ValueSet> valuesOf(const clang::DeclRefExpr &use,
+                                          const clang::FunctionDecl *function) {
+    const auto *local = llvm::dyn_cast<clang::VarDecl>(use.getDecl());
+    if (local == nullptr || function == nullptr || !function->hasBody() ||
+        !local->hasLocalStorage() || llvm::isa<clang::ParmVarDecl>(local) ||
+        local->getType()->isArrayType())
+      return std::nullopt;
+    bool inside = false;
+    forEachStatement(function->getBody(), [&](const clang::Stmt *each) {
+      inside = inside || each == &use;
+    });
+    if (!inside)
+      return std::nullopt;
+    return valuesAt(*local, use, *function->getBody());
+  }
+
+  /// Whether the result of `call` may point into what it is given, and not to
+  /// where a block starts: `char *skip(char *s WEAVEC_LIFETIMEBOUND);`. Not
+  /// `check(strdup(s))`, which gives back what it was given (amendment 89).
+  bool pointsInside(const clang::CallExpr &call,
+                    const clang::FunctionDecl &callee) {
+    const clang::FunctionDecl *definition = callee.getDefinition();
+    for (unsigned i = 0; i < callee.getNumParams() && i < call.getNumArgs();
+         ++i) {
+      if (!callee.getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>())
+        continue;
+      if (definition != nullptr
+              ? isStepped(*definition->getParamDecl(i))
+              : !givesOwner(call.getArg(i)) &&
+                    !hasAnnotation(
+                        annotationsOf(call.getArg(i)->getType(), ast),
+                        OwnedAnnotation))
+        return true;
+    }
+    return false;
+  }
+
   /// The declarations `expression`'s value comes from; through a local, from
   /// each value it is given.
   void owners(const clang::Expr *expression,
@@ -4243,14 +4345,23 @@ struct FixPlanner::Impl {
     } else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
       add(member->getMemberDecl());
     } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
-      if (const clang::Expr *given = resultArgument(*call))
+      if (const clang::Expr *given = resultArgument(*call)) {
         owners(given, function, depth, found);
-      else if (const clang::FunctionDecl *callee = call->getDirectCallee();
-               callee != nullptr && !givesNull(*callee))
-        add(callee);
+      } else if (const clang::FunctionDecl *callee = call->getDirectCallee();
+                 callee != nullptr && !givesNull(*callee)) {
+        if (depth == 0 && pointsInside(*call, *callee))
+          found.inside = true;
+        else
+          add(callee);
+      }
     } else if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
-      if (variable == nullptr || !found.seen.insert({variable, depth}).second)
+      if (variable == nullptr)
+        return;
+      const std::optional<ValueSet> here =
+          depth == 0 ? valuesOf(*named, function) : std::nullopt;
+      if (!(here ? found.uses.insert(named).second
+                 : found.seen.insert({variable, depth}).second))
         return;
       if (const clang::Expr *place = foundPlace(variable, function);
           place != nullptr && depth == 0) {
@@ -4265,6 +4376,8 @@ struct FixPlanner::Impl {
       LocalValues values;
       if (function != nullptr)
         localValues(function->getBody(), values);
+      if (here)
+        values[variable].assign(here->begin(), here->end());
       // (Given a block of its own somewhere, it is not what the others are.)
       if (llvm::any_of(values[variable], [&](const clang::Expr *value) {
             return givesOwner(value);
@@ -4793,6 +4906,19 @@ struct FixPlanner::Impl {
     return nullptr;
   }
 
+  /// Amendment 86: the functions of other files whose result a function of the
+  /// unit only looks at.
+  std::optional<DeclSet<const clang::FunctionDecl *>> lookedResults;
+  const DeclSet<const clang::FunctionDecl *> &looked() {
+    if (!lookedResults) {
+      index();
+      lookedResults = ast.getLangOpts().CPlusPlus
+                          ? DeclSet<const clang::FunctionDecl *>()
+                          : lookedAt(definitions);
+    }
+    return *lookedResults;
+  }
+
   /// Amendment 49: the members that the unit steps, and the variables that
   /// stay when a function returns (amendment 84).
   std::optional<llvm::DenseSet<const clang::Decl *>> steppedMembers;
@@ -4935,7 +5061,7 @@ struct FixPlanner::Impl {
           {.declaration = want.declaration, .depth = want.depth});
     else
       owners(want.expression, function, want.depth, reached);
-    if (reached.fresh)
+    if (reached.fresh || reached.inside)
       return {};
     llvm::SmallVectorImpl<Owner> &found = reached.declared;
     // (Amendment 58: it is an owner for as long as they are.)
@@ -5036,7 +5162,8 @@ struct FixPlanner::Impl {
       // function that releases it is no such text: amendment 82.)
       const bool given =
           stored && llvm::any_of(want.subjects, [&](const clang::Decl *each) {
-            const auto *taker = llvm::dyn_cast<clang::ParmVarDecl>(each);
+            const auto *taker =
+                llvm::dyn_cast_or_null<clang::ParmVarDecl>(each);
             const auto *callee = taker == nullptr
                                      ? nullptr
                                      : llvm::dyn_cast<clang::FunctionDecl>(
@@ -5087,6 +5214,24 @@ struct FixPlanner::Impl {
                 "view of it"));
         continue;
       }
+      // Amendment 86: a function of another file, as one caller uses it.
+      const auto *elsewhere =
+          llvm::dyn_cast<clang::FunctionDecl>(owner.declaration);
+      if (elsewhere != nullptr &&
+          (owner.depth != 0 || want.declaration != nullptr ||
+           elsewhere->hasBody() || ast.getLangOpts().CPlusPlus))
+        elsewhere = nullptr;
+      if (elsewhere != nullptr && looked().contains(elsewhere)) {
+        planned.push_back(choice(
+            owner.declaration, "owned", "owned",
+            "other callers of '" + nameOf(elsewhere) +
+                "' only look at what it returns: if the block is taken out of "
+                "where '" +
+                nameOf(elsewhere) +
+                "' found it here, let a function that returns "
+                "'WEAVEC_OWNED' do that"));
+        continue;
+      }
       // (Amendment 57: it would take the block from its callers.)
       if (parameter != nullptr && owner.depth == 0 && want.depth != 0 &&
           want.declaration == nullptr && function != nullptr &&
@@ -5112,7 +5257,8 @@ struct FixPlanner::Impl {
               owner.declaration, "owned", "owned",
               "'" + nameOf(reader) +
                   "' is called through a pointer of the same type and only "
-                  "reads what it is given: leave the block to what owns it, "
+                  "reads what it is given: leave the block to what owns "
+                  "it, "
                   "and release it there; or give this one a pointer of its "
                   "own, whose type says '" +
                   shownType(type->getPointeeType(), ast) + " *WEAVEC_OWNED'"));
@@ -5132,6 +5278,8 @@ struct FixPlanner::Impl {
           for (const clang::Decl *giver : want.because)
             each->fix.because.push_back(key(giver));
         }
+        if (elsewhere != nullptr)
+          each->fix.rests.push_back("handed " + key(elsewhere));
         planned.push_back(std::move(*each));
       }
     }
@@ -5718,7 +5866,7 @@ struct FixPlanner::Impl {
             return;
           renamed.name = to.getParamDecl(index)->getName().str();
         }
-        if (const auto at = sigil(written);
+        if (const auto at = sigil(written, *on);
             at && after(*at, macroOf(renamed, renamed.name), insertions))
           facts += (facts.empty() ? "" : ", ") +
                    macroOf(renamed, renamed.name) + " on '" + nameOf(on) + "'";
@@ -5738,7 +5886,8 @@ struct FixPlanner::Impl {
             !escapesAnywhere(to.getParamDecl(i)->getType(), ast) &&
             to.getParamDecl(i)->getTypeSourceInfo() != nullptr)
           if (const auto at =
-                  sigil(to.getParamDecl(i)->getTypeSourceInfo()->getTypeLoc());
+                  sigil(to.getParamDecl(i)->getTypeSourceInfo()->getTypeLoc(),
+                        *to.getParamDecl(i));
               at && after(*at, "WEAVEC_ESCAPES", insertions))
             facts += (facts.empty() ? "" : ", ") +
                      std::string("WEAVEC_ESCAPES on '") +
@@ -6249,6 +6398,15 @@ std::string FixPlanner::factOf(llvm::StringRef kind,
 
 void FixPlanner::report(std::string fact) {
   impl->reported.insert(std::move(fact));
+}
+
+void FixPlanner::looked(std::vector<RuleFix> &out) {
+  for (const clang::FunctionDecl *each : impl->looked()) {
+    RuleFix fact;
+    fact.level = "fact";
+    fact.fact = factOf("looked", *each);
+    out.push_back(std::move(fact));
+  }
 }
 
 void FixPlanner::neverReturns(const clang::FunctionDecl &function) {

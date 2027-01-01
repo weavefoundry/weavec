@@ -525,7 +525,7 @@ bool boundThrough(const clang::Expr &function, unsigned index) {
 std::optional<DeclaredSize> sizeOfResult(const clang::CallExpr &call,
                                          const clang::ASTContext &ast) {
   const clang::QualType result = call.getCallReturnType(ast);
-  if (!result->isPointerType() || call.getBuiltinCallee() != 0 ||
+  if (!result->isPointerType() || builtinCalled(call) != 0 ||
       llvm::any_of(call.arguments(), [](const clang::Expr *each) {
         return !each->getType()->isScalarType();
       }))
@@ -950,7 +950,7 @@ bool isProgramsOwn(const clang::FunctionDecl &function) {
   const clang::FunctionDecl *definition = nullptr;
   if (function.isDefined(definition))
     return !system(definition);
-  if (llvm::any_of(function.redecls(), system) || function.getBuiltinID() != 0)
+  if (llvm::any_of(function.redecls(), system) || builtinOf(function) != 0)
     return false;
   return !function.isExternallyVisible() ||
          ofProgramsType(function.getReturnType(), sources) ||
@@ -1013,7 +1013,7 @@ bool releasesHandle(const clang::FunctionDecl &callee, unsigned index,
 }
 
 bool asksObjectSize(const clang::CallExpr &call) {
-  const unsigned id = call.getBuiltinCallee();
+  const unsigned id = builtinCalled(call);
   return id == clang::Builtin::BI__builtin_object_size ||
          id == clang::Builtin::BI__builtin_dynamic_object_size;
 }
@@ -1980,7 +1980,7 @@ linksReleased(const clang::CallExpr &call, const clang::ASTContext &ast) {
 static clang::QualType elementsMoved(const clang::CallExpr &call,
                                      const clang::ASTContext &ast) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
-  const unsigned id = callee == nullptr ? 0 : callee->getBuiltinID();
+  const unsigned id = callee == nullptr ? 0 : builtinOf(*callee);
   if (ast.getLangOpts().CPlusPlus || call.getNumArgs() < 3 ||
       (id != clang::Builtin::BImemmove &&
        id != clang::Builtin::BI__builtin_memmove &&
@@ -3943,7 +3943,7 @@ public:
     if (!called->isPointerType() ||
         called->getPointeeType()->getAs<clang::FunctionNoProtoType>() ==
             nullptr ||
-        (callee != nullptr && callee->getBuiltinID() != 0))
+        (callee != nullptr && builtinOf(*callee) != 0))
       return;
     const bool declared = callee == nullptr || !callee->isImplicit();
     // (In a newer C it is Clang's error already.)
@@ -4148,7 +4148,7 @@ public:
     const clang::Expr *argument = call.getArg(i);
     const clang::FunctionDecl *callee = call.getDirectCallee();
     if (rowOf(call).entry != nullptr ||
-        (callee != nullptr && callee->getBuiltinID() != 0))
+        (callee != nullptr && builtinOf(*callee) != 0))
       return;
     const clang::ParmVarDecl *parameter =
         callee != nullptr && i < callee->getNumParams()
@@ -6534,8 +6534,8 @@ private:
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
       const clang::FunctionDecl *callee = call->getDirectCallee();
       if (callee != nullptr && call->getNumArgs() == 1 &&
-          (callee->getBuiltinID() == clang::Builtin::BIstrlen ||
-           callee->getBuiltinID() == clang::Builtin::BI__builtin_strlen))
+          (builtinOf(*callee) == clang::Builtin::BIstrlen ||
+           builtinOf(*callee) == clang::Builtin::BI__builtin_strlen))
         if (const clang::VarDecl *variable = variableOf(call->getArg(0))) {
           measuredStrings.insert(variable);
           measurements[variable].push_back(call->getExprLoc());
@@ -6710,7 +6710,7 @@ private:
         call != nullptr ? call->getDirectCallee() : nullptr;
     if (callee == nullptr || callee->getIdentifier() == nullptr ||
         programDefines(*callee, ast) ||
-        (!isLibrary(*callee) && callee->getBuiltinID() == 0))
+        (!isLibrary(*callee) && builtinOf(*callee) == 0))
       return false;
     const auto match = libraryRowOf(*callee, call->getNumArgs());
     if (!match || match->entry == nullptr || match->entry->wide)
@@ -7065,7 +7065,7 @@ private:
     const clang::FunctionDecl *callee =
         call == nullptr ? nullptr : call->getDirectCallee();
     return callee != nullptr && callee->hasAttr<clang::AllocSizeAttr>() &&
-                   callee->getBuiltinID() != clang::Builtin::BIrealloc
+                   builtinOf(*callee) != clang::Builtin::BIrealloc
                ? variable
                : nullptr;
   }
@@ -9891,8 +9891,7 @@ private:
     const clang::SourceManager &sources = ast.getSourceManager();
     if (llvm::isa<clang::CXXMethodDecl>(callee) ||
         callee.getIdentifier() == nullptr ||
-        (!callee.isExternC() && !isLibrary(callee) &&
-         callee.getBuiltinID() == 0))
+        (!callee.isExternC() && !isLibrary(callee) && builtinOf(callee) == 0))
       return;
     const auto match = libraryRowOf(callee, call.getNumArgs());
     if (!match || match->entry == nullptr ||
@@ -10611,7 +10610,7 @@ private:
              index < prototype->getNumParams() &&
              !boundedBy(annotationsOf(prototype->getParamType(index), ast));
     }
-    const unsigned builtin = callee->getBuiltinID();
+    const unsigned builtin = builtinOf(*callee);
     // RFC 0042: whole objects only, so that no
     // pointer is half written.
     // The size: memcpy's, memmove's and memset's third argument (their
@@ -10689,7 +10688,7 @@ private:
       forbidden(call.getExprLoc(), "'" + callee.getName().str() + "'");
       return;
     }
-    switch (callee.getBuiltinID()) {
+    switch (builtinOf(callee)) {
     case clang::Builtin::BIlongjmp:
     case clang::Builtin::BI_longjmp:
     case clang::Builtin::BIsiglongjmp:
@@ -10906,6 +10905,20 @@ private:
   const clang::FunctionDecl *maker = nullptr;
 };
 
+/// The rules read with no word of which way of a branch is likely.
+class HiddenHints {
+public:
+  explicit HiddenHints(BranchHints &hints) : hints(hints) { hints.hide(); }
+  ~HiddenHints() { hints.show(); }
+  HiddenHints(const HiddenHints &) = delete;
+  HiddenHints &operator=(const HiddenHints &) = delete;
+  HiddenHints(HiddenHints &&) = delete;
+  HiddenHints &operator=(HiddenHints &&) = delete;
+
+private:
+  BranchHints &hints;
+};
+
 class SafeChecker final : public clang::ASTConsumer {
 public:
   SafeChecker(clang::CompilerInstance &compiler, std::shared_ptr<SafeUnit> out,
@@ -10915,6 +10928,7 @@ public:
   /// RFC 0048 §5.1: a C++ function's placed locals are marked before its
   /// code is made: as it is parsed, or, deferred, at the unit's end.
   bool HandleTopLevelDecl(clang::DeclGroupRef group) override {
+    const HiddenHints hidden(hints);
     for (clang::Decl *declaration : group) {
       if (declaration->getASTContext().getLangOpts().CPlusPlus) {
         numberLambdas(*declaration, lastLambda);
@@ -10931,9 +10945,11 @@ public:
   /// A function, or those of a namespace, made as the namespace closes.
   void markIn(clang::Decl &declaration) {
     if (auto *function = llvm::dyn_cast<clang::FunctionDecl>(&declaration)) {
+      describeBuiltin(*function);
       // RFC 0057 §3.1: before the code of any function that follows.
       adoptContract(*function);
       dropParentheses(*function);
+      hints.take(*function);
       inheritAnnotations(*function);
       // (Before the code of a function that calls it is made: what the marks
       // say and what the rules say is of one reading.)
@@ -10973,6 +10989,8 @@ public:
     out->allocators.insert(function.getName());
   }
   void HandleInlineFunctionDefinition(clang::FunctionDecl *function) override {
+    const HiddenHints hidden(hints);
+    hints.take(*function);
     inheritAnnotations(*function);
     markForCode(*function);
   }
@@ -11043,6 +11061,7 @@ public:
     // rules cannot walk.
     if (compiler.getDiagnostics().hasFatalErrorOccurred())
       return;
+    const HiddenHints hidden(hints);
     if (ast.getLangOpts().CPlusPlus &&
         compiler.getDiagnostics().hasUncompilableErrorOccurred())
       dropUntyped(ast);
@@ -11069,6 +11088,7 @@ public:
           return true;
         }
         bool VisitFunctionDecl(clang::FunctionDecl *function) {
+          checker->hints.take(*function);
           checker->markPlaced(*function);
           // RFC 0054 §2.3: marked after the rules, from this walk.
           if (checker->typeMarks)
@@ -11303,6 +11323,7 @@ public:
     }
     owner.reset();
     reportObjects(ast, fixes());
+
     finishTypes(ast);
     finish();
   }
@@ -11534,6 +11555,7 @@ private:
 
   clang::CompilerInstance &compiler;
   std::shared_ptr<SafeUnit> out;
+  BranchHints hints;
   bool unitSafe;
   /// RFC 0047, amendment 25: the number of the lambda met last.
   unsigned lastLambda = 0;
@@ -11899,8 +11921,10 @@ private:
     fixes().evidence(out->wants, out->evidence);
     if (out->survey)
       fixes().places(out->evidence);
-    if (out->survey || out->check)
+    if (out->survey || out->check) {
       fixes().files(out->files);
+      fixes().looked(out->evidence);
+    }
     // RFC 0051 §5: what the unit's safe code believes of the names it
     // shares, for the link to compare.
     if ((out->annotates || out->check) && compiler.hasASTContext())
