@@ -1221,6 +1221,11 @@ struct OwnerSummaries {
     /// Those of which a caller goes on to give up the variable it gave as
     /// argument `i` (amendment 75): `if (add(l, n) != 0) free(n);`.
     DeclSet<std::pair<const clang::FunctionDecl *, unsigned>> givenUpAfter;
+    /// RFC 0061 amendment 78: for the parameters of `static` functions, those
+    /// of functions that other files see, whose argument they are given.
+    DeclMap<std::pair<const clang::FunctionDecl *, unsigned>,
+            DeclSet<std::pair<const clang::FunctionDecl *, unsigned>>>
+        handedFrom;
     /// The functions that call each.
     DeclMap<const clang::FunctionDecl *,
             llvm::SmallSetVector<const clang::FunctionDecl *, 4>>

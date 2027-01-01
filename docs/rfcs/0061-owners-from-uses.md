@@ -876,6 +876,61 @@ written by hand.
     copy(v);`, the slot keeps its value where a copy of it is made: storing
     zeros in it, which was a certain fix, is a choice there. Test
     `test/Safe/notes-copied-on.c`.
+74. **A release that takes no null.** A function of the program that releases an
+    object may read it first (`void node_free(struct node *n) { free(n->name);
+    free(n); }`). Where the block may be null at the release, and the function
+    that releases is one that reads what it is given without a test, or its body
+    is in another file, the release is put under a test: `if (n) node_free(n);`.
+    (jq's `jv_parser_free`.) Test `test/Driver/safe-fix-same-program.c`.
+75. **What keeps a block, seen from the release.** Before a release is added,
+    the function is read for what took the block without saying so. A struct
+    that has it keeps it when the struct is given to a function that keeps what
+    it holds, in braces or as a local; when a member that owns takes the same
+    member of the struct (`item->argv = given->argv;`), unless that member is
+    assigned again in the body; and when the struct is copied to a new block
+    (`memcpy(made, &o, sizeof o)`). Two members of one struct that have it
+    (`q.tail = q.head;`) are no such thing. And the release that a round wrote
+    is what is blamed where the next one finds another owner.
+76. **Where a mark goes.** `WEAVEC_SAFE_FILE` and an include are written after
+    the conditional that guards a whole header, and never into one that guards
+    only a macro (`#ifndef _GNU_SOURCE`). A mark with which the file no longer
+    compiles is taken out again, and the fixer says so. Test
+    `test/Driver/safe-fix-mark-macro.c`.
+77. **The program's own way to end an object.** `free(value)` is not proposed
+    for a type of which the program gives objects to a function of its own that
+    may release them (`json_decref(value)`, a macro over a count): `free` would
+    end an object that others have. A function may release what it is given if
+    its body does, if it gives the object on to one that may, by another name or
+    by address arithmetic (`container_of`) too, or if it is called and has no
+    body here. The release is then that function where the program shows one, or
+    a choice.
+78. **A release where a function fails.** An owned parameter of a function with
+    several results, which is not stored on one path, was released before that
+    `return`. Its callers may release it there themselves: `if (!insert(t, key))
+    free(key);`. The release is now written only if what calls the function
+    shows that none does, as for `WEAVEC_OWNED_IF` (RFC 0063 §5); and of a
+    `static` function the callers are asked of those functions that hand it a
+    parameter of theirs and that other files see. Else it is a choice, and
+    `WEAVEC_OWNED_IF`, which changes nothing that the program does, is what is
+    written. (tinyproxy's `htab_insert`, cJSON's `replace_item_in_object`.)
+79. **What a release reads must be set.** `char *tmp;` that only some paths
+    assign is declared with ` = NULL` where a release of it is added to all of
+    them. A block that the function has just made and not yet filled is released
+    through a function that reads its members only after these are set to null
+    (`up->next = NULL; upstream_free(up);`); where there are more than three, or
+    one is a struct, the release is a choice whose text says so.
+80. **Null that undoes a store.** In `node->parent = parent; … parent->child =
+    node;`, the place `node->parent->child` has given its block up and is
+    assigned by the same statement, by its other name. Null right after it took
+    the node out of its tree. An assignment to the same member of what has
+    another name is not followed by null. (mxml's `mxmlAdd`.)
+81. **What empties a member, more exactly (amendment 5).** A function counts as
+    one that empties `q->head` if each of its paths that return leaves null
+    there; or the test that keeps some from it names that member, or only
+    whether a parameter is null. A walk empties it if it goes along links, of
+    nodes, from the member itself; and what is assigned out of another object
+    fills it. (json-c's `json_patch_apply_add_replace` stores null on one of its
+    ways only, and a stop after it ended a program that was right.)
 
 ## Measured gates
 

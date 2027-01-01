@@ -3758,6 +3758,18 @@ conversion agents reported (S7). They override the body.
      while the root still led to it. (Found by the generated tree programs.)
      What was known through the old value ends in each arm now. Test
      `test/Guards/stepped-by-choice.c`.
+309. **A call whose result is null (§3).** `p->name = release(p->name);`, with
+     `void *release(const void *p) { free((void *)p); return NULL; }`, is how
+     some programs release and clear in one statement. The result of a function
+     of the file whose body returns nothing but null is null to its callers, and
+     nothing proposes `WEAVEC_OWNED` for it. (popt's `_free`.)
+310. **Each reading once (amendments 113, 123, 228).** The questions of how a
+     function is best read (when its locals take a block, which paths are kept
+     apart, whether loops start again) shared readings, which were made again
+     for each: nine for a function with errors. Each is made once now. And a
+     function with more than 32 errors by its first reading is reported by it:
+     no other way to read it makes that many go, and one file of mxml took 4 s,
+     now 1.
 
 ## Measured gates
 

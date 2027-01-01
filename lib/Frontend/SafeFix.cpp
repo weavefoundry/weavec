@@ -4182,6 +4182,27 @@ struct FixPlanner::Impl {
     return result;
   }
 
+  /// Whether all that `callee`, whose body is seen, returns is null: `p =
+  /// release(p);`.
+  [[nodiscard]] bool givesNull(const clang::FunctionDecl &callee) const {
+    const clang::FunctionDecl *definition = nullptr;
+    if (!callee.getReturnType()->isPointerType() || !callee.hasBody(definition))
+      return false;
+    bool any = false;
+    bool others = false;
+    forEachStatement(definition->getBody(), [&](const clang::Stmt *each) {
+      const auto *ret = llvm::dyn_cast<clang::ReturnStmt>(each);
+      const clang::Expr *value = ret == nullptr ? nullptr : ret->getRetValue();
+      if (value == nullptr)
+        return;
+      any = true;
+      others = others || value->isNullPointerConstant(
+                             ast, clang::Expr::NPC_ValueDependentIsNotNull) ==
+                             clang::Expr::NPCK_NotNull;
+    });
+    return any && !others;
+  }
+
   /// The declarations `expression`'s value comes from; through a local, from
   /// each value it is given.
   void owners(const clang::Expr *expression,
@@ -4224,7 +4245,8 @@ struct FixPlanner::Impl {
     } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
       if (const clang::Expr *given = resultArgument(*call))
         owners(given, function, depth, found);
-      else if (const clang::FunctionDecl *callee = call->getDirectCallee())
+      else if (const clang::FunctionDecl *callee = call->getDirectCallee();
+               callee != nullptr && !givesNull(*callee))
         add(callee);
     } else if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e)) {
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(named->getDecl());
