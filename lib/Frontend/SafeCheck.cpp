@@ -196,6 +196,9 @@ bool onlyCompared(const clang::CastExpr &cast, clang::ASTContext &ast) {
 std::vector<TypeAnnotation> annotationsOf(clang::QualType type,
                                           const clang::ASTContext &ast) {
   std::vector<TypeAnnotation> found;
+  // (The type of a parameter that a call goes beyond: `printf("%s", f())`.)
+  if (type.isNull())
+    return found;
   clang::QualType current = type;
   for (unsigned depth = 0; depth < 16; ++depth) {
     if (const auto *attributed =

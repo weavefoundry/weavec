@@ -942,6 +942,19 @@ written by hand.
     where the other said it already. Where neither does and the file that
     defines the function shows it of both, it writes the one, and in the next
     round the other.
+84. **What is read again keeps what it has.** After `p = avail; avail += n;` the
+    fixer wrote `avail = NULL;` between the two, in an allocator that cuts its
+    blocks from a chunk. A step (`+=`, `++`) is a read of the place now. And a
+    place in a variable that stays when the function returns, a global or a
+    `static` local, gets no null after it was copied if anything in the file
+    reads it: the next call would find another value there. Like a member that
+    is stepped (amendment 49), such a variable is not proposed as an owner. 85.
+    **The program's own allocator.** A `void *` that a function of the program
+    returned was released with `free` where nothing said otherwise. If one
+    function is declared beside that one, takes such a block over, and needs
+    nothing else that the first was not given too, it is the release: `a =
+    cell_alloc(2);` ends with `cell_free(a, 2);`. Where the other arguments are
+    not constant, the error names the function and nothing is written.
 
 ## Measured gates
 

@@ -697,6 +697,24 @@ std::string cacheDirectory(llvm::StringRef name) {
   return directory.str().str();
 }
 
+/// Says in the log of `run`, whose compile a signal ended, that it did: what a
+/// crash prints is no error of the program's.
+static void noteCrash(const CompilerRun &run) {
+  const auto source =
+      llvm::find_if(llvm::reverse(run.arguments), [](llvm::StringRef each) {
+        return !each.starts_with("-");
+      });
+  std::error_code failed;
+  llvm::raw_fd_ostream log(run.log, failed, fs::CD_OpenAlways, fs::FA_Write,
+                           fs::OF_Append);
+  if (!failed)
+    log << '\n'
+        << (source == run.arguments.rend() ? "weavec" : *source)
+        << ": error: the compiler crashed on this file, which is a bug in "
+           "WeaveC: please report it at "
+           "https://github.com/weavefoundry/weavec/issues\n";
+}
+
 bool runCompilers(const std::string &executable,
                   llvm::ArrayRef<CompilerRun> runs, unsigned parallel,
                   std::string &error) {
@@ -736,7 +754,9 @@ bool runCompilers(const std::string &executable,
           continue;
         }
       }
-      llvm::sys::Wait(child, /*SecondsToWait=*/std::nullopt);
+      // (Negative: a signal ended it.)
+      if (llvm::sys::Wait(child, /*SecondsToWait=*/std::nullopt).ReturnCode < 0)
+        noteCrash(run);
     }
   };
   std::vector<std::thread> workers;

@@ -4793,15 +4793,16 @@ struct FixPlanner::Impl {
     return nullptr;
   }
 
-  /// Amendment 49: the members that the unit steps.
+  /// Amendment 49: the members that the unit steps, and the variables that
+  /// stay when a function returns (amendment 84).
   std::optional<llvm::DenseSet<const clang::Decl *>> steppedMembers;
   bool isStepped(const clang::Decl &declaration) {
     if (!steppedMembers) {
       steppedMembers.emplace();
       for (const clang::FunctionDecl *function : definitions)
         forEachStatement(function->getBody(), [&](const clang::Stmt *at) {
-          if (const clang::FieldDecl *field = steppedField(*at))
-            steppedMembers->insert(field->getCanonicalDecl());
+          if (const clang::ValueDecl *stepped = steppedVariable(*at))
+            steppedMembers->insert(stepped->getCanonicalDecl());
         });
     }
     return steppedMembers->contains(declaration.getCanonicalDecl());
@@ -4987,8 +4988,11 @@ struct FixPlanner::Impl {
             owner.declaration, "owned", "owned",
             "'" + nameOf(owner.declaration) +
                 "' is stepped, so that it does not keep where its block "
-                "starts: keep that in another member, 'WEAVEC_OWNED', and "
-                "declare this one 'WEAVEC_BORROWED'"));
+                "starts: keep that in another " +
+                (llvm::isa<clang::FieldDecl>(owner.declaration)
+                     ? "member, 'WEAVEC_OWNED', and declare this one "
+                       "'WEAVEC_BORROWED'"
+                     : "variable, 'WEAVEC_OWNED', and step an index into it")));
         continue;
       }
       if (const auto *finder =

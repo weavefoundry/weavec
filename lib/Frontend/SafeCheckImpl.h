@@ -584,10 +584,14 @@ bool givesBlock(const clang::CallExpr &call, const core::LibraryMatch &row);
 /// Calls `visit` for a statement and all that is in it.
 void forEachStatement(const clang::Stmt *statement,
                       const std::function<void(const clang::Stmt *)> &visit);
-/// RFC 0061 amendment 49: the pointer member that `statement` steps
-/// (`*s->next++ = c;`): it does not hold the start of a block, and owns none.
-[[nodiscard]] const clang::FieldDecl *
-steppedField(const clang::Stmt &statement);
+/// The pointer that `statement` steps, as it is written: `s->next`, in
+/// `*s->next++ = c;`.
+[[nodiscard]] const clang::Expr *steppedPlace(const clang::Stmt &statement);
+/// RFC 0061 amendments 49 and 84: the member, or the variable that stays when
+/// a function returns, that `statement` steps: it does not hold the start of a
+/// block, and owns none.
+[[nodiscard]] const clang::ValueDecl *
+steppedVariable(const clang::Stmt &statement);
 /// Whether what `call` returns is an owner of a block.
 bool madeOwner(const clang::CallExpr &call, const clang::ASTContext &ast);
 /// Whether argument `index` of `count` that C++ code gives C's `callee` is

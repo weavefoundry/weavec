@@ -3909,14 +3909,85 @@ private:
     return there.empty() ? std::nullopt : std::optional(cat(there, ";"));
   }
 
+  /// RFC 0061 amendment 85: what releases `name`, the block that `made`, a call
+  /// of a function of the program, returned as a `void *`: the one function
+  /// that is declared beside it, takes such a block over, and needs nothing
+  /// else that the other was not given: `pool_free(name, 2);`, for
+  /// `pool_alloc(2)`, or `pool_free(name, ...);` for a size that is not known.
+  /// Null if there is none.
+  [[nodiscard]] std::optional<std::string>
+  releasedByOwn(const clang::CallExpr &made, const std::string &name) const {
+    const clang::FunctionDecl *maker = made.getDirectCallee();
+    if (!maker->getReturnType()->isVoidPointerType() ||
+        rowOf(made).entry != nullptr ||
+        sources.isInSystemHeader(maker->getLocation()))
+      return std::nullopt;
+    const clang::FunctionDecl *found = nullptr;
+    std::string release;
+    for (const clang::Decl *each : ast.getTranslationUnitDecl()->decls()) {
+      const auto *candidate = llvm::dyn_cast<clang::FunctionDecl>(each);
+      if (candidate == nullptr || candidate->getNumParams() == 0 ||
+          candidate->isVariadic() ||
+          candidate->getReturnType()->isPointerType() ||
+          candidate->getCanonicalDecl() == function.getCanonicalDecl() ||
+          (found != nullptr &&
+           candidate->getCanonicalDecl() == found->getCanonicalDecl()) ||
+          llvm::none_of(maker->redecls(), [&](const auto *other) {
+            return sources.isWrittenInSameFile(
+                sources.getExpansionLoc(other->getLocation()),
+                sources.getExpansionLoc(candidate->getLocation()));
+          }))
+        continue;
+      unsigned blocks = 0;
+      bool fits = true;
+      bool known = true;
+      std::string arguments;
+      for (const clang::ParmVarDecl *parameter : candidate->parameters()) {
+        const clang::QualType type = parameter->getType();
+        arguments += arguments.empty() ? "" : ", ";
+        if (type->isVoidPointerType() && isOwnerType(type) &&
+            !keptBelow(type)) {
+          ++blocks;
+          arguments += name;
+          continue;
+        }
+        // (What the other was given for it there.)
+        const clang::Expr *same = nullptr;
+        for (unsigned i = 0; i < maker->getNumParams() && i < made.getNumArgs();
+             ++i)
+          if (same == nullptr && clang::ASTContext::hasSameUnqualifiedType(
+                                     maker->getParamDecl(i)->getType(), type))
+            same = made.getArg(i);
+        fits = fits && same != nullptr;
+        known = known && same != nullptr &&
+                (type->isPointerType() ? !same->HasSideEffects(ast)
+                                       : same->isIntegerConstantExpr(ast));
+        if (known)
+          arguments += sourceText(
+              clang::CharSourceRange::getTokenRange(same->getSourceRange()),
+              sources, ast.getLangOpts());
+      }
+      if (!fits || blocks != 1)
+        continue;
+      if (found != nullptr)
+        return std::nullopt;
+      found = candidate;
+      release = cat(candidate->getName(), "(", known ? arguments : name,
+                    known ? ");" : ", ...);");
+    }
+    return found == nullptr ? std::nullopt : std::optional(release);
+  }
+
   /// RFC 0061 amendment 54: what releases `name`, the block that `made`, a call
   /// of a pointer to a function in a struct, returned: the one function beside
   /// it that takes a block over, `mem->put(name)` for `mem->get(size)`. Null
   /// for another call, empty if there is none or no telling.
   [[nodiscard]] std::optional<std::string>
   releasedBeside(const clang::CallExpr *made, const std::string &name) const {
-    if (made == nullptr || made->getDirectCallee() != nullptr)
+    if (made == nullptr)
       return std::nullopt;
+    if (made->getDirectCallee() != nullptr)
+      return releasedByOwn(*made, name);
     const clang::Expr *callee = made->getCallee()->IgnoreParenImpCasts();
     if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(callee);
         op != nullptr && op->getOpcode() == clang::UO_Deref)
@@ -4122,7 +4193,7 @@ private:
     // What `free` leaves behind, or did not make, is not for it.
     const auto *call = llvm::dyn_cast_or_null<clang::CallExpr>(state.since);
     if (const std::optional<std::string> beside = releasedBeside(call, name))
-      return beside->empty()
+      return beside->empty() || llvm::StringRef(*beside).contains("...")
                  ? ""
                  : cat((state.bits & StateNull) != 0 ? cat("if (", name, ") ")
                                                      : "",
@@ -16665,7 +16736,8 @@ private:
         (names(loop->getCond(), name) || names(loop->getInc(), name) ||
          names(loop->getBody(), name)))
       return std::nullopt;
-    if (how != How::Released && comesBack(name, spelled->root, cause))
+    if (how != How::Released && (comesBack(name, spelled->root, cause) ||
+                                 staysRead(name, spelled->root, cause)))
       return std::nullopt;
     std::optional<Want> wanted =
         assignedWant(name, loop != nullptr ? loop : cause, "NULL", owner);
@@ -16729,6 +16801,40 @@ private:
         changes = changes || llvm::is_contained(declaration->decls(), root);
     });
     return !changes;
+  }
+
+  /// RFC 0061 amendment 84: whether `name` is in a variable that is there when
+  /// the function runs again, or another one does, and that reads it: null in
+  /// it, after `by` only copied it, would be another program.
+  [[nodiscard]] bool staysRead(llvm::StringRef name, const clang::VarDecl *root,
+                               const clang::Stmt *by) const {
+    if (root == nullptr || !root->hasGlobalStorage())
+      return false;
+    const auto reads = [&](const clang::Stmt *body) {
+      bool found = false;
+      const std::function<void(const clang::Stmt *)> look =
+          // NOLINTNEXTLINE(misc-no-recursion)
+          [&](const clang::Stmt *each) {
+            if (each == nullptr || each == by || found)
+              return;
+            const auto *cast = llvm::dyn_cast<clang::CastExpr>(each);
+            found = cast != nullptr &&
+                    cast->getCastKind() == clang::CK_LValueToRValue &&
+                    isNamed(cast->getSubExpr(), name);
+            for (const clang::Stmt *child : each->children())
+              look(child);
+          };
+      look(body);
+      return found;
+    };
+    if (root->isStaticLocal())
+      return reads(function.getBody());
+    return llvm::any_of(
+        ast.getTranslationUnitDecl()->decls(), [&](const clang::Decl *each) {
+          const auto *other = llvm::dyn_cast<clang::FunctionDecl>(each);
+          return other != nullptr && other->doesThisDeclarationHaveABody() &&
+                 reads(other->getBody());
+        });
   }
 
   /// RFC 0061 amendment 71: whether `each` copies a struct that what `name`
@@ -16841,6 +16947,10 @@ private:
               cast->getCastKind() == clang::CK_LValueToRValue &&
               isNamed(cast->getSubExpr(), name))
             later.reads.push_back(cast->getSubExpr());
+          // (`p = chunk; chunk += n;` reads it, too.)
+          if (const clang::Expr *stepped = steppedPlace(*each);
+              stepped != nullptr && isNamed(stepped, name))
+            later.reads.push_back(stepped);
           later.copied = later.copied || copiesAround(each, name);
           // (`for (p = dir; *p; p++)` after `x = *dir;`.)
           later.called = later.called || copies(each, root);
@@ -39273,7 +39383,7 @@ void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
   Ownership(ast, function, unit, report, summaries, fixes).run();
 }
 
-const clang::FieldDecl *steppedField(const clang::Stmt &statement) {
+const clang::Expr *steppedPlace(const clang::Stmt &statement) {
   const clang::Expr *stepped = nullptr;
   if (const auto *op = llvm::dyn_cast<clang::UnaryOperator>(&statement);
       op != nullptr && op->isIncrementDecrementOp())
@@ -39283,13 +39393,23 @@ const clang::FieldDecl *steppedField(const clang::Stmt &statement) {
            assign != nullptr && (assign->getOpcode() == clang::BO_AddAssign ||
                                  assign->getOpcode() == clang::BO_SubAssign))
     stepped = assign->getLHS();
-  const auto *member =
-      stepped == nullptr
-          ? nullptr
-          : llvm::dyn_cast<clang::MemberExpr>(stepped->IgnoreParens());
-  return member == nullptr || !member->getType()->isPointerType()
+  return stepped == nullptr || !stepped->getType()->isPointerType()
              ? nullptr
-             : llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+             : stepped->IgnoreParens();
+}
+
+const clang::ValueDecl *steppedVariable(const clang::Stmt &statement) {
+  const clang::Expr *stepped = steppedPlace(statement);
+  if (stepped == nullptr)
+    return nullptr;
+  if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(stepped))
+    return llvm::dyn_cast<clang::FieldDecl>(member->getMemberDecl());
+  const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(stepped);
+  const auto *variable = named == nullptr
+                             ? nullptr
+                             : llvm::dyn_cast<clang::VarDecl>(named->getDecl());
+  return variable != nullptr && variable->hasGlobalStorage() ? variable
+                                                             : nullptr;
 }
 
 /// RFC 0061 amendment 72: reports the pointers in `record` that `function`,
@@ -39507,7 +39627,8 @@ void reportObjects(clang::ASTContext &ast, FixPlanner &fixes) {
         reportUnset(fixes, *function, variable, *record, unless);
     };
     forEachStatement(function->getBody(), [&](const clang::Stmt *statement) {
-      if (const clang::FieldDecl *stepped = steppedField(*statement))
+      if (const auto *stepped = llvm::dyn_cast_or_null<clang::FieldDecl>(
+              steppedVariable(*statement)))
         fixes.report(fixes.factOf("stepped", *stepped));
       const auto *block = llvm::dyn_cast<clang::CompoundStmt>(statement);
       if (block != nullptr) {

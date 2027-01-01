@@ -1679,11 +1679,17 @@ int runFix(llvm::ArrayRef<const char *> operands,
                    << '\n';
       return 1;
     }
-    std::set<std::string> said;
+    std::map<std::string, std::size_t> said;
     for (const std::string &each : fixer.unread)
-      if (said.insert(each).second)
-        llvm::errs() << "weavec: fix: left out, as it does not compile: "
-                     << each << '\n';
+      ++said[each];
+    for (const auto &[message, times] : said) {
+      llvm::errs() << "weavec: fix: left out, as it does not compile: "
+                   << message;
+      if (times > 1)
+        llvm::errs() << " (and " << counted(times - 1, "other file")
+                     << " for the same reason)";
+      llvm::errs() << '\n';
+    }
     fixer.broken.clear();
   }
   for (const std::string &path : paths)
@@ -1969,8 +1975,12 @@ int runFix(llvm::ArrayRef<const char *> operands,
                  << " with a name of Clang's, such as '-Wformat-nonliteral', "
                  << (fixer.warned.size() == 1 ? "is" : "are")
                  << " left too: 'weavec check' prints them; ";
-  else if (after.empty() && !fixer.bounds)
+  else if (after.empty() && !fixer.bounds && fixer.unread.empty())
     llvm::outs() << "nothing is left; ";
+  else if (after.empty() && !fixer.bounds)
+    llvm::outs() << "nothing is left in the files that compile, and "
+                 << counted(fixer.unread.size(), "file")
+                 << (fixer.unread.size() == 1 ? " does" : " do") << " not; ";
   else if (paths.empty() && !fixer.bounds)
     llvm::outs() << "'weavec check' prints what is left, and " << audit
                  << " sorts it by the decision it needs; ";

@@ -5,8 +5,9 @@
 // RUN: FileCheck %s --check-prefix=FIX < %t/out.txt
 // RUN: FileCheck %s --check-prefix=LEFT < %t/err.txt
 // RUN: FileCheck %s --check-prefix=NAMES < %t/names.h
-// FIX: weavec: fix: nothing is left
+// FIX: weavec: fix: nothing is left in the files that compile, and 3 files do not;
 // LEFT: weavec: fix: left out, as it does not compile: {{.*}}broken.c:2:{{[0-9]+}}: error: {{.*}}later
+// LEFT-NEXT: weavec: fix: left out, as it does not compile: {{.*}}common.h:1:{{[0-9]+}}: fatal error: {{.*}} (and 1 other file for the same reason)
 // LEFT-NOT: left out
 // NAMES: char *WEAVEC_OWNED name_copy(
 // Nothing else to fix, it is the error that it was.
@@ -34,3 +35,9 @@ int main(void) {
 //--- broken.c
 #include "names.h"
 int start(void) { return later(; }
+//--- common.h
+#include "made-by-the-build.h"
+//--- one.c
+#include "common.h"
+//--- two.c
+#include "common.h"
