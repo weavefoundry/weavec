@@ -11,6 +11,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 
 #include "clang/AST/DeclCXX.h"
@@ -55,7 +56,7 @@ namespace {
 
 /// What the functions of one file do with the members of the structs that the
 /// same file defines: every file that has the struct has read them.
-class Steps final : public clang::RecursiveASTVisitor<Steps> {
+class Steps final : public CodeVisitor<Steps> {
 public:
   explicit Steps(const clang::ASTContext &ast) : ast(ast) {}
 

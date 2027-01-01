@@ -3884,6 +3884,25 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      `std::string_view WEAVEC_BORROWED line` on its parameter. Tests:
      `test/Safe/cxx-handles-in-lambdas.cpp`,
      `cxx-reference-members-to-callables.cpp`.
+268. **A function that returns nothing of its object** (§7). A parser whose
+     lexer another file defines keeps the current token: `token_ =
+     lexer_.next();`. The token's text is of the source, which both only view,
+     and no declaration said so: a view that a member function returns is taken
+     to be of its object too, if that owns anything, and the parser would point
+     into itself. Rust's signature says it with a name, `fn next(&mut self) ->
+     Token<'a>`. Here `WEAVEC_BORROWED` after the parameter list says it, with
+     the meaning that it has on a parameter (amendments 108 and 145): the object
+     is lent for the call. What a function returns by value is then of what the
+     object refers to at most, and of its arguments. Amendment 116 excepted
+     every result; the exception is now for references and pointers, whose types
+     show that they name something. The body is checked: a borrow of a member
+     that the object owns is an `escape` there, and so is one in a function that
+     overrides it. A function that returns a view of its object and keeps
+     nothing else of it says `WEAVEC_LIFETIMEBOUND`, or both. Where the body is
+     in another file, the errors that rest on the assumption (`escape` for an
+     object that would point into itself, `stale-borrow` for a token that was
+     taken before the next one) name the annotation first. Test:
+     `test/Safe/cxx-results-not-of-the-object.cpp`.
 
 ## Measured gates
 

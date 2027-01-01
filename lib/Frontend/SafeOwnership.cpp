@@ -27,6 +27,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeHoles.h"
@@ -2019,7 +2020,7 @@ void forEachStatement(const clang::Stmt *statement,
 
 namespace {
 /// How the functions of a file are used.
-struct UseFinder : clang::RecursiveASTVisitor<UseFinder> {
+struct UseFinder : CodeVisitor<UseFinder> {
   using Base = clang::RecursiveASTVisitor<UseFinder>;
   using Argument = std::pair<const clang::FunctionDecl *, unsigned>;
 
@@ -3392,8 +3393,15 @@ private:
     const clang::FunctionDecl *definition =
         call->getDirectCallee()->getDefinition();
     if (definition == nullptr) {
-      // (`struct node *WEAVEC_OWNED pop(struct queue *q);` gives one back.)
-      if (!isOwnerType(call->getDirectCallee()->getReturnType()))
+      // (`struct node *WEAVEC_OWNED pop(struct queue *q);` gives one back, and
+      // `char *WEAVEC_OWNED detach(struct buf *b);` the block itself.)
+      const clang::QualType result = call->getDirectCallee()->getReturnType();
+      const clang::QualType leaked = declaredType(place);
+      if (!isOwnerType(result) ||
+          (!leaked.isNull() && leaked->isPointerType() &&
+           !linked(result->getPointeeType()) &&
+           clang::ASTContext::hasSameUnqualifiedType(result->getPointeeType(),
+                                                     leaked->getPointeeType())))
         wanted.expression = call;
       return wanted;
     }
@@ -34678,14 +34686,15 @@ private:
         if (const clang::CallExpr *call = resultOf(taken, value)) {
           // (Amendment 297: one that the function called never returns.)
           if (const OwnerSummary &callee = summaryOf(*call);
-              callee.settled && !callee.outcomes[i].seen)
+              callee.settled && !callee.outcomes.at(i).seen)
             continue;
           refineResult(taken, *call, 1U << i);
         }
         // (`ok = error == NULL; return ok;`)
         else if (taken.verdicts.contains(
-                     variableOf(value->IgnoreParenImpCasts())))
+                     variableOf(value->IgnoreParenImpCasts()))) {
           refineOutcome(taken, value, (1U << i) != ResultZero);
+        }
         // (A pointer that a call returned may have been tested since.)
         if (value->getType()->isPointerType() ||
             resultOf(flow, value) == nullptr)

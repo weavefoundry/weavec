@@ -1143,7 +1143,8 @@ void guardTexts(ModuleContext &module, llvm::Function &function) {
     llvm::Value *pointer = call->getArgOperand(text.pointer);
     llvm::StringRef literal;
     if (!text.count.has_value() &&
-        llvm::getConstantStringInfo(pointer, literal))
+        llvm::getConstantStringInfo(pointer, literal, /*TrimAtNul=*/false) &&
+        literal.contains('\0'))
       continue;
     const unsigned row = module.row(
         function, call->getDebugLoc(), "text", 0, LedgerRow::Outcome::Guarded,

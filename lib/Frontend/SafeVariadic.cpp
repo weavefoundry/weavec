@@ -25,6 +25,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -159,7 +160,7 @@ static std::optional<OwnFormat> ownFormat(const clang::FunctionDecl &function,
 
 namespace {
 
-class Variadic : public clang::RecursiveASTVisitor<Variadic> {
+class Variadic : public CodeVisitor<Variadic> {
 public:
   Variadic(clang::ASTContext &ast, const clang::FunctionDecl &function,
            const SafeUnit &unit, const Report &report)
@@ -241,7 +242,7 @@ public:
   /// A lambda's body is a function of its own; a list of this one that it
   /// names is out of sight here.
   bool TraverseLambdaExpr(clang::LambdaExpr *lambda) {
-    struct Finder : clang::RecursiveASTVisitor<Finder> {
+    struct Finder : CodeVisitor<Finder> {
       std::vector<const clang::DeclRefExpr *> found;
       // NOLINTNEXTLINE(readability-identifier-naming)
       bool VisitDeclRefExpr(clang::DeclRefExpr *expression) {
@@ -396,7 +397,7 @@ private:
 
   /// Whether the body may change `parameter`.
   bool changes(const clang::ParmVarDecl &parameter) const {
-    struct Finder : clang::RecursiveASTVisitor<Finder> {
+    struct Finder : CodeVisitor<Finder> {
       const clang::ParmVarDecl *parameter;
       bool found = false;
       explicit Finder(const clang::ParmVarDecl *parameter)

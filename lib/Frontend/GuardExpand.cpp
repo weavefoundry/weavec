@@ -1054,12 +1054,15 @@ static bool neverOverlap(const llvm::CallInst &marker) {
 /// A copy's disjointness (section 2.5): operands that overlap, unless they
 /// are the same, call the runtime.
 static void expandDisjoint(ModuleContext &module, llvm::CallInst &marker) {
-  // The same operand, or two distinct objects, never overlap.
+  // The same operand, or two distinct objects, never overlap; nor does what is
+  // written with a constant (amendment 18).
   const llvm::Value *first = llvm::getUnderlyingObject(marker.getArgOperand(0));
   const llvm::Value *second =
       llvm::getUnderlyingObject(marker.getArgOperand(1));
+  const auto *constant = llvm::dyn_cast<llvm::GlobalVariable>(second);
   if (marker.getArgOperand(0)->stripPointerCasts() ==
           marker.getArgOperand(1)->stripPointerCasts() ||
+      (constant != nullptr && constant->isConstant()) ||
       (first != second && llvm::isIdentifiedObject(first) &&
        llvm::isIdentifiedObject(second))) {
     marker.eraseFromParent();

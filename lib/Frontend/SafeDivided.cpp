@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeTypes.h"
 
 #include "clang/AST/ASTContext.h"
@@ -162,7 +163,7 @@ private:
 
 /// Finds the members that point to bytes and are only ever given blocks that
 /// the unit allocates.
-class Stores final : public clang::RecursiveASTVisitor<Stores> {
+class Stores final : public CodeVisitor<Stores> {
 public:
   explicit Stores(clang::ASTContext &ast) : ast(ast) {}
 

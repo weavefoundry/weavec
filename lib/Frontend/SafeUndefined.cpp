@@ -27,6 +27,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeTypes.h"
 #include "weavec/Core/LibrarySpec.h"
@@ -183,7 +184,7 @@ static clang::QualType writtenPointee(const clang::Expr *argument) {
 
 namespace {
 
-class Undefined final : public clang::RecursiveASTVisitor<Undefined> {
+class Undefined final : public CodeVisitor<Undefined> {
 public:
   using Report = std::function<void(clang::SourceLocation, llvm::StringRef,
                                     llvm::StringRef, llvm::StringRef)>;
@@ -793,7 +794,7 @@ private:
 } // namespace
 
 unsigned countHandlers(const clang::FunctionDecl &function) {
-  struct Handlers final : clang::RecursiveASTVisitor<Handlers> {
+  struct Handlers final : CodeVisitor<Handlers> {
     unsigned count = 0;
     // NOLINTNEXTLINE(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
     bool VisitCallExpr(clang::CallExpr *call) {

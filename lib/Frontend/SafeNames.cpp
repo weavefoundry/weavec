@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 
@@ -32,7 +33,7 @@ using namespace weavec::frontend;
 
 namespace {
 
-class Lambdas final : public clang::RecursiveASTVisitor<Lambdas> {
+class Lambdas final : public CodeVisitor<Lambdas> {
 public:
   explicit Lambdas(unsigned &next) : next(next) {}
 

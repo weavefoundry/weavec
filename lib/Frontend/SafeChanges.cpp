@@ -520,9 +520,9 @@ std::uint64_t typeBit(clang::QualType type, const clang::ASTContext &ast) {
   // structs too, a borrow of one such struct would hold every block.)
   const std::uint64_t hash = llvm::xxh3_64bits(bitName(type, ast));
   if (type->isRecordType())
-    return std::uint64_t{1} << (16 + hash % 47);
+    return std::uint64_t{1} << (16 + (hash % 47));
   if (type->isAnyPointerType())
-    return std::uint64_t{1} << (8 + hash % 8);
+    return std::uint64_t{1} << (8 + (hash % 8));
   if (isCharacter(type.getTypePtr()))
     return 1;
   const std::uint64_t size = std::min<std::uint64_t>(ast.getTypeSize(type), 64);

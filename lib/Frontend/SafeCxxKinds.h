@@ -23,6 +23,7 @@
 #ifndef WEAVEC_LIB_FRONTEND_SAFECXXKINDS_H
 #define WEAVEC_LIB_FRONTEND_SAFECXXKINDS_H
 
+#include "CodeVisitor.h"
 #include "DeclOrder.h"
 #include "SafeCheckImpl.h"
 #include "weavec/Core/LibrarySpec.h"
@@ -5659,7 +5660,7 @@ private:
   std::optional<DerivedClasses> derived;
 
   /// The classes of the program the unit derives from each of its others.
-  class Derived final : public clang::RecursiveASTVisitor<Derived> {
+  class Derived final : public CodeVisitor<Derived> {
   public:
     explicit Derived(DerivedClasses &of) : of(of) {}
     // RecursiveASTVisitor's names.

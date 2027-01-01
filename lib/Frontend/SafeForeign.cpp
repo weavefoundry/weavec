@@ -35,6 +35,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "weavec/Core/LibrarySpec.h"
 
@@ -821,7 +822,7 @@ private:
 
   /// The functions of the unit whose code is the program's.
   void usesIn(const clang::DeclContext *context) {
-    struct Functions final : clang::RecursiveASTVisitor<Functions> {
+    struct Functions final : CodeVisitor<Functions> {
       std::vector<const clang::FunctionDecl *> found;
       std::vector<const clang::VarDecl *> globals;
       // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
@@ -873,7 +874,7 @@ private:
   }
 
   void usesOf(const Within &within) {
-    struct Body final : clang::RecursiveASTVisitor<Body> {
+    struct Body final : CodeVisitor<Body> {
       Foreign *self = nullptr;
       const Within *within = nullptr;
       llvm::SmallPtrSet<const clang::Expr *, 16> callees;

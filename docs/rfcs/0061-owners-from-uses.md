@@ -793,7 +793,9 @@ written by hand.
     that may still own blocks the fix wrote `WEAVEC_DROPS` on the parameter of
     the last function that was given it, also of `struct node *WEAVEC_OWNED
     pop(struct queue *q);`. A function of another file whose result is an owner
-    is not asked now. Test: `test/Safe/fix-drops-or-gives.c`.
+    is not asked now, unless what it returns is what the place may still own and
+    leads to nothing else (`char *WEAVEC_OWNED detach(struct buf *b);` for
+    `b->data`). Test: `test/Safe/fix-drops-or-gives.c`.
 
 ## Measured gates
 

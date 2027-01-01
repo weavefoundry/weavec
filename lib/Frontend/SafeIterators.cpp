@@ -18,6 +18,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
@@ -258,7 +259,7 @@ private:
 
 /// The calls of `operator*` and `operator->` of the library's iterators, and
 /// the library's functions that a body calls.
-class Reads final : public clang::RecursiveASTVisitor<Reads> {
+class Reads final : public CodeVisitor<Reads> {
 public:
   Reads(llvm::function_ref<void(const clang::CXXMethodDecl &)> read,
         llvm::function_ref<void(const clang::FunctionDecl &)> called)
@@ -325,7 +326,7 @@ struct Where {
 
 /// Which locals of a function are changed after their declaration, and which
 /// of them others may change.
-class Changes final : public clang::RecursiveASTVisitor<Changes> {
+class Changes final : public CodeVisitor<Changes> {
 public:
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   bool VisitUnaryOperator(clang::UnaryOperator *op) {
@@ -1255,7 +1256,7 @@ private:
 };
 
 /// The bodies of the lambdas in a function.
-class Lambdas final : public clang::RecursiveASTVisitor<Lambdas> {
+class Lambdas final : public CodeVisitor<Lambdas> {
 public:
   // NOLINTNEXTLINE(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   bool VisitLambdaExpr(clang::LambdaExpr *lambda) {
@@ -1267,7 +1268,7 @@ public:
 };
 
 /// Whether a body calls something that gives an iterator.
-class Asks final : public clang::RecursiveASTVisitor<Asks> {
+class Asks final : public CodeVisitor<Asks> {
 public:
   // NOLINTNEXTLINE(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   bool VisitCallExpr(clang::CallExpr *call) {

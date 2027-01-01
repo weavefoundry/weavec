@@ -5045,14 +5045,20 @@ private:
           return false;
         continue;
       }
-      if (llvm::isa<llvm::ConstantPointerNull>(next) || known.contains(next) ||
+      // (The result's slot is not defined on a path that leaves a loop and
+      // returns something else; any other local is zero.)
+      if (llvm::isa<llvm::ConstantPointerNull, llvm::UndefValue>(next) ||
+          known.contains(next) ||
           (llvm::isa<llvm::Argument>(next) && foundRoots.contains(next)) ||
           checkedObject(*next))
         continue;
       const auto *call = llvm::dyn_cast<llvm::CallBase>(next);
       if (call == nullptr || llvm::isa<llvm::IntrinsicInst>(call))
         return false;
-      if (call->hasMetadata(MadeMetadata))
+      // (Amendment 34: or what a reference names that a trusted function
+      // returned, `best = &cells_[i];`.)
+      if (call->hasMetadata(MadeMetadata) ||
+          guard::believedObject(module, function, call) != 0)
         continue;
       const llvm::Function *callee = call->getCalledFunction();
       // (Of an indirect call, a virtual one's: its target is a slot of the

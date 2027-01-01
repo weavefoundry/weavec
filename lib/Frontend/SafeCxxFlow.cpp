@@ -30,6 +30,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
@@ -945,7 +946,7 @@ struct Call {
 
 /// RFC 0046, amendment 62: the lambdas of the unit by their closure types,
 /// those in what its templates became too.
-class ClosureFinder : public clang::RecursiveASTVisitor<ClosureFinder> {
+class ClosureFinder : public CodeVisitor<ClosureFinder> {
 public:
   explicit ClosureFinder(llvm::DenseMap<const clang::CXXRecordDecl *,
                                         const clang::LambdaExpr *> &found)
@@ -1260,13 +1261,14 @@ private:
       return false;
     const auto &mine = turnsOfVariable(*one.turn);
     const auto &theirs = turnsOfVariable(*other.turn);
-    for (const auto &[at, turn] : llvm::enumerate(mine))
-      if (const auto *const same = llvm::find(theirs, turn);
-          same != theirs.end() &&
-          (one.past > at) !=
-              (std::cmp_greater(other.past, same - theirs.begin())))
-        return true;
-    return false;
+    unsigned at = 0;
+    return llvm::any_of(mine, [&](const auto &turn) {
+      const bool past = one.past > at;
+      ++at;
+      const auto *const same = llvm::find(theirs, turn);
+      return same != theirs.end() &&
+             past != std::cmp_greater(other.past, same - theirs.begin());
+    });
   }
   /// Of the elements that both are of, each is of another turn.
   [[nodiscard]] bool onlyOtherTurns(const Loans &some, const Loans &others) {
@@ -1561,7 +1563,8 @@ private:
                            called(end.by) + " may have changed";
       note = loop ? "changed here; loop by index, or collect what to add or "
                     "remove and apply it after the loop"
-                  : "changed here; take " + name +
+                  : "changed here; " + ofWhatItNames(variable.getInit()) +
+                        "take " + name +
                         " again after this, or keep an index instead of a "
                         "reference" +
                         orSaysNone(end.by);
@@ -3395,16 +3398,15 @@ private:
              " of this");
       return true;
     }
-    for (const unsigned index : of.defaulted) {
+    return llvm::any_of(of.defaulted, [&](unsigned index) {
       const clang::ParmVarDecl *parameter = of.constructor->getParamDecl(index);
       const clang::QualType type = parameter->getType().getNonReferenceType();
       if (!mayBind(of, index, type))
-        continue;
+        return false;
       refers(call.at, index, type, parameter->getLocation(),
              " of a default argument");
       return true;
-    }
-    return false;
+    });
   }
 
   /// Amendment 198: what a `std::pair` or a `std::tuple` with an element that
@@ -4456,6 +4458,13 @@ private:
         else if (const std::optional<Value> shown =
                      made != nullptr ? valueReturned(flow, call) : std::nullopt)
           given = *shown;
+      }
+      // Amendment 268.
+      if (!constructs && call.method != nullptr &&
+          lendsForResult(*call.method)) {
+        const Value beyond = viewOf(flow, objectOf(flow, call));
+        given = !names && made != nullptr ? seenThrough(flow, beyond, *made)
+                                          : beyond;
       }
       if (!constructs && !marked && call.method != nullptr &&
           !isLibrary(*call.method))
@@ -7107,11 +7116,11 @@ private:
         const auto *hit = llvm::find_if(objects.loans, [&](const Loan &object) {
           return loan.root.overlaps(object.root) &&
                  !inOtherTurns(loan, object) &&
-                 !(turned && loan.root.beyond &&
-                   loan.root.kind == RootKind::Var) &&
+                 (!turned || !loan.root.beyond ||
+                  loan.root.kind != RootKind::Var) &&
                  (object.via == nullptr || object.via != variable) &&
-                 !(named &&
-                   (object.depth == 0 || object.root.field != nullptr)) &&
+                 (!named ||
+                  (object.depth != 0 && object.root.field == nullptr)) &&
                  ((ended(loan, object, ends) &&
                    !ofAnother(loan, object, ends, type, typeOf(*variable))) ||
                   endsDeeper(loan, object, ends, type, typeOf(*variable)) ||
@@ -7324,6 +7333,42 @@ private:
   [[nodiscard]] std::string orSaysNone(const clang::NamedDecl *by) {
     std::string says = saysNone(by);
     return says.empty() ? says : "; or, " + says;
+  }
+
+  /// Amendment 268: `method` says that its object is lent for the call only,
+  /// and returns a value, which then is of what the object refers to at most,
+  /// and not of the object. (That a reference or a pointer names a part of it
+  /// shows in the type. What `clone()` returns hides what it holds.)
+  [[nodiscard]] bool lendsForResult(const clang::CXXMethodDecl &method) {
+    const clang::QualType type = method.getReturnType();
+    return !isLibrary(method) && !method.getParent()->isLambda() &&
+           !CxxKinds::pointerLike(type) && !onlyPolymorphic(type) &&
+           !kinds.holdsErased(type) && CxxKinds::lendsObject(method) &&
+           !lifetimeBoundThis(method);
+  }
+
+  /// What a function whose body is not here, and whose result is taken for a
+  /// borrow of its object, may say: nothing if `made` calls no such function,
+  /// or one whose object refers to nothing else.
+  [[nodiscard]] std::string ofWhatItNames(const clang::Expr *made) {
+    made = made == nullptr ? nullptr : strip(made)->IgnoreImplicit();
+    while (const auto *construct =
+               llvm::dyn_cast_or_null<clang::CXXConstructExpr>(made)) {
+      if (construct->getNumArgs() != 1)
+        return {};
+      made = strip(construct->getArg(0))->IgnoreImplicit();
+    }
+    const auto *call = llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(made);
+    const clang::CXXMethodDecl *method =
+        call == nullptr ? nullptr : call->getMethodDecl();
+    if (method == nullptr || method->isStatic() || method->hasBody() ||
+        isLibrary(*method) || CxxKinds::lendsObject(*method) ||
+        lifetimeBoundThis(*method) || call->isGLValue() ||
+        !kinds.tracked(ast.getCanonicalTagType(method->getParent())))
+      return {};
+    return "if what '" + method->getNameAsString() +
+           "' returns is of what its object refers to, and not of the object "
+           "itself, say so after its parameter list: WEAVEC_BORROWED; else ";
   }
 
   /// What `target` names holds none of the borrows that it did.
@@ -12789,9 +12834,10 @@ private:
               where + " would keep a borrow of the parameter " +
                   nameOf(loan.root) + ", which its type does not show",
               at,
-              "store a copy that owns its data, or declare the parameter "
-              "WEAVEC_ESCAPES, so that callers see that what they pass is "
-              "kept");
+              (fix.empty() ? "" : fix + ": ") +
+                  "store a copy that owns its data, or declare the parameter "
+                  "WEAVEC_ESCAPES, so that callers see that what they pass is "
+                  "kept");
         return;
       }
       // Amendment 113: a class whose parts another file defines.
@@ -13036,7 +13082,8 @@ private:
   /// moves, and is not returned.)
   bool pointsIntoItself(const Value &target, const Value &source,
                         clang::QualType type, clang::SourceLocation at,
-                        const std::string &where) {
+                        const std::string &where,
+                        const clang::Expr *made = nullptr) {
     for (const Loan &loan : source.loans) {
       // (Nor does a callable the object keeps in a member of its own, where no
       // copy or move of the object takes it.)
@@ -13078,7 +13125,7 @@ private:
                 ", a part of the same object",
             at,
             pins ? kinds.pin(*thisClass(), at, /*inside=*/true)
-                 : besideNote(loan, type, where) +
+                 : ofWhatItNames(made) + besideNote(loan, type, where) +
                        (why.empty() ? why : "; or, to keep the view, " + why));
       return true;
     }
@@ -13350,7 +13397,7 @@ private:
   named(const clang::Decl &declared, const clang::FieldDecl &one,
         const clang::FieldDecl &other,
         llvm::function_ref<bool(const clang::Expr *)> wanted) {
-    struct Finder : clang::RecursiveASTVisitor<Finder> {
+    struct Finder : CodeVisitor<Finder> {
       const clang::FieldDecl &one;
       const clang::FieldDecl &other;
       llvm::function_ref<bool(const clang::Expr *)> wanted;
@@ -16149,8 +16196,8 @@ private:
     });
   }
   /// `list.erase(next)`, which gives the place after it.
-  [[nodiscard]] bool erasesItself(const clang::Expr &value,
-                                  const clang::VarDecl &variable) {
+  [[nodiscard]] static bool erasesItself(const clang::Expr &value,
+                                         const clang::VarDecl &variable) {
     const auto *call =
         llvm::dyn_cast_or_null<clang::CXXMemberCallExpr>(copiedValue(&value));
     if (call == nullptr || call->getNumArgs() != 1 ||
@@ -18341,8 +18388,8 @@ private:
                     theirs.depth != 0) ||
                    (!both && leadsToOwners(borrowed(other.expression)))) &&
                   mine.root.overlaps(theirs.root) && !later(mine, theirs) &&
-                  !(turned && mine.root.beyond && theirs.root.beyond &&
-                    mine.root.kind == RootKind::Var) &&
+                  (!turned || !mine.root.beyond || !theirs.root.beyond ||
+                   mine.root.kind != RootKind::Var) &&
                   (kinds.endsThrough(placeType(call, *writer.expression),
                                      borrowed(other.expression),
                                      mine.root.beyond) ||
@@ -23759,10 +23806,8 @@ private:
         flow.sent.push_back(parameter->getCanonicalDecl());
     if (writtenAs != nullptr) {
       if (const auto found = kinds.lambdaGuards.find(writtenAs);
-          found != kinds.lambdaGuards.end()) {
-        if (runsSeen())
-          flow.guards = found->second;
-      }
+          found != kinds.lambdaGuards.end() && runsSeen())
+        flow.guards = found->second;
       return;
     }
     const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
@@ -26373,7 +26418,7 @@ private:
     llvm::SmallVector<const clang::Expr *, 4> given;
     const auto gives = [&](const clang::Expr *each) {
       return each != nullptr && each != callable &&
-             !(itself && lambdaOf(each) == &lambda);
+             (!itself || lambdaOf(each) != &lambda);
     };
     for (const Call::Argument &argument : call.arguments)
       if (gives(argument.expression))
@@ -30253,7 +30298,10 @@ private:
         !onlyKept && kinds.tracked(objectType(call)) &&
         (viewOrErased(objectType(call)) || onlyPolymorphic(objectType(call))) &&
         (pointsIntoItself(target, takenElse, objectType(call), call.at,
-                          spell(call.object, ast)) ||
+                          spell(call.object, ast),
+                          call.arguments.size() == 1
+                              ? call.arguments.front().expression
+                              : nullptr) ||
          keepsOfOwn(flow, call, target));
     if (call.object != nullptr && view == nullptr && changing(call) &&
         !keptReported && !onlyKept && !itself &&
@@ -33922,6 +33970,22 @@ private:
         errorLent(statement.getReturnLoc(), loan, "is returned");
         return;
       }
+    // Amendment 268: nor of the object, if the function says so of it.
+    if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+        method != nullptr && !value.reference && lendsForResult(*method))
+      for (const Loan &loan : value.loans)
+        if (loan.root.kind == RootKind::This && !loan.root.beyond) {
+          error(statement.getReturnLoc(), rule::Escape,
+                "a borrow of " + nameOf(loan.root) +
+                    " is returned, and its function says that the object is "
+                    "only lent",
+                statement.getReturnLoc(),
+                "make a copy that owns its data ('std::string'); or declare "
+                "the function WEAVEC_LIFETIMEBOUND, in place of "
+                "WEAVEC_BORROWED: callers then take the result for a borrow "
+                "of the object");
+          return;
+        }
     // RFC 0053 §8: a function that marks a parameter `lifetimebound`
     // returns a borrow only of what it marks.
     if (llvm::any_of(function.parameters(), [](const clang::ParmVarDecl *each) {
@@ -34610,7 +34674,7 @@ private:
       checkLent(given, initializer.getSourceLocation());
       // Amendment 257: `Label() : View("text") {}`.
       const clang::QualType base = initializer.getInit()->getType();
-      const auto gone = llvm::find_if(given.loans, [](const Loan &loan) {
+      const auto *const gone = llvm::find_if(given.loans, [](const Loan &loan) {
         return loan.root.kind == RootKind::Temp && !loan.root.beyond;
       });
       if (gone != given.loans.end() && kinds.tracked(base))
@@ -34699,8 +34763,9 @@ private:
                      type);
       return;
     }
-    if (!views || !pointsIntoItself(target, value, type,
-                                    initializer.getSourceLocation(), name))
+    if (!views ||
+        !pointsIntoItself(target, value, type, initializer.getSourceLocation(),
+                          name, init))
       storedOutside(target, value, initializer.getSourceLocation(), name,
                     /*viewTarget=*/views, type, {},
                     /*pointer=*/type->isPointerType());
@@ -36258,9 +36323,13 @@ private:
       std::string name = "*this";
       if (place.first != nullptr)
         name = place.first->getNameAsString();
-      if (place.second != nullptr)
-        name = (place.first == nullptr ? "" : name + ".") +
-               place.second->getNameAsString();
+      if (place.second != nullptr) {
+        if (place.first == nullptr)
+          name.clear();
+        else
+          name += '.';
+        name += place.second->getNameAsString();
+      }
       if (const auto closed = closedBy.find(where.getRawEncoding());
           closed != closedBy.end()) {
         if (emit && reportedMoves.emplace(place, where.getRawEncoding()).second)

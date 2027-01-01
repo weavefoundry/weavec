@@ -1452,6 +1452,16 @@ They override the body.
     moved is known by the name. Its members may be assigned one by one too, as
     those of a local are (RFC 0053, amendment 192). Tests:
     `test/Safe/cxx-reset-through-pointers.cpp`, `cxx-moved-references.cpp`.
+30. **Comparisons that C++20 rewrites.** `a != b` calls `a == b`, `1 == k` calls
+    `k == 1`, and `a < b` the `<=>` of the two. Clang's tree has both forms, and
+    a walk over the code that is written sees the operands alone. The rules that
+    are decided by a dataflow saw the call; those that walk a function did not:
+    an `operator==` that keeps its argument was accepted for `i == k` and
+    rejected for `k == i`, and a call of the library was not among the trusted
+    ones (RFC 0045 §5), so that `type == element.type` read the shadow for both
+    texts. Every walk over the program's code visits the call that runs
+    (`CodeVisitor`, `lib/Frontend/CodeVisitor.h`). Test:
+    `test/Safe/cxx-rewritten-operators.cpp`.
 
 ## Measured gates
 

@@ -18,6 +18,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 
 #include "clang/AST/ASTContext.h"
@@ -110,7 +111,7 @@ static bool toConst(clang::QualType type) {
 namespace {
 
 /// Every function and function pointer of the unit that is given to another.
-class Given : public clang::RecursiveASTVisitor<Given> {
+class Given : public CodeVisitor<Given> {
 public:
   /// Where a value goes (null: somewhere this does not follow), and the
   /// declaration it is (a function, or a pointer to one).

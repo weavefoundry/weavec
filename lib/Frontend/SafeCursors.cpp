@@ -13,6 +13,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 
@@ -92,7 +93,7 @@ static bool lends(clang::QualType type) {
 
 namespace {
 
-class CursorFinder final : public clang::RecursiveASTVisitor<CursorFinder> {
+class CursorFinder final : public CodeVisitor<CursorFinder> {
 public:
   explicit CursorFinder(clang::ASTContext &ast) : ast(ast) {}
 

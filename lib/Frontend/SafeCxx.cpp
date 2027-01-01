@@ -19,6 +19,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
@@ -373,7 +374,7 @@ private:
 /// RFC 0069 §4: a function that keeps what a parameter refers to
 /// (WEAVEC_ESCAPES) goes only where the type of the pointer says so too: its
 /// callers give it their locals otherwise.
-class KeepersGiven final : public clang::RecursiveASTVisitor<KeepersGiven> {
+class KeepersGiven final : public CodeVisitor<KeepersGiven> {
 public:
   using Error = std::function<void(clang::SourceLocation, llvm::StringRef,
                                    const std::string &, const std::string &)>;
@@ -767,7 +768,7 @@ private:
 
 /// §4: the rules of single expressions, over one safe function's body and
 /// the lambdas in it.
-class CxxRules final : public clang::RecursiveASTVisitor<CxxRules> {
+class CxxRules final : public CodeVisitor<CxxRules> {
 public:
   CxxRules(clang::ASTContext &ast, CxxKinds &kinds, const RuleReport &report)
       : ast(ast), kinds(kinds), report(report),
@@ -2085,7 +2086,7 @@ private:
 /// library checks (the table's `checked` classes) is as an owner: its
 /// members are trusted, and so is a function that takes one. Nothing is
 /// trusted in a unit whose library does not check (§2.5).
-class TrustedCalls final : public clang::RecursiveASTVisitor<TrustedCalls> {
+class TrustedCalls final : public CodeVisitor<TrustedCalls> {
 public:
   TrustedCalls(clang::ASTContext &ast, CxxKinds &kinds, SafeUnit &unit,
                clang::ASTNameGenerator &names)
@@ -2171,6 +2172,9 @@ private:
   SafeUnit &unit;
   clang::ASTNameGenerator &names;
   const clang::FunctionDecl *within = nullptr; ///< The function walked.
+  /// The classes of which it is known whether the library reads nothing
+  /// through their objects (`onlyHolds`).
+  llvm::DenseMap<const clang::CXXRecordDecl *, bool> holders;
 
   /// Where a view of `record` keeps its pointer and its count, in it or in
   /// a member of it (libstdc++ keeps a `std::span`'s count in an extent's
@@ -2353,6 +2357,9 @@ private:
             table.classMember(name, "unchecked", method->getNameAsString()));
   }
 
+  /// The library may read through what an argument of `type` is or holds, with
+  /// nothing that checks it.
+  // NOLINTNEXTLINE(misc-no-recursion)
   [[nodiscard]] bool forbiddenParameter(clang::QualType type) {
     const clang::QualType object = type.getNonReferenceType();
     if (object->isPointerType() || object->isFunctionType() ||
@@ -2361,9 +2368,260 @@ private:
     const clang::CXXRecordDecl *record = object->getAsCXXRecordDecl();
     if (checkedView(record) || isFormat(type))
       return false;
-    return record != nullptr &&
-           (record->isLambda() || kinds.viewClass(record) ||
-            kinds.erased(object) || CxxKinds::pointerClass(object));
+    if (record == nullptr)
+      return false;
+    if (record->isLambda() || kinds.erased(object) ||
+        CxxKinds::pointerClass(object))
+      return true;
+    if (isLibrary(*record) && !holdsValues(record))
+      return kinds.viewClass(record) && !holdsNothing(object);
+    const auto found = holders.find(record->getCanonicalDecl());
+    if (found != holders.end())
+      return !found->second;
+    // (A class that contains itself, by a pointer's or a vector's type.)
+    holders[record->getCanonicalDecl()] = true;
+    const bool holds = onlyHolds(*record);
+    holders[record->getCanonicalDecl()] = holds;
+    return !holds;
+  }
+
+  /// RFC 0045, amendment 32: a class of the library whose objects hold what
+  /// they were given (a container, a smart pointer, a pair), and not where
+  /// something is.
+  [[nodiscard]] static bool holdsValues(const clang::CXXRecordDecl *record) {
+    return record != nullptr && isLibrary(*record) &&
+           !record->hasAttr<clang::PointerAttr>() &&
+           core::LibrarySpec::shipped().classIs(
+               CxxKinds::qualifiedName(*record), "values");
+  }
+
+  /// Amendment 32: the library reads nothing through what an object of `record`
+  /// has in it: a class of the library that holds values, each of which it may
+  /// be given, or a class of the program that the library can only copy, since
+  /// it is no iterator, no range and no callable, and is converted to no
+  /// pointer.
+  // NOLINTNEXTLINE(misc-no-recursion)
+  [[nodiscard]] bool onlyHolds(const clang::CXXRecordDecl &record) {
+    if (isLibrary(record)) {
+      const auto *made =
+          llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(&record);
+      return made == nullptr ||
+             llvm::none_of(CxxKinds::typeArguments(*made),
+                           // NOLINTNEXTLINE(misc-no-recursion)
+                           [this](clang::QualType argument) {
+                             return forbiddenParameter(argument);
+                           });
+    }
+    const clang::CXXRecordDecl *defined = record.getDefinition();
+    if (defined == nullptr || CxxKinds::coroutineClass(defined))
+      return false;
+    // NOLINTNEXTLINE(misc-no-recursion)
+    const auto leads = [this](const clang::Decl *declaration) {
+      if (const auto *made =
+              llvm::dyn_cast<clang::FunctionTemplateDecl>(declaration))
+        declaration = made->getTemplatedDecl();
+      const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(declaration);
+      if (method == nullptr)
+        return false;
+      if (const auto *to = llvm::dyn_cast<clang::CXXConversionDecl>(method))
+        return to->getConversionType()->isDependentType() ||
+               forbiddenParameter(to->getConversionType());
+      switch (method->getOverloadedOperator()) {
+      case clang::OO_Star:
+        return method->getNumParams() == 0;
+      case clang::OO_Arrow:
+      case clang::OO_Call:
+        return true;
+      default:
+        return method->getIdentifier() != nullptr &&
+               (method->getName() == "begin" || method->getName() == "data");
+      }
+    };
+    return llvm::none_of(defined->decls(), leads) &&
+           llvm::none_of(defined->bases(),
+                         // NOLINTNEXTLINE(misc-no-recursion)
+                         [this](const clang::CXXBaseSpecifier &base) {
+                           return forbiddenParameter(base.getType());
+                         });
+  }
+
+  /// The type of an object that is `type` or a reference to one.
+  [[nodiscard]] static clang::QualType plain(clang::QualType type) {
+    return type.getNonReferenceType().getCanonicalType().getUnqualifiedType();
+  }
+
+  /// The types that `type`, a class template's, was made of, without the
+  /// library's own that hold nothing (an allocator, `std::less`).
+  [[nodiscard]] static llvm::SmallVector<clang::QualType, 4>
+  heldBy(clang::QualType type) {
+    const auto *made =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    if (made == nullptr || !isLibrary(*made))
+      return {};
+    llvm::SmallVector<clang::QualType, 4> held = CxxKinds::typeArguments(*made);
+    llvm::erase_if(held, holdsNothing);
+    return held;
+  }
+
+  /// A class of the library whose objects have no bytes of their own (an
+  /// allocator, `std::less`).
+  [[nodiscard]] static bool holdsNothing(clang::QualType type) {
+    const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
+    return record != nullptr && isLibrary(*record) && record->hasDefinition() &&
+           record->isEmpty();
+  }
+
+  /// The class that `function` is a member of, or `std::make_pair` and its like
+  /// make an object of (null for any other).
+  [[nodiscard]] clang::QualType madeOrOwn(const clang::FunctionDecl &function) {
+    if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function))
+      return ast.getCanonicalTagType(method->getParent());
+    return core::LibrarySpec::shipped().functionIs(
+               CxxKinds::qualifiedName(function), "makes")
+               ? function.getReturnType()
+               : clang::QualType();
+  }
+
+  /// Amendment 32: `function` is a member of a class that holds values, or
+  /// makes an object of one, and its `parameter` is one of them
+  /// (`v.push_back(p)`, `std::make_pair(k, p)`), two in a pair (`m.insert`) or
+  /// a list of them in braces, or is of that class itself: it is stored or
+  /// compared, and not followed. (What a template is given may be made into a
+  /// value of another type, as a string is from a pointer.)
+  [[nodiscard]] bool takesElement(const clang::FunctionDecl &function,
+                                  const clang::ParmVarDecl &parameter) {
+    const clang::QualType type = plain(parameter.getType());
+    const clang::QualType of = madeOrOwn(function);
+    const core::LibrarySpec &table = core::LibrarySpec::shipped();
+    if (of.isNull())
+      return takesAlike(function, parameter);
+    if (!holdsValues(of->getAsCXXRecordDecl()))
+      return false;
+    if (plain(of) == type)
+      return true;
+    const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(&function);
+    const llvm::SmallVector<clang::QualType, 4> held = heldBy(of);
+    const auto isHeld = [&](clang::QualType each) {
+      return llvm::is_contained(llvm::map_range(held, plain), plain(each));
+    };
+    if (method == nullptr || method->getPrimaryTemplate() != nullptr) {
+      if (held.empty())
+        return false;
+      // (Each part of a pair from what stands in its place: `m.emplace(k, p)`,
+      // `pairs.emplace_back(k, p)`, `m.insert(std::make_pair(k, p))`.)
+      const unsigned index = parameter.getFunctionScopeIndex();
+      const auto inPlace = [&](llvm::ArrayRef<clang::QualType> parts) {
+        const llvm::SmallVector<clang::QualType, 4> given = heldBy(type);
+        return (parts.size() == function.getNumParams() &&
+                plain(parts[index]) == type) ||
+               (holdsValues(type->getAsCXXRecordDecl()) && parts.size() > 1 &&
+                llvm::equal(parts, given,
+                            [](clang::QualType one, clang::QualType other) {
+                              return plain(one) == plain(other);
+                            }));
+      };
+      if (inPlace(held))
+        return true;
+      if (method == nullptr || llvm::isa<clang::CXXConstructorDecl>(method))
+        return false;
+      if (holdsValues(held.front()->getAsCXXRecordDecl()) &&
+          inPlace(heldBy(held.front())))
+        return true;
+      return plain(held.front()) == type &&
+             method->getIdentifier() != nullptr &&
+             table.classMember(CxxKinds::qualifiedName(*method->getParent()),
+                               "makes", method->getName());
+    }
+    if (isHeld(type))
+      return true;
+    const clang::CXXRecordDecl *parts = type->getAsCXXRecordDecl();
+    if (parts == nullptr || !isLibrary(*parts))
+      return false;
+    const std::string name = CxxKinds::qualifiedName(*parts);
+    return (table.classIs(name, "values") ||
+            table.classMember(name, "starts", "begin")) &&
+           llvm::all_of(heldBy(type), isHeld);
+  }
+
+  /// Amendment 32: a function that is no member, and is given references to
+  /// values of one class that holds them, or to two things it swaps
+  /// (`std::swap(a, b)`, `a == b`, `std::get<0>(pair)`): it makes nothing of
+  /// another type of them.
+  [[nodiscard]] static bool takesAlike(const clang::FunctionDecl &function,
+                                       const clang::ParmVarDecl &parameter) {
+    const clang::QualType type = plain(parameter.getType());
+    const clang::QualType result = function.getReturnType();
+    return (holdsValues(type->getAsCXXRecordDecl()) ||
+            core::LibrarySpec::shipped().functionIs(
+                CxxKinds::qualifiedName(function), "swaps")) &&
+           (function.isOverloadedOperator() || result->isReferenceType() ||
+            result->getAsCXXRecordDecl() == nullptr || plain(result) == type) &&
+           llvm::all_of(function.parameters(),
+                        [&](const clang::ParmVarDecl *each) {
+                          return each->getType()->isReferenceType() &&
+                                 plain(each->getType()) == type;
+                        });
+  }
+
+  /// What the library does with a pointer to characters that it is given, or
+  /// with an array of them.
+  enum class Characters : std::uint8_t { None, Text, Unchecked };
+
+  /// Amendment 33: whether `parameter` of `function`, which refers to an array
+  /// of characters (`names.emplace_back(buffer)`) or to a pointer to some, may
+  /// be made into a string, which ends at the first zero: then it is a text
+  /// that is checked where it is given.
+  [[nodiscard]] Characters charactersOf(const clang::FunctionDecl &function,
+                                        const clang::ParmVarDecl &parameter) {
+    const clang::QualType type = plain(parameter.getType());
+    const bool array = type->isArrayType();
+    if (!array && !type->isPointerType())
+      return Characters::None;
+    const clang::QualType element =
+        array ? ast.getBaseElementType(type) : type->getPointeeType();
+    if (!element->isAnyCharacterType() ||
+        (array && !type->getPointeeOrArrayElementType()->isAnyCharacterType()))
+      return Characters::None;
+    const unsigned index = parameter.getFunctionScopeIndex();
+    const clang::QualType of = madeOrOwn(function);
+    bool text = false;
+    if (!of.isNull()) {
+      const llvm::SmallVector<clang::QualType, 4> held = heldBy(of);
+      text = function.getNumParams() == 1
+                 ? llvm::any_of(held, takesTexts)
+                 : index < held.size() && takesTexts(held[index]);
+    } else {
+      // `name == "x"` of an optional, `std::erase(names, "x")`; nothing of it
+      // is made where there is no object (`std::size(buffer)`).
+      bool objects = false;
+      for (const clang::ParmVarDecl *each : function.parameters())
+        if (each->getType().getNonReferenceType()->isRecordType()) {
+          objects = true;
+          text |= takesTexts(each->getType()) ||
+                  llvm::any_of(heldBy(each->getType()), takesTexts);
+        }
+      if (!objects && array)
+        return Characters::None;
+    }
+    return text && element->isCharType() ? Characters::Text
+                                         : Characters::Unchecked;
+  }
+
+  /// Where the symbol of `function` has the argument that is its parameter
+  /// `index`, a reference: from its end, if only arguments of one register
+  /// follow, or from its beginning.
+  [[nodiscard]] static std::optional<SafeUnit::TextArgument>
+  argumentAt(const clang::FunctionDecl &function, unsigned index) {
+    const auto simple = [](const clang::ParmVarDecl *each) {
+      return each->getType()->isReferenceType() ||
+             each->getType()->isScalarType();
+    };
+    if (!llvm::all_of(function.parameters().drop_front(index), simple))
+      return std::nullopt;
+    return SafeUnit::TextArgument{.pointer = function.getNumParams() - index,
+                                  .count = std::nullopt,
+                                  .fromLast = true};
   }
 
   /// Whether `type` is a class whose functions take strings, or a reference
@@ -2464,6 +2722,32 @@ private:
     return texts;
   }
 
+  /// Whether nothing that `function` is given is followed by the library but
+  /// `texts`, which are checked where they are given (amendment 33).
+  [[nodiscard]] bool givenTexts(const clang::FunctionDecl &function,
+                                std::vector<SafeUnit::TextArgument> &texts) {
+    for (const clang::ParmVarDecl *parameter : function.parameters()) {
+      if (takesElement(function, *parameter))
+        continue;
+      const clang::QualType type = parameter->getType();
+      const Characters characters = type->isReferenceType()
+                                        ? charactersOf(function, *parameter)
+                                        : Characters::None;
+      if (characters == Characters::Text) {
+        std::optional<SafeUnit::TextArgument> text =
+            argumentAt(function, parameter->getFunctionScopeIndex());
+        if (!text.has_value())
+          return false;
+        text->indirect = plain(type)->isPointerType();
+        texts.push_back(*text);
+      } else if (characters == Characters::Unchecked ||
+                 forbiddenParameter(type)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void consider(const clang::FunctionDecl &function) {
     if (!unit.hardened || !isLibrary(function) || function.isDeleted() ||
         function.isDependentContext() || reserved(function) ||
@@ -2477,7 +2761,7 @@ private:
     if (method != nullptr) {
       const clang::CXXRecordDecl *record = method->getParent();
       if (reserved(*record) || record->isLambda() ||
-          (!checkedView(record) &&
+          (!checkedView(record) && !holdsValues(record) &&
            (kinds.viewClass(record) || record->hasAttr<clang::PointerAttr>())))
         return;
       // A nested class of another (an iterator of a container) only if its
@@ -2499,10 +2783,8 @@ private:
       if (!formatted.has_value())
         return;
       texts = std::move(*formatted);
-    } else if (llvm::any_of(function.parameters(),
-                            [this](const clang::ParmVarDecl *parameter) {
-                              return forbiddenParameter(parameter->getType());
-                            })) {
+    } else if (!givenTexts(function, texts)) {
+      texts.clear();
       const std::optional<SafeUnit::TextArgument> text = textOf(function);
       if (!text.has_value())
         return;
@@ -2555,7 +2837,7 @@ private:
 };
 
 /// RFC 0053, amendment 249: finds the `thread_local` variables of the program.
-class ThreadLocals final : public clang::RecursiveASTVisitor<ThreadLocals> {
+class ThreadLocals final : public CodeVisitor<ThreadLocals> {
 public:
   ThreadLocals(const clang::ASTContext &ast, CxxKinds &kinds)
       : ast(ast), kinds(kinds) {}
@@ -2583,7 +2865,7 @@ private:
 
 /// §1: the functions the unit defines in its own files, and the lambdas
 /// and instantiations among them.
-class CxxUnit final : public clang::RecursiveASTVisitor<CxxUnit> {
+class CxxUnit final : public CodeVisitor<CxxUnit> {
 public:
   CxxUnit(clang::ASTContext &ast, bool unitSafe, SafeUnit &unit,
           const RuleReport &report, const BoundsRules &bounds)
@@ -3684,7 +3966,7 @@ struct Origin {
 };
 
 /// RFC 0048 §4, §5.1 (keptAddresses).
-class Kept final : public clang::RecursiveASTVisitor<Kept> {
+class Kept final : public CodeVisitor<Kept> {
 public:
   Kept(clang::ASTContext &ast, const clang::FunctionDecl &function, bool safe,
        const RuleReport *report, FixPlanner *fixes)

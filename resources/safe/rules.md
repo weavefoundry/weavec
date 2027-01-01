@@ -2069,6 +2069,48 @@ void grow(Node &parent) { parent.insert(Leaf()); }
 
 The bodies are checked for it.
 
+A view that such a function returns by value is not of the object either. A parser keeps the current token of a lexer that another file defines, and the token's text is of the source, which both only view:
+
+```cpp rejected
+struct Token { std::string_view text; };
+class Lexer {
+public:
+  explicit Lexer(std::string_view source) : source_(source) {}
+  Token next(); // lexer.cpp
+private:
+  std::string_view source_;
+  std::vector<std::string> errors_;
+};
+class Parser {
+public:
+  explicit Parser(std::string_view source) : lexer_(source) {}
+  void bump() { token_ = lexer_.next(); }
+private:
+  Lexer lexer_;
+  Token token_;
+};
+```
+
+```cpp accepted
+struct Token { std::string_view text; };
+class Lexer {
+public:
+  explicit Lexer(std::string_view source) : source_(source) {}
+  Token next() WEAVEC_BORROWED; // lexer.cpp
+private:
+  std::string_view source_;
+  std::vector<std::string> errors_;
+};
+class Parser {
+public:
+  explicit Parser(std::string_view source) : lexer_(source) {}
+  void bump() { token_ = lexer_.next(); }
+private:
+  Lexer lexer_;
+  Token token_;
+};
+```
+
 #### A class that hides its implementation
 
 A header with `struct Impl;` does not show what `Impl` holds. If a function stores a view there, its parameter says `WEAVEC_ESCAPES`, and callers then see that the object points into what they gave it:

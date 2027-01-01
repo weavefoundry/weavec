@@ -16,6 +16,7 @@
 
 #include "SafePositions.h"
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "weavec/Core/LibrarySpec.h"
@@ -495,8 +496,7 @@ namespace {
 
 /// Reads what each local pointer of a function is given.
 template <typename Values>
-class ValueReader final
-    : public clang::RecursiveASTVisitor<ValueReader<Values>> {
+class ValueReader final : public CodeVisitor<ValueReader<Values>> {
 public:
   explicit ValueReader(llvm::DenseMap<const clang::VarDecl *, Values> &locals)
       : locals(locals) {}

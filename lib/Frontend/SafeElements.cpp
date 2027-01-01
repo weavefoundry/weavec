@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 
 #include "clang/AST/ASTContext.h"
@@ -104,7 +105,7 @@ static bool takes(const clang::CallExpr &call, unsigned index,
 namespace {
 
 /// What a function does with its local arrays of pointers.
-class Elements final : public clang::RecursiveASTVisitor<Elements> {
+class Elements final : public CodeVisitor<Elements> {
 public:
   explicit Elements(const clang::ASTContext &ast) : ast(ast) {}
 
@@ -218,7 +219,7 @@ private:
 };
 
 /// The expressions that name some variables, given their new types.
-class Retyped final : public clang::RecursiveASTVisitor<Retyped> {
+class Retyped final : public CodeVisitor<Retyped> {
 public:
   Retyped(clang::ASTContext &ast, const std::set<clang::VarDecl *> &variables,
           const clang::ParentMap &parents)

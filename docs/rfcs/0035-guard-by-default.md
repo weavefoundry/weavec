@@ -984,6 +984,13 @@ override the body.
     input. The shadow is read as before once the program has poisoned bytes
     itself (`__asan_poison_memory_region`, the containers' annotations), and
     for globals and locals. Test: `rt_test` `long-ranges`.
+18. **Literals (§2.5, §6).** (2027-01-01) The length of a string literal that
+    a function measures is known when the program is compiled, also where it is
+    measured in a function that was inlined (`std::string_view("")`); the
+    range of a constant length in a named object is removed by rule 6.1 as
+    early as a guard is; and a copy from a constant overlaps nothing that can
+    be written. In `verify` mode each is checked as before. Test:
+    `test/Guards/ir-containers-of-views.cpp`.
 
 ### Measured gates
 

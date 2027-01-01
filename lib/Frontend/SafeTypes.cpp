@@ -34,6 +34,7 @@
 
 #include "SafeTypes.h"
 
+#include "CodeVisitor.h"
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
@@ -576,7 +577,7 @@ namespace {
 /// address is not taken, and it is used to read and write the member in place,
 /// or to lend it to a call; and what its own path starts with is not changed.
 /// Each use of one is then the path again, with the comparison of the tag.
-class MemberNames final : public clang::RecursiveASTVisitor<MemberNames> {
+class MemberNames final : public CodeVisitor<MemberNames> {
 public:
   explicit MemberNames(const clang::ASTContext &ast) : ast(ast) {}
 
@@ -971,7 +972,7 @@ bool leavesMember(const clang::CastExpr &cast) {
 namespace {
 /// The structs that the program defines, and between which of them it converts
 /// pointers.
-class Conversions final : public clang::RecursiveASTVisitor<Conversions> {
+class Conversions final : public CodeVisitor<Conversions> {
 public:
   explicit Conversions(const clang::ASTContext &ast) : ast(ast) {}
 
@@ -1683,7 +1684,7 @@ void TypeLayouts::site(const clang::VarDecl &variable) {
 }
 
 void TypeLayouts::collect(clang::TranslationUnitDecl &unitDecl) {
-  struct Sites final : clang::RecursiveASTVisitor<Sites> {
+  struct Sites final : CodeVisitor<Sites> {
     TypeLayouts *self = nullptr;
     // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
     [[nodiscard]] static bool shouldVisitTemplateInstantiations() {
@@ -2397,7 +2398,7 @@ void TypeMarks::drops(clang::CallExpr &call) {
       if (record->field_empty())
         break;
       path += record->field_begin()->getName();
-      path += ".";
+      path += '.';
       record = record->field_begin()->getType()->getAsRecordDecl();
     }
     return path + linkIn(link, ast).name;
@@ -2907,7 +2908,7 @@ namespace {
 /// Walks the code of one function, without the bodies of its generic lambdas:
 /// each instance of one is made from that text, and has its own marks.
 template <typename Derived>
-class OwnCodeVisitor : public clang::RecursiveASTVisitor<Derived> {
+class OwnCodeVisitor : public CodeVisitor<Derived> {
 public:
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
   bool TraverseLambdaExpr(clang::LambdaExpr *lambda) {
@@ -3758,7 +3759,7 @@ const llvm::DenseSet<const clang::CXXRecordDecl *> &TypeMarks::bases() {
   // Every class: nested, local to a function, in a linkage block, a
   // template's pattern (its bases that do not depend on a parameter) and
   // the instances made so far.
-  struct Reader final : clang::RecursiveASTVisitor<Reader> {
+  struct Reader final : CodeVisitor<Reader> {
     TypeMarks *self = nullptr;
     const std::function<void(const clang::CXXRecordDecl &)> *basesOf = nullptr;
     // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
@@ -4835,7 +4836,7 @@ namespace {
 /// (`malloc(size)`, `reallocate(NULL, 0, size)`) to a struct that others begin
 /// with, where the size says nothing of that struct and the function takes the
 /// block for one object.
-class Begun final : public clang::RecursiveASTVisitor<Begun> {
+class Begun final : public CodeVisitor<Begun> {
 public:
   explicit Begun(const clang::ASTContext &ast) : ast(ast) {}
 
@@ -5955,7 +5956,7 @@ struct Evidence {
 
 static Evidence gather(const clang::FieldDecl &unionField,
                        clang::ASTContext &ast) {
-  struct Reads final : clang::RecursiveASTVisitor<Reads> {
+  struct Reads final : CodeVisitor<Reads> {
     const clang::FieldDecl *unionField = nullptr;
     clang::ASTContext *ast = nullptr;
     Guards *guards = nullptr;
@@ -6315,7 +6316,7 @@ static std::string named(const clang::FieldDecl &field) {
 
 namespace {
 
-class UnionRules final : public clang::RecursiveASTVisitor<UnionRules> {
+class UnionRules final : public CodeVisitor<UnionRules> {
 public:
   UnionRules(clang::ASTContext &ast, const TypeRuleReport &report,
              FixPlanner *fixes)

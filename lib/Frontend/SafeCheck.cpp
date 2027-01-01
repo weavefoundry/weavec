@@ -16,6 +16,7 @@
 
 #include "weavec/Frontend/SafeCheck.h"
 
+#include "CodeVisitor.h"
 #include "SafeChanges.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
@@ -888,7 +889,7 @@ static bool libraryHardened(const clang::Preprocessor &preprocessor) {
 /// type of that name). Clang names a type in an allocation's
 /// `!alloc_token` without the function it is declared in.
 static void listLocalTypes(const clang::ASTContext &ast, SafeUnit &unit) {
-  struct Tags final : clang::RecursiveASTVisitor<Tags> {
+  struct Tags final : CodeVisitor<Tags> {
     llvm::StringMap<llvm::SmallPtrSet<const clang::TagDecl *, 2>> byName;
     llvm::StringSet<> local;
     // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
@@ -3445,7 +3446,7 @@ private:
 };
 
 /// The rules for one safe function's body.
-class FunctionCheck final : public clang::RecursiveASTVisitor<FunctionCheck> {
+class FunctionCheck final : public CodeVisitor<FunctionCheck> {
 public:
   using Report = std::function<void(clang::SourceLocation, llvm::StringRef,
                                     llvm::StringRef, llvm::StringRef)>;
@@ -7278,13 +7279,12 @@ private:
              op->getOpcode() == clang::BO_RemAssign ||
              op->getOpcode() == clang::BO_AndAssign;
     const clang::Expr &value = *op->getRHS()->IgnoreParenCasts();
-    if (const auto *of = llvm::dyn_cast<clang::BinaryOperator>(&value))
-      if (sameNumber(of->getLHS(), &count) &&
-          (of->isAdditiveOp() || of->getOpcode() == clang::BO_Div ||
-           of->getOpcode() == clang::BO_Shr ||
-           of->getOpcode() == clang::BO_Rem ||
-           of->getOpcode() == clang::BO_And))
-        return true;
+    if (const auto *of = llvm::dyn_cast<clang::BinaryOperator>(&value);
+        of != nullptr && sameNumber(of->getLHS(), &count) &&
+        (of->isAdditiveOp() || of->getOpcode() == clang::BO_Div ||
+         of->getOpcode() == clang::BO_Shr || of->getOpcode() == clang::BO_Rem ||
+         of->getOpcode() == clang::BO_And))
+      return true;
     if (const auto *either = llvm::dyn_cast<clang::ConditionalOperator>(&value))
       return (sameNumber(either->getTrueExpr(), &count) &&
               saysNoMore(*either->getCond(), false, *either->getFalseExpr(),
@@ -10802,7 +10802,7 @@ private:
 
 /// The instances of the program's templates that others of them use, each with
 /// one that does.
-class InstanceMakers final : public clang::RecursiveASTVisitor<InstanceMakers> {
+class InstanceMakers final : public CodeVisitor<InstanceMakers> {
 public:
   using Makers =
       llvm::DenseMap<const clang::FunctionDecl *, const clang::FunctionDecl *>;
@@ -10933,7 +10933,7 @@ public:
   /// expression that has no type, which nothing can walk: the constructors go
   /// on without it.
   static void dropUntyped(clang::ASTContext &ast) {
-    struct Constructors final : clang::RecursiveASTVisitor<Constructors> {
+    struct Constructors final : CodeVisitor<Constructors> {
       clang::ASTContext *ast = nullptr;
       // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
       bool VisitCXXConstructorDecl(clang::CXXConstructorDecl *constructor) {
@@ -10982,7 +10982,7 @@ public:
     if (ast.getLangOpts().CPlusPlus && out->annotates) {
       // The functions whose code is made at the unit's end (inline ones,
       // instantiations of templates).
-      struct Functions final : clang::RecursiveASTVisitor<Functions> {
+      struct Functions final : CodeVisitor<Functions> {
         SafeChecker *checker = nullptr;
         // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
         [[nodiscard]] static bool shouldVisitTemplateInstantiations() {
@@ -11430,7 +11430,7 @@ private:
       typeMarks->findInside();
       return;
     }
-    struct Functions final : clang::RecursiveASTVisitor<Functions> {
+    struct Functions final : CodeVisitor<Functions> {
       SafeChecker *checker = nullptr;
       // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)
       [[nodiscard]] static bool shouldVisitTemplateInstantiations() {

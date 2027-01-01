@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeThreads.h"
 
@@ -40,7 +41,7 @@ namespace weavec::frontend {
 namespace {
 
 /// What one function does with the blocks that it has as `void *`.
-class ErasedBlocks : public clang::RecursiveASTVisitor<ErasedBlocks> {
+class ErasedBlocks : public CodeVisitor<ErasedBlocks> {
 public:
   ErasedBlocks(const clang::ASTContext &ast, ThreadKinds &kinds, SafeUnit &unit,
                const clang::FunctionDecl &function,

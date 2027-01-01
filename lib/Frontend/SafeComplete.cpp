@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 
@@ -32,7 +33,7 @@ using namespace weavec::frontend;
 
 namespace {
 
-class Completer final : public clang::RecursiveASTVisitor<Completer> {
+class Completer final : public CodeVisitor<Completer> {
 public:
   Completer(clang::ASTContext &ast, clang::Sema &sema) : ast(ast), sema(sema) {}
 

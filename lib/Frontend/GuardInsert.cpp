@@ -420,24 +420,59 @@ void dropScopes(llvm::Function &function, bool orphansOnly) {
     call->eraseFromParent();
 }
 
+/// Amendment 18: the length of the string literal (or another constant array
+/// with a zero in it) that `marker` measures, if no bound ends it before.
+static std::optional<std::uint64_t>
+literalLength(const llvm::CallInst &marker) {
+  const auto *bound =
+      llvm::dyn_cast<llvm::ConstantInt>(marker.getArgOperand(1));
+  llvm::StringRef text;
+  if (bound == nullptr || !marker.getType()->isIntegerTy(64) ||
+      !llvm::getConstantStringInfo(marker.getArgOperand(0), text,
+                                   /*TrimAtNul=*/false))
+    return std::nullopt;
+  const std::size_t length = text.find('\0');
+  if (length == llvm::StringRef::npos || bound->getValue().ule(length))
+    return std::nullopt;
+  return length;
+}
+
 void pruneGuards(ModuleContext &module, llvm::Function &function) {
   // The barriers of the allocas SROA promoted; those of the lifetime
   // markers inlining brought.
   dropScopes(function, /*orphansOnly=*/true);
   addScopes(module, function);
   std::vector<llvm::CallInst *> markers;
+  std::vector<llvm::CallInst *> strings;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block)
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
-          call && (ModuleContext::markerOf(*call) == MarkerGuard))
-        markers.push_back(call);
+          call != nullptr) {
+        const std::optional<llvm::StringRef> marker =
+            ModuleContext::markerOf(*call);
+        if (marker == MarkerGuard || marker == MarkerRange)
+          markers.push_back(call);
+        else if (marker == MarkerString)
+          strings.push_back(call);
+      }
+  // (First, since a length is what a copy's range is made of.)
+  for (llvm::CallInst *call : strings) {
+    const auto *row = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
+    const std::optional<std::uint64_t> length = literalLength(*call);
+    if (row == nullptr || !length.has_value() || module.verify())
+      continue;
+    module.copy(static_cast<unsigned>(row->getZExtValue()), false, "in-bounds");
+    call->replaceAllUsesWith(llvm::ConstantInt::get(module.i64, *length));
+    call->eraseFromParent();
+  }
   Scopes scopes;
   for (llvm::CallInst *call : markers) {
     const auto *width =
         llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
     const auto *flags =
         llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(2));
-    const auto *row = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(4));
+    const auto *row = llvm::dyn_cast<llvm::ConstantInt>(
+        call->getArgOperand(call->arg_size() - 1));
     if (width == nullptr || flags == nullptr || row == nullptr)
       continue;
     const llvm::Value *object = namedObject(

@@ -89,7 +89,7 @@ What happens to a pointer after a call. See [Ownership](/guides/safe-c/ownership
 
 In C++, a view passed by value takes two of these. `std::string_view WEAVEC_ESCAPES text` says that a virtual function keeps the view, and `std::string_view WEAVEC_BORROWED text` that a function keeps nothing of it, and returns nothing that points into it. The second may also stand on a reference: `const Options &WEAVEC_BORROWED options`, and on a parameter of a constructor. See [functions that keep nothing of a view](/reference/rules/escape/#functions-that-keep-nothing-of-a-view).
 
-After a member function's parameter list, `WEAVEC_BORROWED` says that the function keeps nothing of its object, except in what it returns: `std::string_view parse(std::string_view text, Context &c) WEAVEC_BORROWED;`. On a reference or a pointer to an object of a `WEAVEC_ALIASED` class, it says that the function doesn't keep its address. The compiler checks both in the function's body, and in the functions that override it.
+After a member function's parameter list, `WEAVEC_BORROWED` says that the function keeps nothing of its object, and that a view which it returns by value is not of the object either, but of what the object refers to, or of an argument: `Token next() WEAVEC_BORROWED;`, whose text is of the lexer's source. On a reference or a pointer to an object of a `WEAVEC_ALIASED` class, it says that the function doesn't keep its address. The compiler checks both in the function's body, and in the functions that override it.
 
 <!-- since 0.26.0 -->
 

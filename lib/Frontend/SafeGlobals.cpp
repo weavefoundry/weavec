@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeThreads.h"
 
@@ -369,7 +370,7 @@ static std::string typeText(clang::QualType type) {
 
 namespace {
 /// What the bodies and the initializers of a file say of functions.
-class ReachFinder final : public clang::RecursiveASTVisitor<ReachFinder> {
+class ReachFinder final : public CodeVisitor<ReachFinder> {
 public:
   ReachFinder(const clang::ASTContext &ast, ThreadKinds &kinds,
               ThreadFacts &facts)
@@ -870,7 +871,7 @@ isOnlyNumber(const clang::DeclRefExpr &reference, clang::ASTContext &ast,
 
 namespace {
 /// Which threads the functions of the file start and join, by their handles.
-class NumberFinder : public clang::RecursiveASTVisitor<NumberFinder> {
+class NumberFinder : public CodeVisitor<NumberFinder> {
 public:
   struct Handle {
     /// How often it is named, and how often to start, join or detach.

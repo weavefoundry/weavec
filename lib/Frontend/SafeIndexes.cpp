@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "weavec/Core/LibrarySpec.h"
@@ -98,7 +99,7 @@ struct Extent {
 /// What a statement does with variables and members besides reading them.
 // RecursiveASTVisitor's names.
 // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
-class ReadOnly : public clang::RecursiveASTVisitor<ReadOnly> {
+class ReadOnly : public CodeVisitor<ReadOnly> {
 public:
   bool VisitImplicitCastExpr(clang::ImplicitCastExpr *cast) {
     if (cast->getCastKind() == clang::CK_LValueToRValue)
@@ -142,7 +143,7 @@ private:
 };
 
 /// What the body of a loop, or of a function, does besides reading.
-class LoopBody : public clang::RecursiveASTVisitor<LoopBody> {
+class LoopBody : public CodeVisitor<LoopBody> {
 public:
   /// It may end the loop, or the rest of a turn; or it calls what may change
   /// a member; or a function of the program.
@@ -187,7 +188,7 @@ public:
 
 /// What a statement does with a container: whether it may have other elements
 /// afterwards, and whether something keeps a way to change it.
-class Contained : public clang::RecursiveASTVisitor<Contained> {
+class Contained : public CodeVisitor<Contained> {
 public:
   Contained(CxxKinds &kinds, const clang::ValueDecl &container)
       : kinds(kinds), container(container) {}
@@ -284,7 +285,7 @@ struct Turns {
   llvm::SmallVector<clang::Stmt *, 4> body;
 };
 
-class IndexRules : public clang::RecursiveASTVisitor<IndexRules> {
+class IndexRules : public CodeVisitor<IndexRules> {
   using Base = clang::RecursiveASTVisitor<IndexRules>;
 
 public:

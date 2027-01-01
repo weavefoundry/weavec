@@ -1149,6 +1149,43 @@ building it and from what the gates found. They override the body.
     safe code only, not where the library makes the same call. (Tests
     `test/Guards/references-made.cpp`, `elements-needed.cpp`,
     `library-unchecked.cpp`, `test/Safe/cxx-shared-arrays.cpp`.)
+32. **Containers of borrows** (§5). The library's functions were not trusted for
+    a container, a pair or a smart pointer whose elements hold a borrow
+    (`std::vector<std::string_view>`, a vector of structs with a view in them,
+    `std::map<std::string, Node *>`), nor where a parameter is such an element
+    (`v.push_back(p)`), since a view and a pointer among the parameters are not.
+    What §5 is about is what the library reads *through* what it is given, and a
+    container stores and compares its elements and follows nothing in them. So:
+
+    - A class of the library that holds values (the table's `values`) is trusted
+      whatever its elements are.
+    - A parameter that is an element, a pair of them, a list of them in braces
+      or an object of the class itself is stored or compared, and is no
+      obstacle; nor are references to values of one class that is no member's
+      (`std::swap(a, b)`, `a == b`, `std::get<0>(pair)`). A template's parameter
+      may be made into a value of another type, as a string is from a pointer,
+      and is an element only where the types are the same, each in its place.
+    - An object of a class of the program is no obstacle if the library can only
+      copy it. It is one if the class is an iterator or a range (`operator*`,
+      `operator->`, `begin`, `data`) or a callable, or is converted to a
+      pointer, whatever its members are; a class of plain pointers was taken to
+      be none before.
+
+    A vector of structs with two views that grows five times took 178 ns, and
+    takes 95 (`clang++`: 55). Test: `test/Guards/ir-containers-of-views.cpp`.
+33. **Texts inside what the library is given** (§5).
+    `names.emplace_back(record.name)`, where `record.name` is a `char[4]` with
+    no zero in it, made a string of what follows the record in a fast build, and
+    so did `std::make_unique<std::string>(buffer)`, `name = buffer` of an
+    optional string, `m.emplace(buffer, 1)`, and a `const char *` inside a pair,
+    a tuple or an optional that is converted to one with a string. An array was
+    no obstacle, and nobody looked into the pairs. Characters that the library
+    may make a string of, since the class that the function is a member of (or
+    makes, or is given) holds strings, are a text now, which is checked where
+    safe code gives it as RFC 0050's are (its amendment 13); a literal costs
+    nothing. Inside a pair, or for a class that is converted to a pointer, the
+    function keeps its guards. So does a function that is given characters which
+    it may make something else of. Test: `test/Guards/library-texts.cpp`.
 
 ## Measured gates
 

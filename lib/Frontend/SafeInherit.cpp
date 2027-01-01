@@ -15,6 +15,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 
 #include "clang/AST/ASTContext.h"
@@ -127,7 +128,7 @@ static clang::QualType inNames(clang::QualType type,
 
 namespace {
 /// Gives what reads a parameter the type it now has.
-struct Reads : clang::RecursiveASTVisitor<Reads> {
+struct Reads : CodeVisitor<Reads> {
   llvm::DenseSet<const clang::ParmVarDecl *> changed;
 
   // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)

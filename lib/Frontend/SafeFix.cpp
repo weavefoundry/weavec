@@ -21,6 +21,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeTypes.h"
@@ -398,7 +399,7 @@ struct FixPlanner::Impl {
     if (indexed)
       return;
     indexed = true;
-    struct Visitor final : clang::RecursiveASTVisitor<Visitor> {
+    struct Visitor final : CodeVisitor<Visitor> {
       Impl *impl = nullptr;
       // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
       [[nodiscard]] static bool shouldVisitTemplateInstantiations() {
@@ -2293,7 +2294,7 @@ struct FixPlanner::Impl {
     countsKnown = true;
     if (ast.getLangOpts().CPlusPlus)
       return;
-    struct Uses : clang::RecursiveASTVisitor<Uses> {
+    struct Uses : CodeVisitor<Uses> {
       const clang::ASTContext &ast;
       std::vector<std::pair<std::string, CountStep>> less;
       DeclSet<const clang::FieldDecl *> tested;
@@ -2495,7 +2496,7 @@ struct FixPlanner::Impl {
           own->getName().str() + "@" +
           std::to_string(
               own->getCanonicalDecl()->getLocation().getRawEncoding());
-      struct Calls : clang::RecursiveASTVisitor<Calls> {
+      struct Calls : CodeVisitor<Calls> {
         std::vector<const clang::CallExpr *> all;
         // NOLINTNEXTLINE(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
         bool VisitCallExpr(clang::CallExpr *each) {
@@ -2771,7 +2772,7 @@ struct FixPlanner::Impl {
   /// one and return it: `[[nodiscard]] Subscription watch(…)`), and those it
   /// makes in any other way: on the heap, as a member, a base, a temporary, by
   /// a template of the library.
-  struct Made : clang::RecursiveASTVisitor<Made> {
+  struct Made : CodeVisitor<Made> {
     llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> locals;
     llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> returned;
     llvm::DenseMap<const clang::CXXRecordDecl *, unsigned> all;
@@ -3386,7 +3387,7 @@ struct FixPlanner::Impl {
       b->IgnoreParenCasts()->Profile(other, ast, /*Canonical=*/true);
       return one == other;
     };
-    struct Parts : clang::RecursiveASTVisitor<Parts> {
+    struct Parts : CodeVisitor<Parts> {
       std::vector<const clang::BinaryOperator *> equalities;
       std::vector<const clang::Expr *> emptied;
       DeclSet<const clang::VarDecl *> stepped;
@@ -4152,7 +4153,7 @@ struct FixPlanner::Impl {
   /// Whether `function` returns a pointer that it also stores somewhere: the
   /// block has its owner there, and what is returned is a reference to it.
   static bool storesResult(const clang::FunctionDecl &function) {
-    struct Results : clang::RecursiveASTVisitor<Results> {
+    struct Results : CodeVisitor<Results> {
       const clang::ASTContext *context = nullptr;
       const clang::FunctionDecl *in = nullptr;
       DeclSet<const clang::ValueDecl *> returned;
@@ -4222,7 +4223,7 @@ struct FixPlanner::Impl {
     const clang::FunctionDecl *definition = function.getDefinition();
     if (definition == nullptr || definition->getBody() == nullptr || depth == 4)
       return false;
-    struct Values : clang::RecursiveASTVisitor<Values> {
+    struct Values : CodeVisitor<Values> {
       llvm::DenseMap<const clang::ValueDecl *,
                      llvm::SmallVector<const clang::Expr *, 4>>
           given;
@@ -4478,7 +4479,7 @@ struct FixPlanner::Impl {
 
   /// The members and variables this unit gives a string literal, which nothing
   /// can release: they own nothing always.
-  struct Literals : clang::RecursiveASTVisitor<Literals> {
+  struct Literals : CodeVisitor<Literals> {
     llvm::DenseSet<const clang::Decl *> given;
 
     static bool literal(const clang::Expr *value) {
@@ -4510,7 +4511,7 @@ struct FixPlanner::Impl {
   };
   /// The functions that the unit gives to pointers, by the typedef that the
   /// pointers' type is written with, or by the pointer (RFC 0061 amendment 53).
-  struct GivenFunctions : clang::RecursiveASTVisitor<GivenFunctions> {
+  struct GivenFunctions : CodeVisitor<GivenFunctions> {
     llvm::DenseMap<const clang::Decl *,
                    llvm::SmallSetVector<const clang::FunctionDecl *, 4>>
         given;
@@ -4576,7 +4577,7 @@ struct FixPlanner::Impl {
   /// *upper(char *line)` beside one that makes a new line of the one it
   /// releases).
   static bool handsOn(const clang::FunctionDecl &function, unsigned index) {
-    struct Visitor : clang::RecursiveASTVisitor<Visitor> {
+    struct Visitor : CodeVisitor<Visitor> {
       llvm::SmallPtrSet<const clang::Decl *, 4> names;
       bool found = false;
 

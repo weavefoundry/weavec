@@ -1399,6 +1399,14 @@ building it and from what the gates found. They override the body.
     (an object whose call operator is the function), or the result of a lambda
     that returns a reference to what it captured. Each leads back to what it was
     made from. Test: `test/Safe/cxx-kept-through-views.cpp`.
+34. **References that a trusted function returned, as pointers** (§2.1). `Cell
+    *at(unsigned i) { return &cells_[i]; }` read the shadow for what it returns,
+    and so did a local that is given such an address in a loop (`best =
+    &cells_[i];`): the reference that `operator[]` returned was believed for an
+    access and not for the pointer that is made of it. It is the same object. A
+    frame of a UI library that looks up each of its cells in this way took 4.0
+    ns for a cell, and takes 2.1 (`clang++`: 1.4). Test:
+    `test/Guards/ir-containers-of-views.cpp`.
 
 ## Measured gates
 

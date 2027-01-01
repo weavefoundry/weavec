@@ -191,7 +191,8 @@
  * object of a WEAVEC_ALIASED class, it does not keep its address; and after a
  * member function's parameter list (amendment 116, `std::unique_ptr<Node>
  * clone() const WEAVEC_BORROWED`), it keeps nothing of its object, neither the
- * address nor a view of a part, but in what it returns.
+ * address nor a view of a part, and a value that it returns is at most a borrow
+ * of what the object refers to (amendment 268, `Token next() WEAVEC_BORROWED`).
  */
 #define WEAVEC_BORROWED WEAVEC_TYPE_ANNOTATE_("weavec.borrowed")
 /**
