@@ -80,7 +80,9 @@ annotationsOf(clang::QualType type, const clang::ASTContext &ast);
 
 /// Takes the parentheses out of a C function's body, before its rules read it
 /// and its code is made: Clang has used what they say by then.
-void dropParentheses(const clang::FunctionDecl &function);
+/// `joined`: gets the statements that were split, `a = b, c = d;`.
+void dropParentheses(clang::FunctionDecl &function,
+                     std::vector<clang::SourceRange> &joined);
 /// The conditions of a unit's functions in one form (RFC 0041 amendment 49),
 /// and what the program says of which of their ways is likely: `likely(p)`.
 class BranchHints {
@@ -96,6 +98,29 @@ public:
     clang::Stmt **slot = nullptr;
     Said negated;
   };
+  /// A local that is made for the statement right after it, which reads it
+  /// once and first: `bool empty = l->n == 0; if (empty)`. The rules read its
+  /// value there.
+  struct Once {
+    /// Where it is read, and what stands there.
+    clang::Stmt **used = nullptr;
+    clang::Stmt *read = nullptr;
+    const clang::VarDecl *local = nullptr;
+    /// What has its value where it is declared, or the opposite of it.
+    clang::ParenExpr *value = nullptr;
+    bool opposite = false;
+    /// The declaration, and what reads it, from the statement's start.
+    clang::SourceRange range;
+    clang::SourceRange reader;
+  };
+  /// A local that gets its value further down, before anything reads it:
+  /// `T *p; …; p = e;` is read as `T *p = e;` (SafeLateValues.cpp).
+  struct Late {
+    clang::VarDecl *local = nullptr;
+    clang::BinaryOperator *assign = nullptr;
+    /// What it was declared with.
+    clang::Expr *init = nullptr;
+  };
   /// Brings the conditions of `function` to their form. (While the hints are
   /// hidden.)
   void take(const clang::FunctionDecl &function);
@@ -103,11 +128,43 @@ public:
   /// for the code that is made. They nest.
   void hide();
   void show();
+  /// The text that the rules read in another order than it stands in: each
+  /// declaration, and what reads the local.
+  [[nodiscard]] std::vector<std::pair<clang::SourceRange, clang::SourceRange>>
+  moved() const;
+
+  /// The local that the program tests where the rules read `e`, and whether it
+  /// is true where `e` is not; null for what the program says itself.
+  [[nodiscard]] std::pair<const clang::VarDecl *, bool>
+  localOf(const clang::Expr &e) const;
+
+  /// A block that declares some of them, and the one that the rules read,
+  /// without their declarations.
+  struct Block {
+    /// Where the block stands; null for a function's body.
+    clang::Stmt **slot = nullptr;
+    clang::FunctionDecl *function = nullptr;
+    clang::CompoundStmt *whole = nullptr;
+    clang::CompoundStmt *rest = nullptr;
+    /// Which statement of the whole each of the rest is, or that it is made
+    /// for the rules.
+    std::vector<unsigned> kept;
+    static constexpr unsigned Made = ~0U;
+  };
 
 private:
   std::vector<Hint> hints;
+  std::vector<Late> late;
+  std::vector<Once> once;
+  std::vector<Block> blocks;
   unsigned depth = 0;
 };
+
+/// RFC 0041 amendment 50: the locals below `body` that are declared before
+/// their value, and the blocks that the rules read in place of theirs.
+void findLateValues(clang::ASTContext &ast, clang::Stmt *&body,
+                    std::vector<BranchHints::Late> &late,
+                    std::vector<BranchHints::Block> &blocks);
 
 /// `range` with the parentheses that it has one of: `(a)->n` begins at `a`,
 /// once its parentheses are out of the tree. In a file.
@@ -377,6 +434,9 @@ struct Want {
   std::string header = {};
   // NOLINTEND(readability-redundant-member-init)
   bool macros = false;
+  /// Write: after what the statement has its value from, which a local that is
+  /// made just before it has (`BranchHints::Once`).
+  bool after = false;
   /// Write: the owners it was written for. Without one of them, it is taken
   /// out again.
   // A designated initializer may leave it out.
@@ -1183,6 +1243,9 @@ struct OwnerSummaries {
   std::set<clang::SourceLocation> gone;
   /// Whether they reported anything of it.
   bool escapes = false;
+  /// The conditions as the rules read them, for the names of locals that are
+  /// tested right after they were made.
+  const BranchHints *hints = nullptr;
   /// How deep one function's summary asks for another's.
   static constexpr unsigned MaxDepth = 8;
   DeclMap<const clang::FunctionDecl *, OwnerSummary> of;
@@ -1523,6 +1586,9 @@ public:
 
   /// What the error reported next at `at` wants.
   void want(clang::SourceLocation at, Want wanted);
+  /// No fix is written into one of `ranges`, or between the two of a pair.
+  void
+  leave(std::vector<std::pair<clang::SourceRange, clang::SourceRange>> ranges);
   /// A note with its fix-its: where, the text, and the insertions.
   struct Note {
     clang::SourceLocation at;

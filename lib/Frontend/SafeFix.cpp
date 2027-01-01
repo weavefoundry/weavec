@@ -5569,11 +5569,42 @@ struct FixPlanner::Impl {
         planned.push_back(std::move(*each));
       return planned;
     case Want::Kind::Write:
-      if (std::optional<Planned> each = written(want))
+      if (std::optional<Planned> each = written(want);
+          each &&
+          llvm::none_of(
+              each->insertions,
+              [&](const auto &at) { return staysPut(at.first, want.after); }) &&
+          llvm::none_of(each->removals, [&](const auto &range) {
+            return staysPut(range.getBegin(), false) ||
+                   staysPut(range.getEnd(), false);
+          }))
         planned.push_back(std::move(*each));
       return planned;
     }
     return {};
+  }
+
+  /// The text that the rules read in another order than the source has
+  /// (`BranchHints::Once`): what a fix puts there would not stand where the
+  /// rules take it to. What goes `after` a value may go before the statement
+  /// that reads the local which has it.
+  std::vector<std::pair<clang::SourceRange, clang::SourceRange>> untouched;
+  [[nodiscard]] bool staysPut(clang::SourceLocation at, bool after) const {
+    at = sources.getFileLoc(at);
+    const auto where = [&](clang::SourceLocation other) {
+      other = sources.getFileLoc(other);
+      return sources.getFileID(at) == sources.getFileID(other)
+                 ? std::optional(sources.getFileOffset(other))
+                 : std::nullopt;
+    };
+    const unsigned offset = sources.getFileOffset(at);
+    return llvm::any_of(untouched, [&](const auto &pair) {
+      const std::optional<unsigned> from = where(pair.first.getBegin());
+      const std::optional<unsigned> reads = where(pair.second.getBegin());
+      const std::optional<unsigned> to = where(pair.second.getEnd());
+      return from && reads && to && offset > *from && offset <= *to &&
+             (!after || offset != *reads);
+    });
   }
 
   /// RFC 0051 §4.1: what only asserts, taken out: certain. Its text in the
@@ -5653,8 +5684,11 @@ struct FixPlanner::Impl {
       if (want.removal.getBegin().isMacroID() ||
           want.removal.getEnd().isMacroID())
         return std::nullopt;
-      const clang::CharSourceRange range =
+      clang::CharSourceRange range =
           balanced(want.removal, sources, ast.getLangOpts());
+      // (`(void)free(p);`: with what stands before it.)
+      if (sourceText(range, sources, ast.getLangOpts()).ends_with(";"))
+        range.setBegin(beforeParentheses(range.getBegin(), sources));
       bool invalid = false;
       removed = sourceText(range, sources, ast.getLangOpts(), &invalid).str();
       if (invalid || removed.empty())
@@ -6259,6 +6293,11 @@ std::optional<FixPlanner::Target> FixPlanner::boundTarget() const {
 
 void FixPlanner::want(clang::SourceLocation at, Want wanted) {
   impl->pending = Impl::Pending{.at = at, .want = std::move(wanted)};
+}
+
+void FixPlanner::leave(
+    std::vector<std::pair<clang::SourceRange, clang::SourceRange>> ranges) {
+  impl->untouched = std::move(ranges);
 }
 
 std::optional<FixPlanner::Note>

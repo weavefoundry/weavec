@@ -75,7 +75,9 @@ jobs:
   build-test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # (On a slow runner the sanitizers' run of the suite takes three quarters of
+    # an hour.)
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -227,7 +229,7 @@ jobs:
   tidy:
     name: clang-tidy
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
 

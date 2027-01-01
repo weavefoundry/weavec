@@ -3800,6 +3800,71 @@ conversion agents reported (S7). They override the body.
      says of each pointer that the test compares what the test itself would say
      (`refineSaved`): of both operands of a `&&` that held, and of a `||` that
      did not. Test: `test/Safe/ownership-saved-tests.c`.
+314. **`realloc` as what a function returns.** `return realloc(p, n);` and `q =
+     realloc(v->d, n); return q;` were taken to give the block up, which they do
+     only where the result is not null: where it is, `p` was lost with no error,
+     and `v->d` left naming a block that is gone where it is not. The result of
+     a `return` is now settled as that of a test is (`settleReturned`): `p`
+     still owns its block where null is returned (`owner-leak`;
+     `WEAVEC_OWNED_IF(return != NULL)` on the parameter says that the caller
+     keeps it then, and the error offers that), and a member is left moved where
+     it is not (`owner-moved`). Test: `test/Safe/ownership-realloc-returned.c`.
+315. **Two arrays, two loops.** `for (i…) free(t->a[i]); for (i…) free(t->b[i]);
+     free(t->a); free(t->b);` was an `owner-slot` for `t->a[i]`: only a loop
+     over another member of the same elements (`free(a[i].name)`) could stand
+     between the loop and the release of its array. One over another array,
+     whose member is another one of the same struct, may now too, and a
+     declaration that reads nothing (`size_t j = 0;`). Test:
+     `test/Safe/ownership-two-arrays.c`.
+316. **Counted elements that a loop gives up.** `for (i…) if
+     (--a->items[i]->refs == 0) item_free(a->items[i]); free(a->items);` was
+     `owner-slot`, although the array goes right after: amendment 29 knew a loop
+     that releases each element with one statement, and a macro that gives a
+     share up, but not the `if` that the macro is. An `if` whose condition
+     counts a share down, and that releases the block with the last one, is one
+     release of the element; the release may be a call, or `free(o->name);
+     free(o);`. Test: `test/Safe/shares-in-loops.c`.
+317. **The statements of a list or tree operation in any order** (amendments 34,
+     225, 264 and 265). What takes a node out of its place or puts one in is two
+     or three assignments of owners, and programs put what sets the links back,
+     the tail and a count between them, and read the neighbors into locals
+     first. (a) `after = p->next; n->next = after; if (after) after->prev = n;
+     else l->tail = n; p->next = n;`: the first assignment is half of the
+     insertion, and not a node that leaves a list. (b) What may stand between
+     the two assignments may be in an `if` too, if it only sets references and
+     numbers. (c) `next = n->next, first = l->head; n->prev->next = next;
+     n->next = first; l->head = n;`: `next` takes its block later, as `first` is
+     given to `n->next` after that, so that at the first assignment it still
+     names what `n->next` has, and the assignment takes `n` out of its list. (d)
+     `last = l->tail;` after `l->tail = n->prev;` names the node before the
+     last. (e) An assignment to `p->next` ends no borrow of what `l->head` owns:
+     that is another member, and no node has an `l` below it. (f) A local that
+     was read from a link of `n`, or of another local that was, names a block
+     below `n`, which is never `n` itself: where `n` is taken out of its place,
+     the local stays what it was. So a rotation may assign the parent's link
+     first. (g) `n->next = NULL;` says nothing of the node before `n`, which the
+     walk found. (h) For amendment 225, `n->up = p;` between two assignments of
+     owners reads no link, whatever `p` is. Every order of the statements of 36
+     operations was generated, 18 on a doubly linked list, 11 on a singly linked
+     one and 7 on a tree, but for the orders in which a statement reads what
+     another one has changed: 30 are accepted in every one. In the other six,
+     what is not accepted is a node that is given to its new owner before any of
+     the links that lead out of it or to it has changed. Tests:
+     `test/Safe/ownership-list-forms.c`, `ownership-neighbors-saved.c`.
+318. **A node that has a second name.** `N *gone = n; l->head = n->next;
+     free(gone);` is how a removal is written where `n` goes on, and what a
+     rewriting tool makes of `free(n)`. It was an error, because `n`, which is
+     never released itself, was not known to borrow from a place, and so its
+     copy did not take the node out of it. A local that borrows and that is
+     given to one which may own (`givesSlot`) now keeps the place that it was
+     read from, as a local that is released does; after the copy has the block,
+     the first name points to what the copy does, so that `n->next` is
+     `gone->next` (`leaveToCopies`). And a block that only gets another name,
+     `old = n;`, may have members that were given up already: `free(n->name);
+     old = n; n = n->next; free(old);` (`renames`). They stay given up under the
+     new name: a use, a return and a store into an owner that outlives the local
+     are errors as before. A use of the first name after the release is
+     `stale-borrow`.
 
 ## Measured gates
 

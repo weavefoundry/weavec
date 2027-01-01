@@ -52,6 +52,465 @@ static clang::Stmt *withoutEffect(clang::Stmt *statement) {
   return same;
 }
 
+/// `(*p).n` as `p->n`. (What the source says of it has the `(*` still:
+/// `balanced`.)
+static void dropDereference(clang::Stmt *statement) {
+  auto *member = llvm::dyn_cast<clang::MemberExpr>(statement);
+  if (member == nullptr || member->isArrow())
+    return;
+  const auto *of =
+      llvm::dyn_cast<clang::UnaryOperator>(member->getBase()->IgnoreParens());
+  if (of == nullptr || of->getOpcode() != clang::UO_Deref)
+    return;
+  member->setBase(of->getSubExpr()->IgnoreParens());
+  member->setArrow(true);
+}
+
+/// `(void)(p->n = q);`, where a statement stands, as `p->n = q;`, and a call
+/// so.
+static clang::Stmt *withoutVoid(clang::Stmt *statement) {
+  const auto *cast = llvm::dyn_cast_or_null<clang::CStyleCastExpr>(statement);
+  if (cast == nullptr || cast->getCastKind() != clang::CK_ToVoid)
+    return nullptr;
+  auto *value =
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      const_cast<clang::Expr *>(cast->getSubExpr()->IgnoreParens());
+  const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(value);
+  const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(value);
+  return llvm::isa<clang::CallExpr>(value) ||
+                 (binary != nullptr && binary->isAssignmentOp()) ||
+                 (unary != nullptr && unary->isIncrementDecrementOp())
+             ? value
+             : nullptr;
+}
+
+/// Whether `a` and `b` name one place, with nothing that runs in between.
+// NOLINTNEXTLINE(misc-no-recursion): as deep as the expression.
+static bool isSamePlace(const clang::Expr *a, const clang::Expr *b) {
+  a = a->IgnoreParenImpCasts();
+  b = b->IgnoreParenImpCasts();
+  if (a->getStmtClass() != b->getStmtClass() ||
+      a->getType().isVolatileQualified())
+    return false;
+  if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(a))
+    return name->getDecl() == llvm::cast<clang::DeclRefExpr>(b)->getDecl();
+  if (const auto *number = llvm::dyn_cast<clang::IntegerLiteral>(a))
+    return llvm::APInt::isSameValue(
+        number->getValue(), llvm::cast<clang::IntegerLiteral>(b)->getValue());
+  if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(a)) {
+    const auto *other = llvm::cast<clang::MemberExpr>(b);
+    return member->getMemberDecl() == other->getMemberDecl() &&
+           isSamePlace(member->getBase(), other->getBase());
+  }
+  if (const auto *element = llvm::dyn_cast<clang::ArraySubscriptExpr>(a)) {
+    const auto *other = llvm::cast<clang::ArraySubscriptExpr>(b);
+    return isSamePlace(element->getBase(), other->getBase()) &&
+           isSamePlace(element->getIdx(), other->getIdx());
+  }
+  const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(a);
+  return unary != nullptr && unary->getOpcode() == clang::UO_Deref &&
+         llvm::cast<clang::UnaryOperator>(b)->getOpcode() == clang::UO_Deref &&
+         isSamePlace(unary->getSubExpr(),
+                     llvm::cast<clang::UnaryOperator>(b)->getSubExpr());
+}
+
+/// `i = i + 1` and `i += 1`, whose value nothing reads, as `i++`.
+static clang::Stmt *asStep(clang::Stmt *statement,
+                           const clang::ASTContext &ast) {
+  const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(statement);
+  if (assign == nullptr)
+    return nullptr;
+  const clang::QualType type = assign->getLHS()->getType();
+  if (type.isVolatileQualified() || type->isBooleanType() ||
+      !(type->isIntegerType() || type->isPointerType()) ||
+      type->isEnumeralType())
+    return nullptr;
+  clang::BinaryOperatorKind kind = assign->getOpcode();
+  const clang::Expr *by = assign->getRHS()->IgnoreParenImpCasts();
+  if (kind == clang::BO_Assign) {
+    const auto *sum = llvm::dyn_cast<clang::BinaryOperator>(by);
+    if (sum == nullptr || !isSamePlace(assign->getLHS(), sum->getLHS()))
+      return nullptr;
+    kind = sum->getOpcode();
+    by = sum->getRHS()->IgnoreParenImpCasts();
+  }
+  const auto *one = llvm::dyn_cast<clang::IntegerLiteral>(by);
+  const bool up = kind == clang::BO_Add || kind == clang::BO_AddAssign;
+  if (one == nullptr || !one->getValue().isOne() ||
+      (!up && kind != clang::BO_Sub && kind != clang::BO_SubAssign))
+    return nullptr;
+  return clang::UnaryOperator::Create(
+      ast, assign->getLHS(), up ? clang::UO_PostInc : clang::UO_PostDec,
+      type.getUnqualifiedType(), clang::VK_PRValue, clang::OK_Ordinary,
+      assign->getEndLoc(), type->isSignedIntegerType(),
+      clang::FPOptionsOverride());
+}
+
+/// Whether a `continue` below `statement` is of the loop that it is the body
+/// of, or, with `breaks`, a `break`.
+// NOLINTNEXTLINE(misc-no-recursion): as deep as the program nests.
+static bool leavesLoop(const clang::Stmt *statement, bool breaks) {
+  if (statement == nullptr)
+    return false;
+  if (llvm::isa<clang::ContinueStmt>(statement) ||
+      (llvm::isa<clang::BreakStmt>(statement) && breaks))
+    return true;
+  if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(statement))
+    return false;
+  return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+    return leavesLoop(child,
+                      breaks && !llvm::isa<clang::SwitchStmt>(statement));
+  });
+}
+
+/// Whether `expression` reads `variable`.
+// NOLINTNEXTLINE(misc-no-recursion): as deep as the expression.
+static bool mentions(const clang::Stmt *expression,
+                     const clang::ValueDecl *variable) {
+  if (expression == nullptr)
+    return false;
+  const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(expression);
+  return (name != nullptr && name->getDecl() == variable) ||
+         llvm::any_of(expression->children(), [&](const clang::Stmt *child) {
+           return mentions(child, variable);
+         });
+}
+
+/// `while (i < n) { …; i++; }` as `for (; i < n; i++) { … }`, and a `for` that
+/// steps so.
+static clang::Stmt *asCounted(clang::Stmt *statement,
+                              const clang::ASTContext &ast) {
+  auto *loop = llvm::dyn_cast_or_null<clang::WhileStmt>(statement);
+  auto *already = llvm::dyn_cast_or_null<clang::ForStmt>(statement);
+  if (loop == nullptr && (already == nullptr || already->getInc() != nullptr))
+    return nullptr;
+  if ((loop != nullptr ? loop->getConditionVariable()
+                       : already->getConditionVariable()) != nullptr)
+    return nullptr;
+  clang::Expr *condition =
+      loop != nullptr ? loop->getCond() : already->getCond();
+  auto *body = llvm::dyn_cast<clang::CompoundStmt>(
+      loop != nullptr ? loop->getBody() : already->getBody());
+  if (body == nullptr || body->size() < 2)
+    return nullptr;
+  auto *step = llvm::dyn_cast<clang::UnaryOperator>(body->body_back());
+  const auto *counter = step == nullptr || !step->isIncrementDecrementOp()
+                            ? nullptr
+                            : llvm::dyn_cast<clang::DeclRefExpr>(
+                                  step->getSubExpr()->IgnoreParens());
+  if (counter == nullptr || !mentions(condition, counter->getDecl()) ||
+      leavesLoop(body, /*breaks=*/false))
+    return nullptr;
+  const llvm::SmallVector<clang::Stmt *, 8> rest(body->body_begin(),
+                                                 body->body_end() - 1);
+  clang::Stmt *shorter = clang::CompoundStmt::Create(
+      ast, rest, body->getStoredFPFeaturesOrDefault(), body->getLBracLoc(),
+      body->getRBracLoc());
+  const clang::SourceLocation at =
+      loop != nullptr ? loop->getWhileLoc() : already->getForLoc();
+  return new (ast) clang::ForStmt(
+      ast, already == nullptr ? nullptr : already->getInit(), condition,
+      nullptr, step, shorter, at,
+      loop != nullptr ? loop->getLParenLoc() : already->getLParenLoc(),
+      loop != nullptr ? loop->getRParenLoc() : already->getRParenLoc());
+}
+
+/// Whether `&variable` stands below `statement`.
+// NOLINTNEXTLINE(misc-no-recursion): as deep as the program nests.
+static bool takesAddress(const clang::Stmt *statement,
+                         const clang::VarDecl &variable) {
+  if (statement == nullptr)
+    return false;
+  if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(statement);
+      unary != nullptr && unary->getOpcode() == clang::UO_AddrOf)
+    if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(
+            unary->getSubExpr()->IgnoreParens()))
+      return name->getDecl() == &variable;
+  return llvm::any_of(statement->children(), [&](const clang::Stmt *child) {
+    return takesAddress(child, variable);
+  });
+}
+
+/// Whether `declared` declares numbers, whose addresses nothing in `block`
+/// takes: when they end says nothing then.
+static bool onlyNumbers(const clang::DeclStmt &declared,
+                        const clang::CompoundStmt &block) {
+  return llvm::all_of(declared.decls(), [&](const clang::Decl *each) {
+    const auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
+    return variable != nullptr && variable->hasLocalStorage() &&
+           variable->getType()->isIntegerType() &&
+           !variable->getType().isVolatileQualified() &&
+           !takesAddress(&block, *variable);
+  });
+}
+
+/// The block of `{ p->n = q; }`, or of a macro's
+/// `do { free(p); p = NULL; } while (0)`, which declares at most numbers.
+static const clang::CompoundStmt *plainBlock(const clang::Stmt *statement,
+                                             const clang::ASTContext &ast) {
+  const auto *block = llvm::dyn_cast<clang::CompoundStmt>(statement);
+  return block != nullptr && !block->hasStoredFPFeatures() &&
+                 llvm::all_of(block->body(),
+                              [&](const clang::Stmt *each) {
+                                const auto *declared =
+                                    llvm::dyn_cast<clang::DeclStmt>(each);
+                                return declared == nullptr ||
+                                       onlyNumbers(*declared, *block);
+                              }) &&
+                 !ast.getLangOpts().CPlusPlus
+             ? block
+             : nullptr;
+}
+
+/// What `do … while (0)` runs, once; null for another statement, and where it
+/// declares a local that ends with it.
+static clang::Stmt *runOnce(clang::Stmt *statement,
+                            const clang::ASTContext &ast) {
+  auto *loop = llvm::dyn_cast_or_null<clang::DoStmt>(statement);
+  if (loop == nullptr)
+    return nullptr;
+  const auto *zero = llvm::dyn_cast<clang::IntegerLiteral>(
+      loop->getCond()->IgnoreParenImpCasts());
+  if (zero == nullptr || !zero->getValue().isZero() ||
+      leavesLoop(loop->getBody(), /*breaks=*/true))
+    return nullptr;
+  if (!llvm::isa<clang::CompoundStmt>(loop->getBody()))
+    return loop->getBody();
+  const clang::CompoundStmt *block = plainBlock(loop->getBody(), ast);
+  if (block == nullptr)
+    return nullptr;
+  return block->size() == 1 && !llvm::isa<clang::DeclStmt>(block->body_front())
+             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+             ? const_cast<clang::Stmt *>(block->body_front())
+             : loop->getBody();
+}
+
+/// `a = b, c = d;`: each of them, a statement of its own.
+// NOLINTNEXTLINE(misc-no-recursion): as many as the statement has.
+static void eachOf(clang::Stmt *statement, std::vector<clang::Stmt *> &all) {
+  if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(statement);
+      both != nullptr && both->getOpcode() == clang::BO_Comma) {
+    eachOf(both->getLHS()->IgnoreParens(), all);
+    eachOf(both->getRHS()->IgnoreParens(), all);
+    return;
+  }
+  all.push_back(statement);
+}
+
+/// What gives `counter` its first value, in `statement`: the initializer of
+/// its declaration, or what is assigned to it.
+static clang::Expr *startOf(const clang::VarDecl &counter,
+                            clang::Stmt *statement) {
+  if (const auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement))
+    return declared->isSingleDecl() && declared->getSingleDecl() == &counter &&
+                   counter.hasLocalStorage() &&
+                   !counter.getType().isConstQualified()
+               // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+               ? const_cast<clang::Expr *>(counter.getInit())
+               : nullptr;
+  const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+  const auto *name = assign == nullptr ? nullptr
+                                       : llvm::dyn_cast<clang::DeclRefExpr>(
+                                             assign->getLHS()->IgnoreParens());
+  return name != nullptr && assign->getOpcode() == clang::BO_Assign &&
+                 name->getDecl() == &counter &&
+                 !mentions(assign->getRHS(), &counter)
+             ? assign->getRHS()
+             : nullptr;
+}
+
+/// `i = 0; for (; i < n; i++)`, which a `while` was, as `for (i = 0; …)`.
+static bool startInLoops(std::vector<clang::Stmt *> &all,
+                         const clang::ASTContext &ast) {
+  bool changed = false;
+  for (std::size_t at = 1; at < all.size(); ++at) {
+    auto *loop = llvm::dyn_cast<clang::ForStmt>(all[at]);
+    const auto *step =
+        loop == nullptr || loop->getInit() != nullptr
+            ? nullptr
+            : llvm::dyn_cast_or_null<clang::UnaryOperator>(loop->getInc());
+    const auto *named = step == nullptr
+                            ? nullptr
+                            : llvm::dyn_cast<clang::DeclRefExpr>(
+                                  step->getSubExpr()->IgnoreParens());
+    auto *counter =
+        named == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::VarDecl>(
+                  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+                  const_cast<clang::ValueDecl *>(named->getDecl()));
+    if (counter == nullptr || !(counter->getType()->isIntegerType() ||
+                                counter->getType()->isPointerType()))
+      continue;
+    const auto declares = [&](const clang::Stmt *statement) {
+      const auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement);
+      return declared != nullptr &&
+             llvm::is_contained(declared->decls(), counter);
+    };
+    std::size_t before = at - 1;
+    while (before > 0 && !declares(all[before]) &&
+           !mentions(all[before], counter) &&
+           !llvm::isa<clang::LabelStmt, clang::SwitchCase>(all[before]))
+      --before;
+    clang::Expr *start = startOf(*counter, all[before]);
+    if (start == nullptr ||
+        (before + 1 != at &&
+         !llvm::isa<clang::IntegerLiteral>(start->IgnoreParenImpCasts())))
+      continue;
+    clang::Stmt *first = all[before];
+    if (declares(first)) {
+      counter->setInit(nullptr);
+      auto *place = clang::DeclRefExpr::Create(
+          ast, clang::NestedNameSpecifierLoc(), clang::SourceLocation(),
+          counter, /*RefersToEnclosingVariableOrCapture=*/false,
+          counter->getLocation(), counter->getType(), clang::VK_LValue);
+      first = clang::BinaryOperator::Create(
+          ast, place, start, clang::BO_Assign,
+          counter->getType().getUnqualifiedType(), clang::VK_PRValue,
+          clang::OK_Ordinary, counter->getLocation(),
+          clang::FPOptionsOverride());
+    } else {
+      all[before] = nullptr;
+    }
+    all[at] = new (ast) clang::ForStmt(
+        ast, first, loop->getCond(), loop->getConditionVariable(),
+        loop->getInc(), loop->getBody(), loop->getForLoc(),
+        loop->getLParenLoc(), loop->getRParenLoc());
+    std::erase(all, nullptr);
+    changed = true;
+  }
+  return changed;
+}
+
+/// The statements of `block`, each on its own; null if they are already.
+/// `valued`: the last has the value of a statement expression.
+static clang::Stmt *eachApart(const clang::CompoundStmt &block, bool valued,
+                              const clang::ASTContext &ast,
+                              std::vector<clang::SourceRange> &joined) {
+  std::vector<clang::Stmt *> all;
+  bool changed = false;
+  for (clang::Stmt *each : block.body()) {
+    if (const clang::CompoundStmt *plain = valued && each == block.body_back()
+                                               ? nullptr
+                                               : plainBlock(each, ast)) {
+      llvm::append_range(all, plain->body());
+      changed = true;
+      continue;
+    }
+    // (Behind a label too.)
+    clang::Stmt *labeled = nullptr;
+    clang::Stmt *within = each;
+    while (llvm::isa<clang::LabelStmt, clang::SwitchCase>(within)) {
+      labeled = within;
+      within = llvm::isa<clang::LabelStmt>(within)
+                   ? llvm::cast<clang::LabelStmt>(within)->getSubStmt()
+                   : llvm::cast<clang::SwitchCase>(within)->getSubStmt();
+    }
+    std::vector<clang::Stmt *> parts;
+    const clang::CompoundStmt *plain =
+        labeled == nullptr ? nullptr : plainBlock(within, ast);
+    if (plain != nullptr && plain->size() == 1 &&
+        (!valued || each != block.body_back()))
+      llvm::append_range(parts, plain->body());
+    else
+      eachOf(within, parts);
+    if (parts.size() == 1 && parts.front() == within) {
+      all.push_back(each);
+      continue;
+    }
+    changed = true;
+    if (parts.size() > 1)
+      joined.push_back(within->getSourceRange());
+    if (labeled != nullptr) {
+      for (clang::Stmt *&child : labeled->children())
+        if (child == within)
+          child = parts.front();
+      parts.front() = each;
+    }
+    llvm::append_range(all, parts);
+  }
+  changed = startInLoops(all, ast) || changed;
+  return !changed ? nullptr
+                  : clang::CompoundStmt::Create(
+                        ast, all, block.getStoredFPFeaturesOrDefault(),
+                        block.getLBracLoc(), block.getRBracLoc());
+}
+
+/// `while (n) next = n->next, free(n), n = next;`: with a block.
+static clang::Stmt *asBlock(clang::Stmt *statement,
+                            const clang::ASTContext &ast,
+                            std::vector<clang::SourceRange> &joined) {
+  std::vector<clang::Stmt *> all;
+  eachOf(statement, all);
+  if (all.size() < 2)
+    return nullptr;
+  // (A fix before it would need the braces.)
+  const clang::SourceLocation begin = statement->getBeginLoc();
+  joined.emplace_back(begin.isFileID() ? begin.getLocWithOffset(-1) : begin,
+                      statement->getEndLoc());
+  return clang::CompoundStmt::Create(ast, all, clang::FPOptionsOverride(),
+                                     begin, statement->getEndLoc());
+}
+
+/// `if (p) ; else f();` as `if (!p) f();`.
+static clang::Stmt *withNoElse(clang::Stmt *statement,
+                               const clang::ASTContext &ast) {
+  auto *branch = llvm::dyn_cast_or_null<clang::IfStmt>(statement);
+  if (branch == nullptr || branch->getElse() == nullptr ||
+      branch->getInit() != nullptr ||
+      branch->getConditionVariable() != nullptr ||
+      branch->getStatementKind() != clang::IfStatementKind::Ordinary)
+    return nullptr;
+  const auto *block = llvm::dyn_cast<clang::CompoundStmt>(branch->getThen());
+  if (!llvm::isa<clang::NullStmt>(branch->getThen()) &&
+      (block == nullptr || !block->body_empty()))
+    return nullptr;
+  clang::Expr *condition = clang::UnaryOperator::Create(
+      ast, branch->getCond(), clang::UO_LNot, ast.getLogicalOperationType(),
+      clang::VK_PRValue, clang::OK_Ordinary, branch->getCond()->getBeginLoc(),
+      /*CanOverflow=*/false, clang::FPOptionsOverride());
+  return clang::IfStmt::Create(ast, branch->getIfLoc(),
+                               clang::IfStatementKind::Ordinary, nullptr,
+                               nullptr, condition, branch->getLParenLoc(),
+                               branch->getRParenLoc(), branch->getElse());
+}
+
+/// Whether the statement or the expression `child` of `parent` is there for
+/// what it does, and nothing reads its value.
+static bool isOnlyDone(const clang::Stmt &parent, const clang::Stmt *child) {
+  if (const auto *loop = llvm::dyn_cast<clang::ForStmt>(&parent))
+    return child == loop->getInc() || child == loop->getInit() ||
+           child == loop->getBody();
+  if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(&parent))
+    return child == loop->getBody();
+  if (const auto *loop = llvm::dyn_cast<clang::DoStmt>(&parent))
+    return child == loop->getBody();
+  if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(&parent))
+    return child == branch->getThen() || child == branch->getElse();
+  if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(&parent))
+    return both->getOpcode() == clang::BO_Comma && child == both->getLHS();
+  return llvm::isa<clang::CompoundStmt, clang::LabelStmt, clang::SwitchCase>(
+      parent);
+}
+
+/// A conversion that the program writes, and that Clang would make without
+/// being told, as Clang writes that one: `free((void *)p)`.
+static clang::Stmt *asImplicit(clang::Stmt *argument,
+                               const clang::ASTContext &ast) {
+  auto *cast = llvm::dyn_cast_or_null<clang::CStyleCastExpr>(argument);
+  if (cast == nullptr || cast->getCastKind() != clang::CK_BitCast ||
+      !cast->getType()->isVoidPointerType())
+    return nullptr;
+  const clang::QualType from = cast->getSubExpr()->getType();
+  if (!from->isPointerType() || from->isFunctionPointerType() ||
+      !cast->getType()->getPointeeType().isAtLeastAsQualifiedAs(
+          from->getPointeeType(), ast))
+    return nullptr;
+  return clang::ImplicitCastExpr::Create(
+      ast, cast->getType(), clang::CK_BitCast, cast->getSubExpr(), nullptr,
+      clang::VK_PRValue, clang::FPOptionsOverride());
+}
+
 /// The operators of a condition with a temporary, `n && (v = next()).kind`, so
 /// that Clang's CFG has a way for each. (The statement is a scope that ends the
 /// temporary; not a `do`, whose condition is in none.)
@@ -77,18 +536,22 @@ static void dropCleanups(clang::Stmt *statement) {
 
 /// Takes the parentheses out below `statement`, `(a)->n` as `a->n`: two names
 /// of one place are then one, whichever macro wrote them.
-static void dropParentheses(clang::Stmt *statement) {
+static void dropParentheses(clang::Stmt *statement,
+                            const clang::ASTContext &ast,
+                            std::vector<clang::SourceRange> &joined) {
   if (statement == nullptr)
     return;
   if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(statement);
       list != nullptr && list->isSemanticForm() &&
       list->getSyntacticForm() != nullptr)
-    dropParentheses(list->getSyntacticForm());
+    dropParentheses(list->getSyntacticForm(), ast, joined);
   // (`a ?: b` names its first operand twice.)
   const bool keeps =
       llvm::isa<clang::BinaryConditionalOperator, clang::PseudoObjectExpr>(
           statement);
   dropCleanups(statement);
+  dropDereference(statement);
+  const bool call = llvm::isa<clang::CallExpr>(statement);
   if (auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement))
     for (clang::Decl *each : declared->decls())
       if (auto *variable = llvm::dyn_cast<clang::VarDecl>(each);
@@ -102,15 +565,51 @@ static void dropParentheses(clang::Stmt *statement) {
     if (!keeps)
       while (clang::Stmt *within = withoutEffect(child))
         child = within;
-    dropParentheses(child);
+    if (clang::Stmt *other = withNoElse(child, ast))
+      child = other;
+    const bool done = child != nullptr && isOnlyDone(*statement, child);
+    if (done) {
+      while (clang::Stmt *once = runOnce(child, ast))
+        child = once;
+      if (clang::Stmt *within = withoutVoid(child))
+        child = within;
+      if (clang::Stmt *step = asStep(child, ast))
+        child = step;
+    }
+    if (call)
+      if (clang::Stmt *made = asImplicit(child, ast))
+        child = made;
+    dropParentheses(child, ast, joined);
+    if (child == nullptr)
+      continue;
+    if (clang::Stmt *counted = asCounted(child, ast))
+      child = counted;
+    if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(child)) {
+      if (clang::Stmt *apart = eachApart(
+              *block, llvm::isa<clang::StmtExpr>(statement), ast, joined))
+        child = apart;
+    } else if (done &&
+               llvm::isa<clang::IfStmt, clang::WhileStmt, clang::DoStmt,
+                         clang::ForStmt>(statement) &&
+               (!llvm::isa<clang::ForStmt>(statement) ||
+                child == llvm::cast<clang::ForStmt>(statement)->getBody())) {
+      if (clang::Stmt *made = asBlock(child, ast, joined))
+        child = made;
+    }
   }
 }
 
-void dropParentheses(const clang::FunctionDecl &function) {
+void dropParentheses(clang::FunctionDecl &function,
+                     std::vector<clang::SourceRange> &joined) {
   const clang::ASTContext &ast = function.getASTContext();
-  if (!ast.getLangOpts().CPlusPlus && function.doesThisDeclarationHaveABody() &&
-      !ast.getSourceManager().isInSystemHeader(function.getLocation()))
-    dropParentheses(function.getBody());
+  if (ast.getLangOpts().CPlusPlus || !function.doesThisDeclarationHaveABody() ||
+      ast.getSourceManager().isInSystemHeader(function.getLocation()))
+    return;
+  dropParentheses(function.getBody(), ast, joined);
+  if (const auto *block =
+          llvm::dyn_cast_or_null<clang::CompoundStmt>(function.getBody()))
+    if (clang::Stmt *apart = eachApart(*block, /*valued=*/false, ast, joined))
+      function.setBody(apart);
 }
 
 /// The file `at` is in, and how far into it.
@@ -150,7 +649,8 @@ clang::CharSourceRange balanced(clang::CharSourceRange range,
     return range;
   unsigned begin = from;
   for (; closed > 0; --closed) {
-    const llvm::StringRef before = buffer.take_front(begin).rtrim();
+    // (Of `(*p).n`, which is read as `p->n`.)
+    const llvm::StringRef before = buffer.take_front(begin).rtrim(" \t\r\n*&");
     if (!before.ends_with("("))
       return range;
     begin = static_cast<unsigned>(before.size()) - 1;
@@ -167,6 +667,19 @@ clang::CharSourceRange balanced(clang::CharSourceRange range,
       sources.getComposedLoc(file, begin), sources.getComposedLoc(file, end));
 }
 
+/// `text` without the `(void)` that it ends with, if it does.
+static llvm::StringRef beforeVoid(llvm::StringRef text) {
+  llvm::StringRef left = text.rtrim();
+  const auto drop = [&left](llvm::StringRef token) {
+    if (!left.consume_back(token))
+      return false;
+    left = left.rtrim();
+    return true;
+  };
+  return drop(")") && drop("void") && left.ends_with("(") ? left.drop_back()
+                                                          : text;
+}
+
 clang::SourceLocation beforeParentheses(clang::SourceLocation at,
                                         const clang::SourceManager &sources) {
   if (at.isInvalid() || at.isMacroID())
@@ -174,7 +687,14 @@ clang::SourceLocation beforeParentheses(clang::SourceLocation at,
   const auto [buffer, offset] = bufferAt(at, sources);
   unsigned begin = offset;
   for (;;) {
-    const llvm::StringRef before = buffer.take_front(begin).rtrim();
+    llvm::StringRef before = buffer.take_front(begin).rtrim();
+    if (const llvm::StringRef cast = beforeVoid(before);
+        cast.size() < before.size()) {
+      begin = static_cast<unsigned>(cast.size());
+      continue;
+    }
+    // (Of `(*p).n = q;` too.)
+    before = before.rtrim(" \t\r\n*&");
     if (!before.ends_with("("))
       break;
     // (`if (`, `f(`.)

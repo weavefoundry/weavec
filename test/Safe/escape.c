@@ -35,8 +35,8 @@ WEAVEC_SAFE struct node *pass(struct node *n WEAVEC_LIFETIMEBOUND) {
 }
 
 WEAVEC_SAFE struct node *through(struct node *m) {
-  struct node *p = pass(m);
-  return p;                       // expected-error {{'m' is borrowed}}
+  struct node *p = pass(m);       // expected-error {{'m' is borrowed}}
+  return p;
 }
 
 WEAVEC_SAFE void forward(struct list *l, struct node *n) {
@@ -220,6 +220,6 @@ WEAVEC_SAFE struct view view_local(int which) {
     return view_of(b);            // expected-error {{the address of local 'b' cannot be returned: it is gone when 'view_local' returns}}
   if (which == 1)
     return which ? view_of("x") : view_of(b); // expected-error {{the address of local 'b' cannot be returned: it is gone when 'view_local' returns}}
-  struct view v = view_of(b);
-  return v;                       // expected-error {{'v' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be returned}}
+  struct view v = view_of(b);     // expected-error {{the address of local 'b' cannot be returned: it is gone when 'view_local' returns}}
+  return v;
 }

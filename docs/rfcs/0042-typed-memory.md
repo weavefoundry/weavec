@@ -1270,6 +1270,16 @@ bytes at <address>` (the destination is not named); its object line is
     followed. The pointers and the counts of such an object that the function
     stores by themselves are zeroed where it starts, unless each is stored
     before it can be read.
+50. **A count that is set under a test of its block (§3, `counted-pair`).** In a
+    struct that starts as zero the count may be set after other statements
+    (amendment 41), but only in the list of statements that started the struct:
+    `v->p = calloc(n, …); if (!v->p) return false; v->n = n;` was accepted, and
+    the same with `else { v->n = n; … }`, `if (v->p) v->n = n;`, or a struct
+    made in an outer block was an error. The rule looks in every list around the
+    assignment now. What makes it right is as before: a count of 0 is true of
+    any pointer, a use before the count is set is an error (amendment 45), and
+    the store of the count is compared with the block. Test:
+    `test/Safe/counted-pair-blocks.c`.
 
 ## Measured gates
 

@@ -45,7 +45,8 @@ void drop(struct node *WEAVEC_OWNED n) { free(n); }
 // FULL-LABEL: define {{.*}} @grow(
 // FULL-NOT: realloc_typed
 // FULL: call ptr @__weavec_rt_realloc_at(
-struct node *WEAVEC_OWNED grow(struct node *WEAVEC_OWNED nodes, size_t n) {
+struct node *WEAVEC_OWNED grow(struct node *WEAVEC_OWNED_IF(return != NULL) nodes,
+                               size_t n) {
   return realloc(nodes, n * sizeof *nodes);
 }
 

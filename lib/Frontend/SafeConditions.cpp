@@ -12,7 +12,8 @@
 /// `if (p)` say. Clang's CFG has a way for each operand of the latter only, so
 /// each condition is brought to that form once Clang has built it. What the
 /// program says of which way is likely is kept for the code that is made, and
-/// out of sight while the rules read.
+/// out of sight while the rules read. So is a local that is made for the
+/// statement right after it: `bool empty = l->n == 0; if (empty)`.
 ///
 //===----------------------------------------------------------------------===//
 
@@ -28,6 +29,7 @@
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/SourceManager.h"
 
+#include <algorithm>
 #include <array>
 
 namespace weavec::frontend {
@@ -60,9 +62,210 @@ public:
       walk(child);
   }
 
+  /// The locals below `slot` that the statement after them reads, once and
+  /// first.
+  // NOLINTNEXTLINE(misc-no-recursion): as deep as the program nests.
+  void findOnce(clang::Stmt *&slot, std::vector<BranchHints::Once> &once,
+                std::vector<BranchHints::Block> &blocks) {
+    if (slot == nullptr)
+      return;
+    for (clang::Stmt *&child : slot->children())
+      findOnce(child, once, blocks);
+    auto *block = llvm::dyn_cast<clang::CompoundStmt>(slot);
+    if (block == nullptr || block->size() < 2)
+      return;
+    // (The last first: `a = …; b = a; return b;`.)
+    clang::Stmt *const *const body = block->body_begin();
+    std::vector<unsigned> kept{block->size() - 1};
+    for (unsigned i = block->size() - 1; i-- > 0;) {
+      auto *declared = llvm::dyn_cast<clang::DeclStmt>(body[i]);
+      auto *local =
+          declared == nullptr || !declared->isSingleDecl()
+              ? nullptr
+              : llvm::dyn_cast<clang::VarDecl>(declared->getSingleDecl());
+      clang::Stmt *next = body[kept.back()];
+      std::optional<BranchHints::Once> found =
+          local != nullptr && isPlain(*local) ? readBy(*local, *next)
+                                              : std::nullopt;
+      if (!found) {
+        kept.push_back(i);
+        continue;
+      }
+      found->range = declared->getSourceRange();
+      found->reader =
+          clang::SourceRange(next->getBeginLoc(), found->read->getEndLoc());
+      once.push_back(*found);
+    }
+    if (kept.size() == block->size())
+      return;
+    std::ranges::reverse(kept);
+    std::vector<clang::Stmt *> rest;
+    rest.reserve(kept.size());
+    for (const unsigned each : kept)
+      rest.push_back(body[each]);
+    clang::CompoundStmt *without = clang::CompoundStmt::Create(
+        ast, rest, block->getStoredFPFeaturesOrDefault(), block->getLBracLoc(),
+        block->getRBracLoc());
+    blocks.push_back({.slot = &slot,
+                      .whole = block,
+                      .rest = without,
+                      .kept = std::move(kept)});
+    slot = without;
+  }
+
+  /// How often each local of the body is named.
+  llvm::DenseMap<const clang::ValueDecl *, unsigned> named;
+
 private:
   clang::ASTContext &ast;
   std::vector<BranchHints::Hint> &hints;
+
+  /// A local with a value that the program says nothing else of.
+  [[nodiscard]] bool isPlain(const clang::VarDecl &local) const {
+    const clang::QualType type = local.getType();
+    return local.hasLocalStorage() && local.hasInit() && !local.hasAttrs() &&
+           named.lookup(&local) == 1 &&
+           (type->isScalarType() ||
+            (type->isRecordType() &&
+             !llvm::isa<clang::InitListExpr>(local.getInit()))) &&
+           !type.isVolatileQualified() && !type->isAtomicType() &&
+           // (`__auto_type` has those of its value.)
+           (annotationsOf(type, ast).empty() ||
+            type->getContainedDeducedType() != nullptr) &&
+           !local.getInit()->containsErrors() &&
+           !local.getInit()->isInstantiationDependent();
+  }
+
+  /// Puts what `local` is given where `next` reads it, if that is the first
+  /// thing that it does.
+  std::optional<BranchHints::Once> readBy(clang::VarDecl &local,
+                                          clang::Stmt &next) const {
+    clang::Stmt **slot = nullptr;
+    bool condition = false;
+    const clang::Expr *first = nullptr;
+    if (const auto *leaves = llvm::dyn_cast<clang::ReturnStmt>(&next)) {
+      first = leaves->getRetValue();
+    } else if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(&next)) {
+      first = branch->getCond();
+      condition = true;
+    } else if (const auto *choice = llvm::dyn_cast<clang::SwitchStmt>(&next)) {
+      first = choice->getCond();
+    }
+    for (clang::Stmt *&child : next.children())
+      if (child != nullptr && child == first)
+        slot = &child;
+    if (slot == nullptr)
+      return std::nullopt;
+    // (An owner that is only tested is the local's, as an error says.)
+    if (local.getType()->isPointerType() &&
+        !(llvm::isa<clang::ReturnStmt>(next) &&
+          llvm::cast<clang::Expr>(*slot)->getType()->isPointerType()))
+      return std::nullopt;
+    // What is read where `p && …` and `p ? … : …` begin is a condition.
+    while (true) {
+      auto *e = llvm::cast<clang::Expr>(*slot);
+      clang::Stmt **within = nullptr;
+      if (auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e);
+          binary != nullptr && binary->isLogicalOp())
+        within = &*binary->child_begin();
+      else if (auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(e))
+        within = &*choice->child_begin();
+      if (within == nullptr)
+        break;
+      slot = within;
+      condition = true;
+    }
+    return putIn(local, slot, condition);
+  }
+
+  std::optional<BranchHints::Once>
+  putIn(clang::VarDecl &local, clang::Stmt **slot, bool condition) const {
+    // `c`, `!c`, `c == 0`: to what reads it.
+    clang::Stmt **const whole = slot;
+    bool no = false;
+    bool truthOnly = condition;
+    while (!isRead(**slot, local)) {
+      auto *e = llvm::cast<clang::Expr>(*slot);
+      if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
+          unary != nullptr && unary->getOpcode() == clang::UO_LNot) {
+        no = !no;
+      } else if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(e);
+                 binary != nullptr && binary->isComparisonOp()) {
+        const std::optional<bool> number = constant(*binary->getRHS());
+        if (!number || *number || !binary->isEqualityOp())
+          truthOnly = false;
+        else if (binary->getOpcode() == clang::BO_EQ)
+          no = !no;
+      } else if (!llvm::isa<clang::ImplicitCastExpr>(e)) {
+        return std::nullopt;
+      }
+      slot = &*e->child_begin();
+      if (*slot == nullptr || !llvm::isa<clang::Expr>(*slot))
+        return std::nullopt;
+    }
+    BranchHints::Once found;
+    found.local = &local;
+    clang::Expr *init = local.getInit();
+    clang::Expr *shaped = nullptr;
+    if (truthOnly && (local.getType()->isBooleanType() ||
+                      within(init)->isKnownToHaveBooleanValue())) {
+      Found changed;
+      shaped = truth(init, no, changed);
+      // (`bool c = p == q;`: with no conversion, where `c` is read.)
+      if (!changed.changed) {
+        shaped = within(init);
+        if (auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(shaped);
+            cast != nullptr &&
+            cast->getCastKind() == clang::CK_PointerToBoolean)
+          shaped = cast->getSubExpr();
+        slot = no ? slot : whole;
+        no = false;
+      } else {
+        slot = whole;
+      }
+    }
+    if (shaped == nullptr) {
+      found.value = new (ast)
+          clang::ParenExpr(init->getBeginLoc(), init->getEndLoc(), init);
+      local.setInit(found.value);
+      found.used = slot;
+      found.read = *slot;
+      *slot = init;
+      return found;
+    }
+    // (`bool none = !(a && b); if (none)`: the local has what the condition
+    // says, or the opposite.)
+    found.value = new (ast)
+        clang::ParenExpr(init->getBeginLoc(), init->getEndLoc(), shaped);
+    found.opposite = no;
+    clang::Expr *value = found.value;
+    if (no)
+      value = negation(*value);
+    else if (!shaped->isKnownToHaveBooleanValue())
+      value = negation(*negation(*value));
+    if (!clang::ASTContext::hasSameUnqualifiedType(value->getType(),
+                                                   local.getType()))
+      value = clang::ImplicitCastExpr::Create(
+          ast, local.getType().getUnqualifiedType(),
+          local.getType()->isBooleanType() ? clang::CK_IntegralToBoolean
+                                           : clang::CK_IntegralCast,
+          value, nullptr, clang::VK_PRValue, clang::FPOptionsOverride());
+    local.setInit(value);
+    found.used = slot;
+    found.read = *slot;
+    *slot = shaped;
+    return found;
+  }
+
+  /// `local`, as a value.
+  static bool isRead(const clang::Stmt &e, const clang::VarDecl &local) {
+    const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(&e);
+    const auto *name =
+        cast == nullptr || cast->getCastKind() != clang::CK_LValueToRValue
+            ? nullptr
+            : llvm::dyn_cast<clang::DeclRefExpr>(cast->getSubExpr());
+    return name != nullptr && name->getDecl() == &local;
+  }
 
   /// What is said of a condition besides its operands.
   struct Found {
@@ -186,7 +389,7 @@ private:
 
   /// What is true where `expression` is, or where it is not (`no`).
   // NOLINTNEXTLINE(misc-no-recursion): as deep as the program nests.
-  clang::Expr *truth(clang::Expr *expression, bool no, Found &found) {
+  clang::Expr *truth(clang::Expr *expression, bool no, Found &found) const {
     clang::Expr *e = within(expression);
     if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(e);
         unary != nullptr && unary->getOpcode() == clang::UO_LNot) {
@@ -197,7 +400,7 @@ private:
       const bool simple =
           !no && (binary == nullptr || !binary->isLogicalOp()) &&
           !llvm::isa<clang::UnaryOperator>(inner) && !isHint(*inner) &&
-          comparedWithZero(*inner) == nullptr;
+          comparedWithZero(*inner) == nullptr && !hasOpposite(*inner);
       if (simple)
         return found.changed ? asCondition(stripped(expression, e))
                              : expression;
@@ -214,6 +417,13 @@ private:
       found.changed = true;
       return truth(call->getArg(0), no, found);
     }
+    if (const auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(e))
+      if (const std::optional<bool> first = constant(*choice->getTrueExpr()),
+          second = constant(*choice->getFalseExpr());
+          first && second && *first != *second) {
+        found.changed = true;
+        return truth(choice->getCond(), no == *first, found);
+      }
     if (clang::Expr *compared = comparedWithZero(*e)) {
       found.changed = true;
       return truth(compared,
@@ -237,9 +447,29 @@ private:
           boolean(), clang::VK_PRValue, clang::OK_Ordinary,
           binary->getOperatorLoc(), clang::FPOptionsOverride());
     }
+    // (`!(a == b)` is `a != b`.)
+    if (no && hasOpposite(*e)) {
+      const auto *binary = llvm::cast<clang::BinaryOperator>(e);
+      return clang::BinaryOperator::Create(
+          ast, binary->getLHS(), binary->getRHS(),
+          clang::BinaryOperator::negateComparisonOp(binary->getOpcode()),
+          binary->getType(), clang::VK_PRValue, clang::OK_Ordinary,
+          binary->getOperatorLoc(), clang::FPOptionsOverride());
+    }
     clang::Expr *operand =
         found.changed || no ? asCondition(stripped(expression, e)) : expression;
     return no ? negation(*operand) : operand;
+  }
+
+  /// Whether `e` compares two values of which another comparison says the
+  /// opposite. (Two floating-point numbers may have no order.)
+  [[nodiscard]] static bool hasOpposite(const clang::Expr &e) {
+    const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(&e);
+    return binary != nullptr && binary->isComparisonOp() &&
+           binary->getOpcode() != clang::BO_Cmp && !binary->isTypeDependent() &&
+           !binary->isValueDependent() &&
+           (binary->getLHS()->getType()->isIntegralOrEnumerationType() ||
+            binary->getLHS()->getType()->isPointerType());
   }
 
   /// `expression`, if its type is one that a condition has, or else what is
@@ -249,6 +479,16 @@ private:
     return ast.getLangOpts().CPlusPlus && expression->getType()->isBooleanType()
                ? expression
                : inner;
+  }
+
+  /// Whether `e` is a number that the program writes, and not zero.
+  static std::optional<bool> constant(const clang::Expr &e) {
+    const clang::Expr *written = e.IgnoreParenImpCasts();
+    if (const auto *number = llvm::dyn_cast<clang::IntegerLiteral>(written))
+      return !number->getValue().isZero();
+    if (const auto *truth = llvm::dyn_cast<clang::CXXBoolLiteralExpr>(written))
+      return truth->getValue();
+    return std::nullopt;
   }
 
   static bool isHint(const clang::Expr &e) {
@@ -290,6 +530,30 @@ void BranchHints::take(const clang::FunctionDecl &function) {
     return;
   Shaper shaper(ast, hints);
   shaper.walk(function.getBody());
+  if (!ast.getLangOpts().CPlusPlus) {
+    forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+      if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(each))
+        ++shaper.named[name->getDecl()];
+    });
+    const auto settle = [&](clang::Stmt *body) {
+      if (body == function.getBody())
+        return;
+      // (The body's own block is the last.)
+      blocks.back().slot = nullptr;
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      blocks.back().function = const_cast<clang::FunctionDecl *>(&function);
+      blocks.back().function->setBody(body);
+    };
+    clang::Stmt *body = function.getBody();
+    const std::size_t before = late.size();
+    findLateValues(ast, body, late, blocks);
+    settle(body);
+    // (Its assignment does not read it.)
+    for (const Late &each : llvm::ArrayRef(late).drop_front(before))
+      --shaper.named[each.local];
+    shaper.findOnce(body, once, blocks);
+    settle(body);
+  }
   if (const auto *constructor =
           llvm::dyn_cast<clang::CXXConstructorDecl>(&function))
     for (const clang::CXXCtorInitializer *each : constructor->inits())
@@ -297,19 +561,79 @@ void BranchHints::take(const clang::FunctionDecl &function) {
 }
 
 void BranchHints::hide() {
-  if (depth++ == 0)
-    for (const Hint &hint : hints)
-      if (*hint.slot == hint.negated.whole)
-        *hint.slot = hint.negated.inner->getSubExpr();
+  if (depth++ != 0)
+    return;
+  for (const Hint &hint : hints)
+    if (*hint.slot == hint.negated.whole)
+      *hint.slot = hint.negated.inner->getSubExpr();
+  for (const Late &each : late)
+    each.local->setInit(each.assign->getRHS());
+  for (const Once &each : once)
+    *each.used = each.value->getSubExpr();
+  for (const Block &block : blocks) {
+    clang::Stmt **rest = block.rest->body_begin();
+    for (const unsigned each : block.kept) {
+      if (each != Block::Made)
+        *rest = block.whole->body_begin()[each];
+      ++rest;
+    }
+    if (block.slot != nullptr)
+      *block.slot = block.rest;
+    else
+      block.function->setBody(block.rest);
+  }
 }
 
 void BranchHints::show() {
-  if (--depth == 0)
-    for (const Hint &hint : hints)
-      if (auto *condition = llvm::dyn_cast<clang::Expr>(*hint.slot)) {
-        hint.negated.inner->setSubExpr(condition);
-        *hint.slot = hint.negated.whole;
-      }
+  if (--depth != 0)
+    return;
+  // (What the marks made of a statement or a value goes along.)
+  for (const Block &block : llvm::reverse(blocks)) {
+    clang::Stmt *const *rest = block.rest->body_begin();
+    for (const unsigned each : block.kept) {
+      if (each != Block::Made)
+        block.whole->body_begin()[each] = *rest;
+      ++rest;
+    }
+    if (block.slot != nullptr)
+      *block.slot = block.whole;
+    else
+      block.function->setBody(block.whole);
+  }
+  for (const Once &each : llvm::reverse(once)) {
+    each.value->setSubExpr(llvm::cast<clang::Expr>(*each.used));
+    *each.used = each.read;
+  }
+  for (const Late &each : late) {
+    each.assign->setRHS(each.local->getInit());
+    each.local->setInit(each.init);
+  }
+  for (const Hint &hint : hints)
+    if (auto *condition = llvm::dyn_cast<clang::Expr>(*hint.slot)) {
+      hint.negated.inner->setSubExpr(condition);
+      *hint.slot = hint.negated.whole;
+    }
+}
+
+std::vector<std::pair<clang::SourceRange, clang::SourceRange>>
+BranchHints::moved() const {
+  std::vector<std::pair<clang::SourceRange, clang::SourceRange>> ranges;
+  ranges.reserve(once.size());
+  for (const Once &each : once)
+    ranges.emplace_back(each.range, each.reader);
+  return ranges;
+}
+
+std::pair<const clang::VarDecl *, bool>
+BranchHints::localOf(const clang::Expr &e) const {
+  const auto found = llvm::find_if(once, [&](const Once &each) {
+    const auto *value = llvm::dyn_cast<clang::Expr>(*each.used);
+    return value != nullptr &&
+           value->IgnoreParenImpCasts() == e.IgnoreParenImpCasts();
+  });
+  if (depth == 0 || found == once.end())
+    return {nullptr, false};
+  return {found->local, found->opposite};
 }
 
 } // namespace weavec::frontend

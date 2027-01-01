@@ -1729,6 +1729,10 @@ void Replacements::findLast(const Parts &parts, const clang::ASTContext &ast) {
     };
     if (clang::MemberExpr *back = direct(pointer))
       return back;
+    // (`last = p->tail;`, after `p->tail = n->prev;`.)
+    if (const clang::VarDecl *local = variableRead(*pointer))
+      if (clang::Expr *first = savedIn(*local))
+        pointer = first;
     if (!llvm::isa<clang::MemberExpr>(pointer->IgnoreParenImpCasts()))
       return nullptr;
     for (const clang::BinaryOperator *assign : parts.assigns)
@@ -7394,6 +7398,18 @@ private:
             call->getDirectCallee()->isNoReturn());
   }
 
+  /// The statement list that `statement` is within.
+  const clang::CompoundStmt *blockAround(const clang::Stmt &statement) {
+    const clang::Stmt *each = &statement;
+    while (each != nullptr) {
+      const auto parents = ast.getParents(*each);
+      each = parents.empty() ? nullptr : parents[0].get<clang::Stmt>();
+      if (const auto *outer = llvm::dyn_cast_or_null<clang::CompoundStmt>(each))
+        return outer;
+    }
+    return nullptr;
+  }
+
   /// `counted-pair`: a count is assigned in the statement next to its
   /// pointer's, the second of the two calling nothing, or stepped by `++`,
   /// `--`, `+=`, `-=` or set to 0 alone (checked at run time).
@@ -7427,9 +7443,16 @@ private:
       if (block == nullptr)
         statement = label;
     }
-    if (block != nullptr && startsPair(*block, *member, assignment, pointers)) {
+    // (The struct may be started further out: `if (!v->p) return 0; else {
+    // v->n = n; … }`.)
+    const clang::CompoundStmt *started = nullptr;
+    for (const clang::CompoundStmt *around = blockAround(assignment);
+         around != nullptr && started == nullptr; around = blockAround(*around))
+      if (startsPair(*around, *member, assignment, pointers))
+        started = around;
+    if (started != nullptr) {
       if (const clang::MemberExpr *early =
-              usedBefore(*block, *member, assignment, pointers))
+              usedBefore(*started, *member, assignment, pointers))
         report(early->getExprLoc(), rule::CountedPair,
                "'" + early->getMemberDecl()->getNameAsString() +
                    "' is used before its count '" + count + "' is set",
@@ -10948,7 +10971,7 @@ public:
       describeBuiltin(*function);
       // RFC 0057 §3.1: before the code of any function that follows.
       adoptContract(*function);
-      dropParentheses(*function);
+      dropParentheses(*function, joined);
       hints.take(*function);
       inheritAnnotations(*function);
       // (Before the code of a function that calls it is made: what the marks
@@ -11062,6 +11085,11 @@ public:
     if (compiler.getDiagnostics().hasFatalErrorOccurred())
       return;
     const HiddenHints hidden(hints);
+    std::vector<std::pair<clang::SourceRange, clang::SourceRange>> untouched =
+        hints.moved();
+    for (const clang::SourceRange &each : joined)
+      untouched.emplace_back(each, each);
+    fixes().leave(std::move(untouched));
     if (ast.getLangOpts().CPlusPlus &&
         compiler.getDiagnostics().hasUncompilableErrorOccurred())
       dropUntyped(ast);
@@ -11210,6 +11238,7 @@ public:
     if (!safe.empty())
       listFields(records, ast);
     OwnerSummaries summaries;
+    summaries.hints = &hints;
     // RFC 0067: the calls first, for what they say of the parameters.
     ThreadKinds threads(ast);
     ThreadFacts facts;
@@ -11556,6 +11585,8 @@ private:
   clang::CompilerInstance &compiler;
   std::shared_ptr<SafeUnit> out;
   BranchHints hints;
+  /// The statements that are read as several.
+  std::vector<clang::SourceRange> joined;
   bool unitSafe;
   /// RFC 0047, amendment 25: the number of the lambda met last.
   unsigned lastLambda = 0;

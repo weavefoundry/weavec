@@ -342,12 +342,18 @@ static std::optional<bool> zeroWhere(const clang::Expr *value,
   int against = 0;
   if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(value);
       binary != nullptr && binary->isComparisonOp()) {
-    const std::optional<int> number = smallConstant(binary->getRHS(), ast);
+    const clang::Expr *compared = binary->getLHS();
+    std::optional<int> number = smallConstant(binary->getRHS(), ast);
+    op = binary->getOpcode();
+    if (!number) {
+      compared = binary->getRHS();
+      number = smallConstant(binary->getLHS(), ast);
+      op = clang::BinaryOperator::reverseComparisonOp(op);
+    }
     if (!number)
       return std::nullopt;
     against = *number;
-    op = binary->getOpcode();
-    count = binary->getLHS()->IgnoreParenImpCasts();
+    count = compared->IgnoreParenImpCasts();
   }
   // (The value of `c->refs--` is one more than what is left.)
   int more = 0;

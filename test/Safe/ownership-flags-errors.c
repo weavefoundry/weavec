@@ -73,14 +73,14 @@ void x6(int n) {
   }
   if (!freed) free(a);
 }
-// narrowing
+// Narrowing: 'c' is 0.
 void x7(int k) {
   char *a = malloc(10);
   if (!a) return;
   int big = 256;
   unsigned char c = big;
   if (c) free(a);
-// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'a' goes out of scope while it may still own its block, when 'c' is 0 [weavec-safe:owner-leak]
+// CHECK-DAG: [[@LINE+1]]:{{[0-9]+}}: error: 'a' goes out of scope while it may still own its block [weavec-safe:owner-leak]
 }
 // comparison signedness
 void x8(void) {

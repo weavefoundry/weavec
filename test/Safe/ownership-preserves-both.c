@@ -61,9 +61,9 @@ bool b2(struct stack *WEAVEC_PRESERVES st, struct nif *WEAVEC_PRESERVES n) {
   struct nif *rest = x->next;
   struct nif *also = n->next;
   n->next = NULL;
-// expected-error@+1 {{WEAVEC_PRESERVES says that a caller may give 'b2' as 'n' what 'st' owns, and then 'x' points into what 'n->next' owned before it was replaced [weavec-safe:owner-path]}}
   x->next = NULL;
   st->spare = also;
+// expected-error@+1 {{WEAVEC_PRESERVES says that a caller may give 'b2' as 'n' what 'st' owns, and then 'rest' points into what 'n->next' owned before it was replaced [weavec-safe:owner-path]}}
   st->nifs = rest;
   x->next = NULL;
   struct nif **at = &st->nifs;

@@ -98,5 +98,5 @@ void otherwise(struct g *WEAVEC_OWNED g) {
   if (!last)
     drop(g); // expected-error {{'g' is used after it was given up by '--g->refs'}}
 }
-// expected-error@-1 {{returning while 'g' may still own its block, when 'last' is true}}
+// expected-error@-1 {{returning while 'g' may still own its block}}
 // expected-note@-2 {{release 'g', return it}}

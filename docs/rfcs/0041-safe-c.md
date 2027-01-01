@@ -1401,6 +1401,31 @@ They override the body.
     says is likely is kept: what says it is put back around the condition when
     the code is made, and is out of sight while the rules read. Tests:
     `test/Safe/conditions.c`, `cxx-conditions.cpp`, `test/Guards/conditions.c`.
+50. **One spelling.** The same function may be written in many ways, and the
+    rules, which look for the shapes that programs have, knew some of them: a
+    program in the style of C89 (`T *p; … p = e;`), a `while` that counts, a
+    loop that steps with `i = i + 1`, `a = b, c = d;`, a release in the `else`
+    of an empty `if` had false errors where the usual form had none. The rules
+    now read a C function in one form: `SafeSpelling.cpp` writes the tree anew
+    once Clang has built it (`(*p).n` as `p->n`; `(void)(p->n = q);` and
+    `f((void *)p)` without the cast; `i = i + 1` and `i += 1`, whose value
+    nothing reads, as `i++`; each assignment of a comma's and the statements of
+    a block that declares nothing but numbers as statements of their own; what
+    `do { … } while (0)` runs in its place; `if (p) ; else f();` as `if (!p)
+    f();`; and `i = 0; while (i < n) { …; i++; }` as the `for` that it is, where
+    no `continue` skips the step), which the program does not notice: the same
+    things run in the same order. Conditions, which amendment 49 already writes
+    in one form, read `!(a == b)` as `a != b` and `c ? 1 : 0` as `c`. Two more
+    forms are only read so, and are put back when the code is made
+    (`BranchHints`): a local that is used once, in the statement after the one
+    that makes it (`bool last = --n->refs == 0; if (last)`), stands where it is
+    used (`BranchHints::Once`; not a pointer that a condition tests); and a
+    local that gets its first value by an assignment that every use follows is
+    declared there, with that value (`SafeLateValues.cpp`, `BranchHints::Late`).
+    An error names the local that the program has (`BranchHints::localOf`), and
+    a fix is not written where it would need braces that the source lacks
+    (`FixPlanner::leave`). Tests: `test/Safe/spellings.c`, `late-values.c`,
+    `spellings-errors.c`, `test/Guards/spellings.c`.
 
 ## Measured gates
 

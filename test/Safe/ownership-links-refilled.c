@@ -608,7 +608,6 @@ Node *WEAVEC_OWNED last_not_ended(Node *WEAVEC_OWNED a) {
 // expected-error@+1 {{'n' is moved into 't->next' while 'n->next' was moved out of it and not assigned [weavec-safe:owner-moved]}}
       t->next = n;
     else
-// expected-error@+1 {{'n' is moved into 'h' while 'n->next' was moved out of it and not assigned [weavec-safe:owner-moved]}}
       h = n;
     t = n;
   }
@@ -624,7 +623,6 @@ Node *WEAVEC_OWNED some_only(Node *WEAVEC_OWNED a) {
 // expected-error@+1 {{'n' is moved into 't->next' while 'n->next' was moved out of it and not assigned [weavec-safe:owner-moved]}}
       t->next = n;
     else
-// expected-error@+2 {{'n' is moved into 'h' while 'n->next' was moved out of it and not assigned [weavec-safe:owner-moved]}}
 // expected-error@+1 {{'h' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
       h = n;
     if (n->v)

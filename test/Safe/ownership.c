@@ -127,8 +127,8 @@ int classic(char *WEAVEC_OWNED p) {
 }
 
 char *notOwnedResult(void) {
-  char *p = malloc(4);
-  return p; // expected-error {{'p' owns a block and 'notOwnedResult' does not return an owner [weavec-safe:owner-leak]}}
+  char *p = malloc(4); // expected-error {{the result of 'malloc' owns a block and 'notOwnedResult' does not return an owner [weavec-safe:owner-leak]}}
+  return p;
 }
 
 int lines(FILE *f) {

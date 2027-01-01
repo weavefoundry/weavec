@@ -11,8 +11,8 @@
 // RUN: not --crash %t2 c 2>&1 | FileCheck %s
 // RUN: not --crash %t2 i 2>&1 | FileCheck %s
 // RIGHT: 15
-// CHECK: weavec: bounds-conversion at {{.*}}counted-pair-between.c:{{.*}} needs
-// 208 bytes CHECK-NOT: no stop
+// CHECK: weavec: bounds-conversion at {{.*}}counted-pair-between.c:{{.*}} needs 208 bytes
+// CHECK-NOT: no stop
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

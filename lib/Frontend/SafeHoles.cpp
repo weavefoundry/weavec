@@ -477,8 +477,15 @@ private:
     const clang::VarDecl *at = pointed(target);
     const clang::VarDecl *behind = base == nullptr ? nullptr : named(base);
     const bool node = isNode(state, value);
-    if (!node && !isNull(value) && !keepsAway(state, value))
-      return Next::Lost;
+    if (!node && !isNull(value) && !keepsAway(state, value)) {
+      // (`node->parent = up;`: whatever `up` leads to, its value is stored in
+      // no link, and nothing here reads one through it.)
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(strip(target));
+      if (named(value) == nullptr || member == nullptr || base != nullptr ||
+          named(member->getBase()) == nullptr)
+        return Next::Lost;
+      state.shown = true;
+    }
     if (!loads(target->getType()))
       return keepsAway(state, target) ? Next::Goes : Next::Lost;
     // (Whatever led to the node through a place may lead elsewhere now.)
