@@ -85,6 +85,6 @@ void j(std::vector<std::unique_ptr<Row>> &v) { const Row *worst = v[0].get(); st
 void j2(std::vector<std::unique_ptr<Row>> &v) { const Row *worst = v[0].get(); std::erase_if(v, [&](const auto &p) { return p->score == worst->score; }); } // expected-error {{'worst' points into 'v', which 'erase_if' changes while it reads 'worst' [weavec-safe:call-alias]}}
 void k(std::vector<Row> &v) { const auto it = std::ranges::max_element(v, {}, &Row::score); std::iter_swap(v.begin(), it); }
 void m(std::vector<std::string> &v, const std::string &s) { std::ranges::replace(v, s, std::string()); std::ranges::fill(v, s); }
-void n(std::vector<std::string> &v, std::vector<std::string> &w) { std::ranges::set_union(v, w, std::back_inserter(w)); }
+void n(std::vector<std::string> &v, std::vector<std::string> &w) { std::ranges::set_union(v, w, std::back_inserter(w)); } // expected-error {{'w' is read while 'operator()' adds to the container that it is in [weavec-safe:call-alias]}}
 void o(std::vector<Row> &v, std::vector<std::string> &names) { std::ranges::transform(v, std::back_inserter(names), &Row::name); std::ranges::copy(names | std::views::take(2), names.begin()); }
 }

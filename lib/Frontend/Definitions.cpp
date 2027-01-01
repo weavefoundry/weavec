@@ -57,6 +57,10 @@
 //   V  a global that other units can name, which the unit may change while a
 //      thread runs, unseen: the place, and how (the description)
 //
+//   O  RFC 0068, amendment 14: a C++ class that the unit only declares, as
+//      WEAVEC_ALIASED: the place. The T of its definition says `aliased` in
+//      `users`
+//
 // `key` is a hash of the kind and the name, `hash` of what the units must
 // agree on. Records follow one another with nothing between them (an ELF
 // partial link, `ld -r`, joins its objects'). The record is in a section
@@ -151,6 +155,19 @@ annotationText(clang::QualType type, const clang::ASTContext &ast,
   return llvm::join(each, "");
 }
 
+/// Objects of the class are referred to (WEAVEC_ALIASED, RFC 0068), by what it
+/// says or one of its bases does.
+// NOLINTNEXTLINE(misc-no-recursion)
+static bool isAliased(const clang::CXXRecordDecl *record) {
+  return record != nullptr &&
+         (hasAnnotateAttr(*record->getMostRecentDecl(), AliasedAnnotation) ||
+          (record->hasDefinition() &&
+           llvm::any_of(
+               record->bases(), [](const clang::CXXBaseSpecifier &base) {
+                 return isAliased(base.getType()->getAsCXXRecordDecl());
+               })));
+}
+
 /// The WeaveC annotations a declaration carries as attributes, but those
 /// that say whether its own code is safe (a declaration and its definition
 /// may differ in them).
@@ -225,6 +242,23 @@ public:
   }
 
   bool VisitTagDecl(clang::TagDecl *tag) {
+    if (const auto *named = llvm::dyn_cast<clang::CXXRecordDecl>(tag);
+        named != nullptr && !named->hasDefinition() &&
+        named->isExternallyVisible() && !named->isDependentContext() &&
+        named->getIdentifier() != nullptr &&
+        named->getDescribedClassTemplate() == nullptr &&
+        !llvm::isa<clang::ClassTemplateSpecializationDecl>(named) &&
+        isAliased(named)) {
+      std::string name = named->getQualifiedNameAsString();
+      if (seen.insert("O" + name).second)
+        add({.kind = 'O',
+             .name = std::move(name),
+             .hash = 0,
+             .place = placeOf(named->getLocation()),
+             .description = {},
+             .users = {}});
+      return true;
+    }
     if (!tag->isThisDeclarationADefinition() || tag->isInvalidDecl() ||
         tag->isDependentContext() || tag->getIdentifier() == nullptr ||
         llvm::isa<clang::ClassTemplateSpecializationDecl>(tag))
@@ -670,7 +704,12 @@ private:
             .hash = llvm::xxh3_64bits(text),
             .place = placeOf(tag.getLocation()),
             .description = description,
-            .users = {}};
+            .users = {},
+            .usersText =
+                kind == 'T' &&
+                        isAliased(llvm::dyn_cast<clang::CXXRecordDecl>(&tag))
+                    ? "aliased"
+                    : ""};
   }
 
   /// A type as the source says it, with WeaveC's macros where Clang prints
@@ -1130,6 +1169,10 @@ static void checkDerivedClasses(const std::vector<Records> &each,
                                 llvm::ArrayRef<llvm::StringRef> names,
                                 DefinitionsCompared &found,
                                 std::vector<LinkError> &errors);
+static void checkNamedAliased(const std::vector<Records> &each,
+                              llvm::ArrayRef<llvm::StringRef> names,
+                              DefinitionsCompared &found,
+                              std::vector<LinkError> &errors);
 static void compareEntry(
     const Recorded &entry, llvm::ArrayRef<const Recorded *> seen,
     llvm::DenseMap<std::uint64_t, llvm::SmallVector<const Recorded *, 2>> &more,
@@ -1482,7 +1525,47 @@ static DefinitionsCompared compareRecords(std::vector<Records> &each,
   checkThreadMembers(each, names, found, errors);
   checkSent(each, names, found, errors);
   checkDerivedClasses(each, names, found, errors);
+  checkNamedAliased(each, names, found, errors);
   return found;
+}
+
+/// RFC 0068, amendment 14: a class that a unit only declares, as
+/// WEAVEC_ALIASED, is one where it is defined.
+static void checkNamedAliased(const std::vector<Records> &each,
+                              llvm::ArrayRef<llvm::StringRef> names,
+                              DefinitionsCompared &found,
+                              std::vector<LinkError> &errors) {
+  std::map<std::string, const Recorded *> declared;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries)
+      if (entry.kind == 'O')
+        declared.try_emplace(entry.text(entry.name).str(), &entry);
+  if (declared.empty())
+    return;
+  for (const Records &one : each)
+    for (const Recorded &entry : one.entries) {
+      if (entry.kind != 'T' || entry.text(entry.users) == "aliased")
+        continue;
+      const auto use = declared.find(entry.text(entry.name).str());
+      if (use == declared.end())
+        continue;
+      const Recorded &says = *use->second;
+      ++found.mismatches;
+      errors.push_back(
+          {.rule = "definition-mismatch",
+           .input = names[says.from].str(),
+           .message = "'" + use->first +
+                      "' is declared WEAVEC_ALIASED, and its definition does "
+                      "not say so",
+           .notes = {{.place = says.text(says.place).str(),
+                      .message = "declared here",
+                      .input = names[says.from].str()},
+                     {.place = entry.text(entry.place).str(),
+                      .message = "defined here: write WEAVEC_ALIASED before "
+                                 "its name, or remove it from the declaration",
+                      .input = names[entry.from].str()}}});
+      declared.erase(use);
+    }
 }
 
 /// RFC 0067 amendment 23: a member of a struct in a header that one unit reads

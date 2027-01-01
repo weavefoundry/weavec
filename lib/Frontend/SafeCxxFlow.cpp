@@ -719,6 +719,9 @@ struct CalleeFacts {
   DeclMap<const clang::FunctionDecl *,
           llvm::SmallPtrSet<const clang::LambdaExpr *, 4>>
       calledHere;
+  /// RFC 0046, amendment 71: the lambdas that the library reads elements with,
+  /// and whose results it only compares.
+  llvm::SmallPtrSet<const clang::LambdaExpr *, 4> projections;
   DeclMap<const clang::FunctionDecl *, MemberFacts> of;
   /// The bodies being read, one for the sake of another. A function that
   /// reaches itself is read with what is known of it so far (nothing, at
@@ -3580,6 +3583,13 @@ private:
         if (type->isPointerType() && kinds.refersToAliased(type))
           for (Loan &loan : named.loans)
             loan.whole = true;
+        // (Amendment 14: nor does a struct of such borrow from one:
+        // `[ref = node.ref()]`.)
+        else if (type->isRecordType() && !kinds.pureView(type) &&
+                 kinds.refersToAliased(type))
+          llvm::erase_if(named.loans, [&](const Loan &loan) {
+            return loan.depth > 0 && !localRoot(loan.root);
+          });
         value.add(named);
       } else if (kinds.holdsErased(capture.getCapturedVar()->getType())) {
         // (A struct with a callable: what that one captured.)
@@ -4549,7 +4559,8 @@ private:
           constructs ? type->getAsCXXRecordDecl() : nullptr;
       if (!marked && !names &&
           (!constructs || (made != nullptr && isLibrary(*made))) &&
-          onlyPolymorphic(type) && leadsToHolders(given)) {
+          onlyPolymorphic(type) && leadsToHolders(given) &&
+          !refersAlone(madeObject(call, type, constructs), given)) {
         value.add(heldFrom(flow, argument.expression));
         continue;
       }
@@ -4928,7 +4939,10 @@ private:
            (kinds.namesWhole(made, taken) ||
             (!argument.parameter->hasAttr<clang::LifetimeBoundAttr>() &&
              !kinds.madeBorrowing(*made->getAsCXXRecordDecl(), taken) &&
-             kinds.showsWhole(made, taken)));
+             (kinds.showsWhole(made, taken) ||
+              // (RFC 0068, amendment 14.)
+              (kinds.refersToAliased(ast.getLValueReferenceType(taken)) &&
+               !kinds.namesInside(made, taken)))));
   }
 
   /// The type of the object that `call`, whose result is of `type`, makes:
@@ -5438,6 +5452,14 @@ private:
     return type;
   }
 
+  /// `root` is an object of an aliased class, or a pointer to one.
+  [[nodiscard]] bool namesAliased(const Root &root) const {
+    clang::QualType type = rootType(root);
+    if (!type.isNull() && type->isPointerType())
+      type = type->getPointeeType();
+    return !type.isNull() && CxxKinds::aliased(type->getAsCXXRecordDecl());
+  }
+
   /// RFC 0052 §6: a call of the library's function object, an empty class
   /// whose `operator()` stands for a function (`std::views::all`).
   [[nodiscard]] static bool functionObject(const Call &call) {
@@ -5723,6 +5745,22 @@ private:
     if (!expression->isGLValue())
       return kinds.tracked(given) ? points(flow, expression) : Value{};
     Value value;
+    // RFC 0068, amendment 14: an object that a constructor makes says that it
+    // keeps nothing of the argument, or can only keep a reference to it.
+    const clang::QualType product = madeObject(call, type, constructs);
+    bool refersOnly = false;
+    if (!product.isNull() && product->getAsCXXRecordDecl() != nullptr &&
+        CxxKinds::aliased(given->getAsCXXRecordDecl())) {
+      if (kinds.madeLends(
+              product,
+              static_cast<unsigned>(&argument - call.arguments.begin()),
+              static_cast<unsigned>(call.arguments.size())))
+        return value;
+      refersOnly =
+          !isLibrary(*product->getAsCXXRecordDecl()) &&
+          !(call.arguments.size() == 1 && CxxKinds::related(given, product)) &&
+          kinds.namesOnlyAliased(product, given);
+    }
     // What an algorithm finds in a view of a range is in the range.
     if (kinds.tracked(given) && !constructs && rangeView(given) &&
         !rangeView(type))
@@ -5759,7 +5797,9 @@ private:
     // it points to, copies it (a `std::string` made from a
     // `std::string_view`). (What a smart pointer to a base points to, its
     // type does not say.)
-    if (kinds.tracked(given)) {
+    if (refersOnly) {
+      // (Nor a borrow of what the object refers to: amendment 14.)
+    } else if (kinds.tracked(given)) {
       const clang::CXXRecordDecl *made =
           names ? nullptr : type->getAsCXXRecordDecl();
       if (made == nullptr || copies || erases ||
@@ -5811,7 +5851,14 @@ private:
       // them itself: a span of one points into it.)
       const clang::CXXRecordDecl *made = type->getAsCXXRecordDecl();
       Value named = object(flow, expression);
-      if (onlyRefersToAliased(type, given))
+      if (refersOnly)
+        llvm::erase_if(named.loans,
+                       [](const Loan &loan) { return loan.root.beyond; });
+      // (Amendment 14: an object that is made here is of just its class.)
+      if (onlyRefersToAliased(type, given) ||
+          ((constructs || standardFunction(call, "makes")) &&
+           kinds.refersToAliased(ast.getLValueReferenceType(given)) &&
+           !kinds.namesInside(madeObject(call, type, constructs), given)))
         llvm::erase_if(named.loans, [&](const Loan &loan) {
           return loan.depth > 0 && !localRoot(loan.root);
         });
@@ -5866,6 +5913,15 @@ private:
       return true;
     const std::optional<MemberFacts> facts = factsOf(constructor);
     return facts.has_value() && !facts->hides && facts->storedParts.empty();
+  }
+
+  /// RFC 0068, amendment 14: `made`, an object of just that class, shows that
+  /// it can keep the address of the object of an aliased class that it is
+  /// given, of type `given`, and nothing else of it.
+  [[nodiscard]] bool refersAlone(clang::QualType made, clang::QualType given) {
+    given = given.getNonReferenceType();
+    return !made.isNull() && CxxKinds::aliased(given->getAsCXXRecordDecl()) &&
+           kinds.namesOnlyAliased(made, given);
   }
 
   /// RFC 0068 amendment 2: what is made (`type`, or what the `std::unique_ptr`
@@ -6384,6 +6440,8 @@ private:
                   llvm::dyn_cast<clang::VarDecl>(use->getDecl()))
             ++called[variable->getCanonicalDecl()];
       }
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(in))
+        noteProjection(*call);
       if (const auto *use = llvm::dyn_cast<clang::DeclRefExpr>(in))
         if (const auto *variable =
                 llvm::dyn_cast<clang::VarDecl>(use->getDecl()))
@@ -6931,15 +6989,17 @@ private:
     // (One that a `std::unique_ptr`, which is moved, held is a reference then.)
     if (why == End::Why::Moved)
       for (auto &[variable, borrow] : flow.borrows)
-        if (borrow.end.why == End::Why::None &&
-            kinds.refersToAliased(typeOf(*variable)))
-          llvm::erase_if(borrow.loans, [&](const Loan &loan) {
+        if (borrow.end.why == End::Why::None)
+          // (Amendment 14: nor one that what this one keeps captured.)
+          llvm::erase_if(borrow.loans, [&, of = variable](const Loan &loan) {
+            const bool refers = kinds.refersToAliased(typeOf(*of));
             const bool held =
+                (refers || loan.whole) &&
                 llvm::any_of(objects.loans, [&](const Loan &object) {
                   return loan.root.overlaps(object.root) &&
                          loan.apartBelow(object.depth, 1);
                 });
-            borrow.reference = borrow.reference || held;
+            borrow.reference = borrow.reference || (held && refers);
             return held;
           });
     // (Nor does the end of what an owner of such objects was taken from.)
@@ -6989,7 +7049,8 @@ private:
       if (borrow.end.why != End::Why::None ||
           (leaves && llvm::none_of(borrow.loans, ofItself)) ||
           ((stays || (change && ownsApart(typeOf(*variable)))) &&
-           kinds.refersToAliased(typeOf(*variable)) &&
+           (kinds.refersToAliased(typeOf(*variable)) ||
+            (stays && capturesAliased(typeOf(*variable)))) &&
            llvm::none_of(borrow.loans,
                          [](const Loan &loan) { return loan.aside; })) ||
           (only && !only(*variable)) ||
@@ -6997,8 +7058,9 @@ private:
         continue;
       Value names{.loans = borrow.loans, .through = {}};
       // (A reference to an object names it, whatever the object refers to.)
-      if (change && CxxKinds::pointerLike(typeOf(*variable)) &&
-          refersOn(typeOf(*variable)))
+      if (change && ((CxxKinds::pointerLike(typeOf(*variable)) &&
+                      refersOn(typeOf(*variable))) ||
+                     onlyNamesObjects(typeOf(*variable))))
         onlyWhole(names);
       const Loans of = change ? withJoined(names.loans) : names.loans;
       const bool turned = change && onlyOtherTurns(objects.loans, of);
@@ -7970,13 +8032,12 @@ private:
           !argument.parameter->getType()->isReferenceType() &&
           kinds.pureView(argument.parameter->getType()) &&
           !CxxKinds::anyCallable(argument.parameter->getType()))
-        return "keep the object it points into alive as long, or, if " +
-               called(call.callee) +
+        return "if " + called(call.callee) +
                " keeps nothing of it, declare its parameter "
                "'" +
                shownType(argument.parameter->getType(), ast) +
                " WEAVEC_BORROWED " + argument.parameter->getNameAsString() +
-               "'";
+               "'; else keep the object it points into alive as long";
     return {};
   }
 
@@ -8007,7 +8068,11 @@ private:
       // by a constructor, whose callers read the class.)
       if (!loan.root.beyond && !llvm::isa<clang::CXXConstructorDecl>(function))
         continue;
-      if (parameter->getType()->isReferenceType() && lentForCall(*parameter)) {
+      // (Of an aliased class, its address is the rule of kept addresses' to
+      // ask for: RFC 0068, amendment 14.)
+      if (parameter->getType()->isReferenceType() &&
+          (lentForCall(*parameter) ||
+           (loan.depth != 0 && !loan.root.beyond && lentBy(function, index)))) {
         errorLent(at, loan, "is kept here");
         continue;
       }
@@ -8425,7 +8490,11 @@ private:
         given.add(placed(object, part));
     // (Amendment 221: that a polymorphic object or a callable in `into` holds
     // some of this object is an error where it is stored.)
-    else if (!onlyPolymorphic(into) && couldName(into, objectType(call)))
+    // (RFC 0068, amendment 14: nor that an object of an aliased class does, if
+    // all that it shows is a place for the addresses of such objects.)
+    else if (!onlyPolymorphic(into) && couldName(into, objectType(call)) &&
+             (!CxxKinds::aliased(into->getAsCXXRecordDecl()) ||
+              kinds.namesInside(into, objectType(call))))
       given.add(object.inside());
     return given;
   }
@@ -9879,6 +9948,11 @@ private:
     if (onlyReads(argument.expression->getType()) || givenConst(argument))
       for (Loan &loan : value.loans)
         loan.reads = true;
+    // (RFC 0068, amendment 14: what keeps it may not show it.)
+    if (into != nullptr && !argument.expression->isGLValue() &&
+        kinds.refersToAliased(argument.expression->getType()))
+      for (Loan &loan : value.loans)
+        loan.whole = true;
     // Amendment 98: `readers.emplace_back(table)`.
     if (const clang::QualType given = argument.expression->getType();
         into != nullptr && into->object != nullptr && into->callee != nullptr &&
@@ -12423,7 +12497,7 @@ private:
     const auto *record =
         llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
             into->getAsCXXRecordDecl());
-    return (into->isPointerType() ||
+    return (loan.whole || into->isPointerType() ||
             (record != nullptr && isLibrary(*record) &&
              llvm::any_of(CxxKinds::typeArguments(*record),
                           [](clang::QualType each) {
@@ -12504,7 +12578,37 @@ private:
                CxxKinds::pointerLike(into->getType());
       });
     };
+    // RFC 0068, amendment 14: in a member of a class derived from the one that
+    // the parameter names.
+    const auto hiddenPlace = [&](const clang::CXXMethodDecl *of) {
+      return viewTarget && !into.isNull() && kinds.pureView(into) &&
+             llvm::any_of(target.loans, [&](const Loan &loan) {
+               const auto *held = llvm::dyn_cast_or_null<clang::ParmVarDecl>(
+                   loan.root.variable());
+               if (held == nullptr || !ownLocal(*held) ||
+                   !CxxKinds::pointerLike(held->getType()))
+                 return false;
+               const clang::QualType type = held->getType()->getPointeeType();
+               return kinds.hidesPlace(type, into) ||
+                      (of != nullptr && kinds.polymorphicHolder(type) &&
+                       CxxKinds::aliased(type->getAsCXXRecordDecl()) &&
+                       !kinds.namesInside(
+                           type, ast.getCanonicalTagType(of->getParent())));
+             });
+    };
+    // (RFC 0068 §2: the whole of an aliased object, where such references go.)
+    const auto wholeAliased = [&](const Loan &loan) {
+      const auto *held =
+          llvm::dyn_cast_or_null<clang::ParmVarDecl>(loan.root.variable());
+      return held != nullptr && loan.depth == 0 && !loan.deeper &&
+             !loan.root.beyond && CxxKinds::pointerLike(held->getType()) &&
+             kinds.refersToAliased(ast.getLValueReferenceType(
+                 held->getType()->getPointeeType())) &&
+             !into.isNull() && !kinds.pureView(into);
+    };
     for (const Loan &loan : source.loans) {
+      if (wholeAliased(loan))
+        continue;
       if (keptTask(loan, into, toThis, at, where))
         return;
       if (loan.root.kind == RootKind::Guard) {
@@ -12609,7 +12713,10 @@ private:
         error(at, rule::Escape,
               where + " would keep a borrow of the parameter " +
                   nameOf(loan.root) + ", which its type does not show",
-              at, "store a copy that owns its data, or " + say);
+              at,
+              fix.empty() || CxxKinds::anyCallable(into)
+                  ? "store a copy that owns its data, or " + say
+                  : fix + ": store a copy that owns its data, or " + say);
         return;
       }
       // Amendment 221: of this object, in one of several types that a
@@ -12625,7 +12732,8 @@ private:
             (loan.root.field == nullptr ||
              loan.root.field->getType()->isReferenceType() ||
              !onlyPointers(loan.root.field->getType())))) &&
-          intoParameter(nullptr) && !into.isNull() && onlyPolymorphic(into) &&
+          intoParameter(nullptr) && !into.isNull() &&
+          (onlyPolymorphic(into) || hiddenPlace(method)) &&
           (method->isVirtual() || !showsBody(*method))) {
         if (emit && loan.root.beyond)
           kinds.want(at, {.kind = Want::Kind::Escapes,
@@ -12670,7 +12778,7 @@ private:
       // Amendment 126: the same for what another parameter refers to: the
       // caller holds what is marked, and nothing else.
       if (parameter != nullptr && ownLocal(*parameter) && !into.isNull() &&
-          (onlyPolymorphic(into) ||
+          (onlyPolymorphic(into) || hiddenPlace(nullptr) ||
            (kinds.holdsErased(into) &&
             (kinds.erased(into) || !kinds.tracked(into)))) &&
           !takenByValue(parameter) && intoParameter(parameter) &&
@@ -16882,6 +16990,16 @@ private:
     return nullptr;
   }
 
+  /// RFC 0068, amendment 14: what the lambdas that `given` may be captured is
+  /// theirs, or a reference to an object of an aliased class.
+  [[nodiscard]] bool capturesWhole(const clang::Expr *given) {
+    const auto lambdas = lambdasOf(given);
+    return !lambdas.empty() &&
+           llvm::all_of(lambdas, [&](const clang::LambdaExpr *lambda) {
+             return keptOf(*lambda).empty();
+           });
+  }
+
   /// Amendment 215: `object`, on which a member function is called, is of a
   /// class with a lock, and the lambda `given` captured nothing that points
   /// into one: what it does to the object it does with a call of its own, which
@@ -16975,6 +17093,60 @@ private:
                        (&expression == call.object ||
                         (parameter != nullptr &&
                          parameter->getType()->isPointerType()))};
+  }
+
+  /// Amendment 266: the container that `expression`, an iterator or an inserter
+  /// that is made here, is of: `v` of `v.begin()` and of `std::inserter(v,
+  /// at)`.
+  [[nodiscard]] const clang::Expr *madeOver(const clang::Expr *expression) {
+    const clang::Expr *made =
+        strip(strip(expression)->IgnoreImplicitAsWritten());
+    if (const auto *of = llvm::dyn_cast<clang::CXXMemberCallExpr>(made))
+      return of->getMethodDecl() != nullptr &&
+                     of->getImplicitObjectArgument() != nullptr &&
+                     !of->getImplicitObjectArgument()
+                          ->getType()
+                          ->isPointerType() &&
+                     llvm::any_of(
+                         std::array{"starts", "ends", "rstarts", "rends"},
+                         [&](llvm::StringRef clause) {
+                           return CxxKinds::memberIs(
+                               *of->getMethodDecl(),
+                               of->getImplicitObjectArgument()->getType(),
+                               clause);
+                         })
+                 ? of->getImplicitObjectArgument()->IgnoreParenImpCasts()
+                 : nullptr;
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(made);
+    return call != nullptr && inserts(call->getType()) &&
+                   call->getNumArgs() != 0 &&
+                   call->getDirectCallee() != nullptr &&
+                   isLibrary(*call->getDirectCallee())
+               ? call->getArg(0)->IgnoreParenImpCasts()
+               : nullptr;
+  }
+  /// Two containers that are never one, nor one in the other, as they are
+  /// written or by a test.
+  [[nodiscard]] bool areApart(const clang::Expr &one, const clang::Expr &two) {
+    if (otherPlace(one, two))
+      return true;
+    const PlacesApart apart =
+        placesApart({.expression = one, .pointed = false},
+                    {.expression = two, .pointed = false}, function, parents,
+                    ast, [](clang::QualType type) {
+                      const clang::CXXRecordDecl *record =
+                          type->getAsCXXRecordDecl();
+                      return record != nullptr && isLibrary(*record) &&
+                             iterator(type).has_value();
+                    });
+    const clang::QualType first = one.getType();
+    const clang::QualType second = two.getType();
+    return apart == PlacesApart::Elements ||
+           (apart == PlacesApart::Objects &&
+            !(clang::ASTContext::hasSameUnqualifiedType(first, second)
+                  ? kinds.ownsItsOwn(first)
+                  : kinds.reachesObject(first, second) ||
+                        kinds.reachesObject(second, first)));
   }
 
   /// Two places that are never one, nor one in the other, by how they are
@@ -17798,11 +17970,25 @@ private:
     // RFC 0068 §2: a pointer or a reference to an object of an aliased class,
     // which the callee may use whatever it changes. (Or an owner that holds
     // nothing else, given by value: `node->append(parse(text))`.)
+    // (Amendment 14: or one of a class that others derive from, if all that it
+    // was made from is such objects: `ui.open(std::move(made))`.)
+    const auto wholes = [&](const Value &value) {
+      return !value.loans.empty() &&
+             llvm::all_of(value.loans, [&](const Loan &loan) {
+               clang::QualType type = rootType(loan.root);
+               if (type.isNull() || loan.depth != 0 || loan.deeper)
+                 return false;
+               if (type->isPointerType() && loan.root.beyond)
+                 type = type->getPointeeType();
+               return CxxKinds::aliased(type->getAsCXXRecordDecl());
+             });
+    };
     const auto refers = [&](const Passed &each) {
       if (!library && each.parameter != nullptr && each.expression != nullptr &&
           each.expression->getType()->isRecordType() &&
           !each.parameter->getType()->isReferenceType())
-        return kinds.refersToAliased(each.parameter->getType());
+        return kinds.refersToAliased(each.parameter->getType()) ||
+               wholes(each.value) || capturesWhole(each.expression);
       // (Or a temporary made from such: an event that says which node changed,
       // converted to a `std::variant` of events.)
       if (!library && each.parameter != nullptr && each.expression != nullptr &&
@@ -17829,6 +18015,81 @@ private:
                            object ? other.place : other.expression->getType(),
                            object);
     };
+    // RFC 0068, amendment 4: `changes` may end a borrow of what an object of an
+    // aliased class owns, through another pointer to it: one that `other` is,
+    // or that a callee may take of the object that it refers to. (Not `f` of
+    // `f(node)`, which borrows nothing.)
+    const auto meetsAliased = [&](const Value &changes, const Passed &other,
+                                  const clang::ParmVarDecl *by) {
+      const auto changed =
+          reachedBy(changes.loans, changes.reference, /*own=*/false);
+      const bool whole =
+          refers(other) ||
+          (!other.place.isNull() &&
+           (library || CxxKinds::aliased(other.place->getAsCXXRecordDecl())));
+      return llvm::any_of(
+          reachedBy(other.value.loans, other.value.reference, /*own=*/true),
+          [&](Reached place) {
+            if (whole)
+              place.depth = std::max(place.depth, 1U);
+            return llvm::any_of(changed, [&](const Reached &object) {
+              return (object.field() == nullptr ||
+                      kinds.holdsOwners(object.field()->getType())) &&
+                     endsAliased(place, object, Ends::All, {}) &&
+                     !leavesCalled(call, other.parameter, by, object.field());
+            });
+          });
+    };
+    // Amendment 266: `std::copy(v.begin(), v.end(), std::back_inserter(v))`:
+    // the algorithm reads the elements while it adds to their container.
+    if (library && !llvm::isa<clang::CXXConstructorDecl>(call.callee))
+      for (const Passed &adder : passed) {
+        if (adder.expression == nullptr ||
+            !inserts(adder.expression->getType()))
+          continue;
+        const clang::Expr *container = madeOver(adder.expression);
+        const Value into = container == nullptr ? points(flow, adder.expression)
+                                                : object(flow, container);
+        for (const Passed &other : passed) {
+          const clang::Expr *read = other.expression;
+          if (&other == &adder || read == nullptr || read == call.object ||
+              inserts(read->getType()) ||
+              CxxKinds::anyCallable(read->getType()) ||
+              (other.parameter != nullptr &&
+               comparedValue(
+                   call, {.expression = read, .parameter = other.parameter})))
+            continue;
+          const bool inside =
+              llvm::any_of(other.value.loans, [&](const Loan &theirs) {
+                return theirs.root.except == nullptr &&
+                       llvm::any_of(into.loans, [&](const Loan &mine) {
+                         return mine.root.kind != RootKind::Guard &&
+                                (theirs.depth > mine.depth ||
+                                 (theirs.depth == mine.depth &&
+                                  !other.place.isNull() &&
+                                  mine.root.same(theirs.root))) &&
+                                mine.root.overlaps(theirs.root);
+                       });
+              });
+          if (!inside && !meetsAliased(into, other, nullptr))
+            continue;
+          // (`std::copy(rows[i].begin(), …, std::back_inserter(rows[j]))`.)
+          if (const clang::Expr *from = madeOver(read);
+              container != nullptr &&
+              areApart(*container, from == nullptr ? *read : *from))
+            continue;
+          error(
+              call.at, rule::CallAlias,
+              spell(read, ast) + " is read while " + called(call.callee) +
+                  " adds to " +
+                  (inside ? "the container that it is in"
+                          : "a container that may be the one it is in"),
+              read->getExprLoc(),
+              "what is added may move the elements that are still to be read: "
+              "collect them in a local container and then append that");
+          return true;
+        }
+      }
     // §9, RFC 0052 §5.2 (D5): a callable passed beside what it may
     // change, or a borrow into it, for every callee; a library function is
     // trusted with plain borrows.
@@ -17871,28 +18132,9 @@ private:
                          [](const Loan &loan) { return loan.reads; });
         const std::size_t changed = changes.loans.size();
         changes.loans.append(moved.loans);
-        // RFC 0068, amendment 4: a callee may borrow what the object owns that
-        // it is given a pointer to. (Not `f` of `f(node)`, which borrows
-        // nothing.)
         const auto ofAliased = [&](const Passed &other) {
-          const auto changed =
-              reachedBy(changes.loans, changes.reference, /*own=*/false);
           return callable.expression != call.object &&
-                 llvm::any_of(
-                     reachedBy(other.value.loans, other.value.reference,
-                               /*own=*/true),
-                     [&](Reached place) {
-                       place.depth = std::max(place.depth, 1U);
-                       return llvm::any_of(changed, [&](const Reached &object) {
-                         return (object.field() == nullptr ||
-                                 kinds.holdsOwners(
-                                     object.field()->getType())) &&
-                                endsAliased(place, object, Ends::All, {}) &&
-                                !leavesCalled(call, other.parameter,
-                                              callable.parameter,
-                                              object.field());
-                       });
-                     });
+                 meetsAliased(changes, other, callable.parameter);
         };
         for (const Passed &other : passed) {
           if (&other == &callable || !meets(callable, other) ||
@@ -17902,13 +18144,26 @@ private:
                reachesByLock(objectType(call), callable.expression)))
             continue;
           const bool aliased = refers(other);
-          if (!below && aliased && ofAliased(other)) {
+          // (RFC 0068, amendment 14: what the callables that an object has may
+          // change that one of an aliased class has, no rule follows:
+          // amendment 5.)
+          if (carries && aliased)
+            continue;
+          if (!below &&
+              (aliased || ((library || other.place.isNull()) && !other.kept &&
+                           lambdaOf(other.expression) == nullptr)) &&
+              ofAliased(other)) {
             error(
                 call.at, rule::CallAlias,
                 callableName(callable.expression) +
-                    " may change what the object that " +
-                    spell(other.expression, ast) +
-                    " refers to owns, through another pointer to it",
+                    (aliased
+                         ? " may change what the object that " +
+                               spell(other.expression, ast) +
+                               " refers to owns, through another pointer "
+                               "to it"
+                         : " may change what " + spell(other.expression, ast) +
+                               " points into, through another pointer to "
+                               "the object that owns it"),
                 other.expression->getExprLoc(),
                 "collect the changes in a local and apply them after the call");
             return true;
@@ -18412,9 +18667,15 @@ private:
             // A borrow below what the callee may change, the same object
             // passed twice, or an object and a part of it that owns
             // something (not two members under one guard).
+            // (RFC 0068, amendment 14: two references to aliased objects of
+            // related classes, which the callee takes for one that may be the
+            // other: §3. An owner that refers to one is another object.)
             if (mine.root.kind != RootKind::Guard && !later(mine, theirs) &&
                 (!reference ||
                  (mine.root.same(theirs.root) && mine.depth == theirs.depth &&
+                  !(refers(changer) &&
+                    (changer.place.isNull() || other.place.isNull() ||
+                     CxxKinds::related(changer.place, other.place))) &&
                   // (Two that a function found somewhere in one owner are two:
                   // `a.addTarget(b)`, unless they have one name.)
                   (!theirs.deeper || !refers(changer) ||
@@ -18828,6 +19089,8 @@ private:
         return declaredConst(*declaration, at, pointer, depth, numbers);
       if (const auto *capturing = llvm::dyn_cast<clang::LambdaExpr>(up))
         return capturedConst(*capturing, at, depth, numbers);
+      if (llvm::isa<clang::ReturnStmt>(up) && pointer && projectedOnly(*up))
+        return true;
       if (llvm::isa<clang::ReturnStmt, clang::InitListExpr,
                     clang::CXXParenListInitExpr>(up))
         return false;
@@ -18911,6 +19174,44 @@ private:
     return compares != nullptr && compares->isComparisonOp() &&
            compares->getDirectCallee() != nullptr &&
            isLibrary(*compares->getDirectCallee());
+  }
+
+  /// The same: what `at` returns from a lambda that the library is given to
+  /// read elements with, and no other callable, it only compares
+  /// (`std::ranges::find(nodes, &node, [](const auto &p) { return p.get();
+  /// })`).
+  [[nodiscard]] bool projectedOnly(const clang::Stmt &at) {
+    const clang::Stmt *up = &at;
+    while (up != nullptr && !llvm::isa<clang::LambdaExpr>(up))
+      up = parents.getParent(up);
+    const auto *lambda =
+        up == nullptr ? writtenAs : llvm::cast<clang::LambdaExpr>(up);
+    if (lambda == nullptr)
+      return false;
+    (void)calledHere(*lambda);
+    return kinds.callees->projections.contains(lambda);
+  }
+  /// It notes the lambda that `call` is given as such a one.
+  void noteProjection(const clang::CallExpr &call) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (callee == nullptr || !isStandard(*callee) ||
+        !standardFunction(describe(call), "reads"))
+      return;
+    const clang::LambdaExpr *only = nullptr;
+    const unsigned first = objectArguments(call);
+    for (unsigned i = first; i < call.getNumArgs(); ++i) {
+      const clang::Expr *given = call.getArg(i);
+      if (llvm::isa<clang::CXXDefaultArgExpr>(given) ||
+          !CxxKinds::anyCallable(given->getType()))
+        continue;
+      if (only != nullptr)
+        return;
+      only = lambdaOf(given);
+      if (only == nullptr)
+        return;
+    }
+    if (only != nullptr)
+      kinds.callees->projections.insert(only);
   }
 
   /// The body of the outermost lambda `at` is in, or of the function.
@@ -26716,6 +27017,13 @@ private:
           self == nullptr ? flow.borrows.end() : flow.borrows.find(self);
       if (found != flow.borrows.end() &&
           llvm::all_of(found->second.loans, [&](const Loan &loan) {
+            // (A variable that it captured beside, and that this leaves.)
+            if (loan.depth == 0 && !loan.deeper && !loan.root.beyond &&
+                loan.root.variable() != nullptr &&
+                llvm::none_of(objects.loans, [&](const Loan &object) {
+                  return object.root.overlaps(loan.root);
+                }))
+              return true;
             return llvm::is_contained(each.held.loans, loan) &&
                    llvm::none_of(reaches, [&](const Reach &other) {
                      return &other != &each &&
@@ -28602,6 +28910,11 @@ private:
             });
         if (each.root.except != nullptr)
           return into == nullptr || !staysInOwn(*into, each);
+        // (RFC 0068, amendment 14: the whole of an object of an aliased class
+        // is a reference, in a callable too.)
+        if (each.depth == 0 && !each.deeper && each.root.field == nullptr &&
+            !localRoot(each.root) && namesAliased(each.root))
+          return false;
         return !own && !each.root.beyond &&
                each.root.kind != RootKind::Global &&
                (each.root.variable() == nullptr ||
@@ -29403,8 +29716,12 @@ private:
     if (!operand.isGLValue() || kinds.pureView(operand.getType()))
       value =
           kinds.tracked(operand.getType()) ? points(flow, &operand) : Value{};
-    if (operand.isGLValue())
+    if (operand.isGLValue()) {
       value.add(object(flow, &operand));
+      if (operand.getType()->isRecordType() &&
+          !kinds.tracked(operand.getType()))
+        onlyWhole(value);
+    }
     return {.loans = value.loans,
             .reference = value.reference,
             .shared = value.shared,
@@ -30189,6 +30506,50 @@ private:
           switchingStore(stored(flow, argument), given->getExprLoc(),
                          keptByCall(call), given->getType()->getPointeeType());
         Value source = stored(flow, argument);
+        // (`connect(add)`, of a lambda in a local: a copy of it, whose captures
+        // were looked at.)
+        if (const clang::VarDecl *from = copiedCallable(given))
+          llvm::erase_if(source.loans, [&](const Loan &loan) {
+            return loan.root.variable() == from && loan.depth == 0 &&
+                   !loan.root.beyond;
+          });
+        // (RFC 0068, amendment 14: of an object of an aliased class that the
+        // callable, or a struct of pointers, is kept in, or beside, or that
+        // goes on after the call.)
+        if (call.object != nullptr &&
+            (kinds.refersToAliased(given->getType()) ||
+             (CxxKinds::anyCallable(given->getType()) &&
+              capturesWhole(given)))) {
+          for (Loan &loan : source.loans)
+            loan.whole = true;
+          const bool inLocal =
+              !target.loans.empty() &&
+              llvm::all_of(target.loans, [&](const Loan &place) {
+                return localRoot(place.root) &&
+                       place.root.variable() != nullptr;
+              });
+          llvm::erase_if(source.loans, [&](const Loan &loan) {
+            if (loan.root.variable() == nullptr || loan.root.beyond)
+              return false;
+            if (ownerGoesOn(loan, given->getExprLoc(),
+                            ast.getPointerType(ast.VoidTy)))
+              return true;
+            // (A local that owns what keeps it holds the borrow.)
+            const auto *const place =
+                llvm::find_if(target.loans, [&](const Loan &each) {
+                  return !each.root.beyond &&
+                         each.root.variable() == loan.root.variable();
+                });
+            if (place == target.loans.end() && inLocal)
+              for (const Loan &each : target.loans)
+                if (Loans &held =
+                        flow.borrows[each.root.variable()->getCanonicalDecl()]
+                            .loans;
+                    !llvm::is_contained(held, loan))
+                  held.push_back(loan);
+            return place != target.loans.end() || inLocal;
+          });
+        }
         // (RFC 0073 §2: a scope that is a member of an object that stays where
         // it is ends what it runs with the object.)
         if (const auto *method =
@@ -31513,8 +31874,44 @@ private:
         borrow.loans = kept.loans;
         borrow.shared = false;
       }
+      // (RFC 0068, amendment 14: a copy of a smart pointer that an object of an
+      // aliased class holds owns what it points to, and shows no borrow.)
+      if (!CxxKinds::pointerLike(type) && onlyPolymorphic(type))
+        if (const clang::Expr *from = copiedFrom(init)) {
+          borrow.reference = {};
+          for (const Loan &loan : object(flow, from).loans) {
+            const clang::VarDecl *held = loan.root.variable();
+            const auto found =
+                held == nullptr ? flow.borrows.end() : flow.borrows.find(held);
+            if (found != flow.borrows.end() &&
+                !CxxKinds::pointerLike(typeOf(*held)))
+              borrow.reference |= found->second.reference;
+          }
+        }
     }
     flow.borrows[canonical] = std::move(borrow);
+  }
+
+  /// The local callable that `given`, a callable, is a copy of.
+  [[nodiscard]] static const clang::VarDecl *
+  copiedCallable(const clang::Expr *given) {
+    if (!CxxKinds::anyCallable(given->getType()))
+      return nullptr;
+    const clang::VarDecl *variable = movedName(strip(given)->IgnoreImplicit());
+    return variable != nullptr && !variable->getType()->isReferenceType() &&
+                   CxxKinds::anyLambda(variable->getType())
+               ? variable
+               : nullptr;
+  }
+  /// The object of the library that `init` copies; null if it makes another.
+  [[nodiscard]] static const clang::Expr *copiedFrom(const clang::Expr *init) {
+    const auto *copy =
+        llvm::dyn_cast_or_null<clang::CXXConstructExpr>(strip(init));
+    return copy != nullptr && copy->getNumArgs() == 1 &&
+                   copy->getConstructor()->isCopyConstructor() &&
+                   isLibrary(*copy->getConstructor())
+               ? copy->getArg(0)->IgnoreParenImpCasts()
+               : nullptr;
   }
 
   /// What the callables a value is made from hold: borrows of the function's
@@ -31905,6 +32302,10 @@ private:
   holdsNoCallable(clang::QualType type,
                   llvm::SmallPtrSetImpl<const clang::CXXRecordDecl *> &seen) {
     type = type.getNonReferenceType();
+    // (RFC 0068: the address of an object of an aliased class is a reference,
+    // whatever the object has: `nodes_.push_back(&node)`.)
+    if (type->isPointerType() && kinds.refersToAliased(type))
+      return true;
     if (type->isPointerType())
       type = type->getPointeeType();
     const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();
@@ -33446,6 +33847,12 @@ private:
           continue;
         // (A `std::future` is no callable, and shares what made it holds.)
         const bool callable = CxxKinds::anyCallable(type);
+        // (RFC 0068, amendment 14.)
+        if (callable && !kinds.holdsRun(type) &&
+            (capturesWhole(expression) ||
+             (loan.depth == 0 && !loan.deeper && !loan.root.beyond &&
+              loan.root.field == nullptr && namesAliased(loan.root))))
+          continue;
         const char *advice = "return a copy that owns its data, or a type that "
                              "shows the borrow";
         if (bound != nullptr && bound->hasAttr<clang::LifetimeBoundAttr>())
@@ -34247,7 +34654,16 @@ private:
           unsentValue(flow, *why, "'" + field->getNameAsString() + "'");
       }
     // (`Runner(Graph &g) : graph_(g)`: it copies nothing that `g` holds.)
-    const bool refers = type->isReferenceType() && callerAnswers(type);
+    // (Amendment 267: nor does one to a callable, which a member is a reference
+    // to: callers see that the object borrows it.)
+    const clang::VarDecl *given =
+        type->isLValueReferenceType() && erasesOne(type)
+            ? movedName(initializer.getInit())
+            : nullptr;
+    const bool names = llvm::isa_and_nonnull<clang::ParmVarDecl>(given) &&
+                       given->getType()->isLValueReferenceType();
+    const bool refers =
+        type->isReferenceType() && (callerAnswers(type) || names);
     if (!refers && keepsCallables(type) &&
         keptCallable(flow, initializer.getInit(),
                      initializer.getSourceLocation(),
@@ -34259,6 +34675,9 @@ private:
       return;
     const clang::Expr *init = initializer.getInit();
     Value value = encloses ? lentCallables(flow, init) : held(flow, type, init);
+    if (names)
+      llvm::erase_if(value.loans,
+                     [](const Loan &loan) { return loan.root.beyond; });
     if (onlyPolymorphic(type))
       value.add(hiddenIn(flow, init, /*views=*/true));
     if (encloses && settleOwn(flow, init, value))
@@ -34620,6 +35039,58 @@ private:
     if (CxxKinds::pointerLike(type))
       type = type->getPointeeType();
     return type->isRecordType() && kinds.tracked(type) && !kinds.pureView(type);
+  }
+  /// A lambda that has such objects only by reference, and no other borrow.
+  [[nodiscard]] bool onlyNamesObjects(clang::QualType type) {
+    const clang::CXXRecordDecl *lambda = type->getAsCXXRecordDecl();
+    return lambda != nullptr && lambda->isLambda() &&
+           llvm::all_of(
+               lambda->captures(), [&](const clang::LambdaCapture &capture) {
+                 if (!capture.capturesVariable())
+                   return true;
+                 const auto *variable =
+                     llvm::dyn_cast<clang::VarDecl>(capture.getCapturedVar());
+                 if (variable == nullptr)
+                   return false;
+                 const clang::QualType captured = variable->getType();
+                 return !kinds.tracked(captured) ||
+                        (capture.getCaptureKind() == clang::LCK_ByRef &&
+                         !captured->isPointerType() && refersOn(captured) &&
+                         (!captured->isReferenceType() ||
+                          llvm::isa<clang::ParmVarDecl>(variable)));
+               });
+  }
+  /// RFC 0068, amendment 14: a lambda whose captures lead to nothing but
+  /// objects of aliased classes.
+  [[nodiscard]] bool capturesAliased(clang::QualType type) {
+    const clang::CXXRecordDecl *lambda = type->getAsCXXRecordDecl();
+    bool any = false;
+    return lambda != nullptr && lambda->isLambda() &&
+           llvm::all_of(
+               lambda->captures(),
+               [&](const clang::LambdaCapture &capture) {
+                 if (!capture.capturesVariable()) {
+                   const clang::CXXRecordDecl *own = thisClass();
+                   any |= own != nullptr && CxxKinds::aliased(own);
+                   return own != nullptr && CxxKinds::aliased(own);
+                 }
+                 const clang::QualType captured =
+                     capture.getCapturedVar()->getType();
+                 // (`Event &event`, which has a `Ui &`: its object is the
+                 // caller's.)
+                 const bool whole =
+                     !captured->isReferenceType() ||
+                     llvm::isa<clang::ParmVarDecl>(capture.getCapturedVar());
+                 const bool refers =
+                     kinds.refersToAliased(
+                         whole ? captured.getNonReferenceType() : captured) ||
+                     (capture.getCaptureKind() == clang::LCK_ByRef &&
+                      kinds.refersToAliased(ast.getLValueReferenceType(
+                          captured.getNonReferenceType())));
+                 any |= refers;
+                 return refers || captured->isScalarType();
+               }) &&
+           any;
   }
   /// `value`, of what names such an object: what that refers to is found
   /// through the object, each time it is used, and is no borrow of its own.

@@ -1658,7 +1658,7 @@ public:
     if (record != nullptr && !seen.insert(record).second)
       return false;
     if (record == nullptr || depth > 24 || erased(type) ||
-        (derivable(*record) && !exact) || declaresBorrows(*record))
+        (mayDerive(*record) && !exact) || declaresBorrows(*record))
       return true;
     if (isLibrary(*record) && record->isPolymorphic() &&
         !llvm::isa<clang::ClassTemplateSpecializationDecl>(record))
@@ -2142,14 +2142,16 @@ public:
                                     unsigned depth = 0) {
     if (record == nullptr || depth > 12)
       return false;
+    // (`class WEAVEC_ALIASED Window;`, which another file defines: the link
+    // compares the two. Amendment 14.)
+    if (record->getDefinition() == nullptr)
+      return hasAnnotate(*record->getMostRecentDecl(), AliasedAnnotation);
     record = record->getDefinition();
-    return record != nullptr &&
-           (hasAnnotate(*record, AliasedAnnotation) ||
-            llvm::any_of(record->bases(),
-                         [&](const clang::CXXBaseSpecifier &base) {
-                           return aliased(base.getType()->getAsCXXRecordDecl(),
-                                          depth + 1);
-                         }));
+    return (
+        hasAnnotate(*record, AliasedAnnotation) ||
+        llvm::any_of(record->bases(), [&](const clang::CXXBaseSpecifier &base) {
+          return aliased(base.getType()->getAsCXXRecordDecl(), depth + 1);
+        }));
   }
 
   /// RFC 0068 §2: a value of `type` borrows nothing but whole objects of
@@ -2205,7 +2207,8 @@ public:
       const auto *specialization =
           llvm::dyn_cast<clang::ClassTemplateSpecializationDecl>(record);
       return specialization != nullptr &&
-             (libraryOwner(record) || holdsParts(*specialization)) &&
+             (libraryOwner(record) || holdsParts(*specialization) ||
+              shared(record)) &&
              llvm::all_of(typeArguments(*specialization),
                           [&](clang::QualType argument) {
                             return refers(argument,
@@ -2650,6 +2653,10 @@ public:
         hasAnnotation(annotationsOf(parameter.getType(), ast),
                       EscapesAnnotation))
       return false;
+    // (Its body is held to it: RFC 0053 amendment 116.)
+    if (hasAnnotation(annotationsOf(parameter.getType(), ast),
+                      BorrowedAnnotation))
+      return true;
     const clang::CXXRecordDecl *of = made->getParent();
     const clang::QualType given = parameter.getType()->getPointeeType();
     return !aliased(given->getAsCXXRecordDecl()) &&
@@ -3041,6 +3048,78 @@ public:
         return ownsItsOwn(given);
       return near ? movesInside(given, target) : reachesObject(given, target);
     });
+  }
+
+  /// RFC 0068, amendment 14: whether an object of type `into` shows a place for
+  /// a borrow of something in what an object of type `given` owns, and not only
+  /// for the address of a whole object of an aliased class. What its derived
+  /// classes and its callables hold, no type shows: a function that stores a
+  /// borrow there is held to say so.
+  [[nodiscard]] bool namesInside(clang::QualType into, clang::QualType given) {
+    given = given.getNonReferenceType();
+    const llvm::SaveAndRestore<bool> hidesDerived(asWritten, true);
+    const llvm::SaveAndRestore<bool> hidesErased(asShown, true);
+    llvm::SmallVector<clang::QualType, 4> named;
+    Seen seen;
+    return !pointees(into, named, seen, 0, {.exact = true}) ||
+           llvm::any_of(named, [&](clang::QualType target) {
+             return !aliased(target->getAsCXXRecordDecl()) &&
+                    (related(given, target) || reachesObject(given, target));
+           });
+  }
+
+  /// RFC 0068, amendment 14: an object of just the class `made` borrows nothing
+  /// but whole objects of aliased classes, by all of its members, and could
+  /// borrow the one of type `given`.
+  [[nodiscard]] bool namesOnlyAliased(clang::QualType made,
+                                      clang::QualType given) {
+    const llvm::SaveAndRestore<bool> hidesDerived(asWritten, true);
+    llvm::SmallVector<clang::QualType, 4> named;
+    Seen seen;
+    return made->isRecordType() && !holdsErased(made) &&
+           pointees(made, named, seen, 0, {.exact = true}) &&
+           llvm::all_of(named,
+                        [](clang::QualType target) {
+                          return aliased(target->getAsCXXRecordDecl());
+                        }) &&
+           llvm::any_of(named, [&](clang::QualType target) {
+             return related(target, given);
+           });
+  }
+
+  /// Amendment 14: each constructor of `made`, a class of the program, that can
+  /// be given `count` arguments says that it only borrows the one at `index`.
+  [[nodiscard]] bool madeLends(clang::QualType made, unsigned index,
+                               unsigned count) {
+    const clang::CXXRecordDecl *record = made->getAsCXXRecordDecl();
+    if (record == nullptr || !record->hasDefinition() || isLibrary(*record))
+      return false;
+    bool found = false;
+    for (const clang::CXXConstructorDecl *each :
+         record->getDefinition()->ctors()) {
+      if (each->isDeleted() || count < each->getMinRequiredArguments() ||
+          count > each->getNumParams() ||
+          (each->isCopyOrMoveConstructor() && count == 1))
+        continue;
+      if (!each->getParamDecl(index)->getType()->isReferenceType() ||
+          !hasAnnotation(
+              annotationsOf(each->getParamDecl(index)->getType(), ast),
+              BorrowedAnnotation))
+        return false;
+      found = true;
+    }
+    return found;
+  }
+
+  /// RFC 0068, amendment 14: `type`, a class that others derive from or what
+  /// owns such objects, shows no place for a view of type `view`: one that is
+  /// stored there is in a member of a derived class
+  /// (`static_cast<Label &>(node).text = text`).
+  [[nodiscard]] bool hidesPlace(clang::QualType type, clang::QualType view) {
+    if (!polymorphicHolder(type))
+      return false;
+    const llvm::SaveAndRestore<bool> hidesDerived(asWritten, true);
+    return !keepsSomewhere(type, view, /*exact=*/true);
   }
 
   /// RFC 0053, amendment 126: an object of just the class `made` refers only
@@ -3563,7 +3642,8 @@ public:
   /// (a `std::shared_ptr` or `std::weak_ptr` owns: one of an object that is a
   /// view is one, RFC 0053, amendment 217). Empty when there is none.
   /// With `own`, `this` is not one: the callable is kept in the object. Nor is
-  /// one that `handed` says others answer for.
+  /// one that `handed` says others answer for, or a pointer or a reference to
+  /// an object of an aliased class (RFC 0068, amendment 14).
   [[nodiscard]] std::string keptCapture(
       const clang::LambdaExpr &lambda, bool own = false,
       llvm::function_ref<bool(const clang::LambdaCapture &capture,
@@ -3571,7 +3651,8 @@ public:
     for (const auto &[capture, copied] :
          llvm::zip(lambda.captures(), lambda.capture_inits())) {
       if (capture.capturesThis()) {
-        if (capture.getCaptureKind() == clang::LCK_This && !own)
+        if (capture.getCaptureKind() == clang::LCK_This && !own &&
+            !refersToAliased(copied->getType()))
           return "'this'";
         continue;
       }
@@ -3579,10 +3660,15 @@ public:
         continue;
       const clang::ValueDecl *variable = capture.getCapturedVar();
       const std::string name = "'" + variable->getNameAsString() + "'";
-      if (capture.getCaptureKind() == clang::LCK_ByRef)
-        return name + " by reference";
       // (A copy of what a reference names.)
       const clang::QualType type = variable->getType().getNonReferenceType();
+      if (capture.getCaptureKind() == clang::LCK_ByRef) {
+        if (aliased(type->getAsCXXRecordDecl()))
+          continue;
+        return name + " by reference";
+      }
+      if (!pureView(type) && refersToAliased(type))
+        continue;
       if (pointerLike(type))
         return name + ", a pointer";
       const clang::CXXRecordDecl *record = type->getAsCXXRecordDecl();

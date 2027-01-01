@@ -432,6 +432,55 @@ None.
     only that some node is gone. A local that points to an aliased struct is
     ended by no function of the program, by that way either. Test:
     `test/Safe/aliased-walk-release.c`.
+14. **What is made from an object, and what callables capture.** Three things
+    that a program of widgets needs were errors, though a pointer to an object
+    of an aliased class is a reference wherever it is held.
+
+    - *Callables.* A callable that is kept may capture such an object: `this`,
+      `[&node]`, `[p = &node]`, a struct that has only such pointers or a shared
+      pointer to a cell of one, and so may a functor, and a callable that is
+      returned. It refers to the object as a struct with a pointer member does,
+      with the same rules for one in a local: `node.on([&local] { … })` is an
+      `escape` error if what keeps the handler outlives the local. What the
+      handlers of an aliased object change when they run, no rule follows: a
+      borrow from what such an object owns is held while the function calls
+      (amendment 5). A callable that is given directly, beside an aliased object
+      that it may change, is still `call-alias`; and so is everything that
+      concerns threads (RFC 0046), which ask what a callable captures whatever
+      its class.
+    - *Objects that are made.* An object of a class of the program that is made
+      from one of an aliased class (`std::make_unique<Menu>(ui)`) borrows the
+      whole of it if all that the class can hold of it is a reference to the
+      whole, and nothing if each constructor that may run says `WEAVEC_BORROWED`
+      on the parameter. A constructor that says so and keeps the parameter, or a
+      view of what it owns, is an `escape` error in its body.
+    - *Views in places that a type does not show.* A view or a callable that is
+      stored in a member of a class derived from the one that a parameter names
+      (`if (auto *label = dynamic_cast<Label *>(&node)) label->text = name_;`)
+      is stored where no caller sees it: an `escape` error in the function, as
+      for a type that hides its members. It was none.
+
+    What a handler refers to goes along with its owner: after
+    `window.add(std::move(label))` the handlers that name the label refer to an
+    object that the window owns now, and the local that gave it up is no part of
+    it. Replacing that owner (`label = nullptr`) ends what refers to the object,
+    where something is used afterwards that does.
+
+    A class may be known to a file by its declaration alone, `class
+    WEAVEC_ALIASED Window;`: references to its objects are references there, too.
+    The unit records the name, and the link reports `definition-mismatch` if the
+    definition, in another unit, does not say `WEAVEC_ALIASED`, by itself or by a
+    class that it is derived from.
+
+    Two arguments that are references to objects of related aliased classes may
+    be one object: the body of the function that is called keeps its borrows
+    apart (amendment 4), so its callers are not asked. And a copy of a shared
+    pointer that such an object holds owns what it points to, whatever class
+    that is of; a copy of one to a polymorphic object was taken for a borrow
+    from the first object. Tests: `test/Safe/cxx-aliased-kept-callables.cpp`,
+    `cxx-aliased-made.cpp`, `cxx-aliased-hidden-views.cpp`,
+    `cxx-aliased-copies.cpp`, `test/Guards/aliased-handlers.cpp`,
+    `test/Driver/definitions-aliased.cpp`.
 
 ## Measured gates
 

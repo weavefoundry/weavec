@@ -41,7 +41,7 @@ struct P : Base {
   void s13(std::string_view t) { std::generate(v.begin(), v.end(), [&] { return t; }); }
   void s14(std::string_view t) { std::transform(v.begin(), v.end(), v.begin(), [&](auto) { return t; }); }
   void s15(std::string_view t) { std::ranges::transform(v, v.begin(), [&](auto) { return t; }); }
-  void s16(std::string_view t) { std::ranges::transform(v, std::back_inserter(v), [t](auto) { return t.substr(1); }); }
+  void s16(std::string_view t) { std::ranges::transform(v, std::back_inserter(v), [t](auto) { return t.substr(1); }); } // expected-error {{'this->v' is read while 'operator()' adds to the container that it is in [weavec-safe:call-alias]}}
   void s17(std::string_view t) { q.push(t); }
   void s18(std::string_view t) { v.assign(3, t); }
   void s19(std::string_view t) { std::fill_n(std::back_inserter(v), 2, t); }

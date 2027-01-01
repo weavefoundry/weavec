@@ -406,3 +406,8 @@ These come with the next version. The pages they changed say so. To use them now
 - **A destructor that may refuse** says so: `int stream_end(struct stream WEAVEC_OWNED_IF(return != 0) *WEAVEC_DROPS s);` releases what `s` owns, or returns an error and leaves it. And an initializer with `WEAVEC_OWNED_IF(return == 0)` on its struct may set each owner in turn.
 - **A count that only shrinks** may be assigned alone where the code shows it: `if (n < s->n) s->n = n;`.
 - **A pool in a static array** of code that is not safe may give out parts of it as objects, as one in a heap block may.
+- **Handlers refer to widgets.** In Safe C++ a callable that is kept may capture an object of a `WEAVEC_ALIASED` class: `button.on_click([&label] { label.set("on"); });`, `[this]`, or a struct that has a pointer to one. An object made from the window that it is for borrows nothing of it. See [widgets and their handlers](/guides/safe-cxx/patterns/#widgets-and-their-handlers).
+- **An algorithm that adds to the container it reads is an error.** `std::copy(v.begin(), v.end(), std::back_inserter(v))` read elements that had moved, and was accepted. It is [`call-alias`](/reference/rules/call-alias/) now.
+- **A view that is stored in a member of a derived class**, `dynamic_cast<Label &>(node).text = name;`, is an [`escape`](/reference/rules/escape/) error in Safe C++ where no caller can see it. It was accepted.
+- **A projection may return a pointer**: `std::ranges::find(children, &child, [](const auto &each) { return each.get(); })`. And a member may be a reference to a `std::function`, which shows that its object borrows it.
+- **A class that a file only declares** `WEAVEC_ALIASED` is one there; the link compares its definition.

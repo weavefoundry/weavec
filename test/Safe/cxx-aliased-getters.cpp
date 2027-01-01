@@ -21,7 +21,7 @@ public:
   virtual ~Node() = default;
   void add(List &list) const { list.add(*this); } // 4
   void lam(std::vector<std::function<int()>> &f) const {
-    f.push_back([this] { return id_; }); // expected-error {{the lambda is kept by 'f' and captures 'this' [weavec-safe:escape]}}
+    f.push_back([this] { return id_; });
   } // 5
   const Node *me() const { return this; }
 

@@ -649,6 +649,46 @@ void detach(Node &node) {
 
 After the removal, `node` still names its own block, which nothing else reuses. It reads as zeros in the fast build, and stops [the checked build](/guides/builds/) with a `heap-use-after-free` report.
 
+### Widgets and their handlers
+
+A user interface is such a tree, and its handlers refer to the widgets they change. A handler may capture an object of a `WEAVEC_ALIASED` class by reference, or as a pointer: `[this]`, `[&label]`, `[field = &input]`. It may not capture what such an object owns, such as a reference to its text.
+
+```cpp accepted
+class WEAVEC_ALIASED Widget {
+public:
+  using Handler = std::function<void()>;
+  virtual ~Widget() = default;
+  void on_click(Handler handler) {
+    handlers_.push_back(std::make_shared<const Handler>(std::move(handler)));
+  }
+  void click() {
+    const auto running = handlers_; // a handler may add others
+    for (const auto &each : running)
+      (*each)();
+  }
+  void add(std::unique_ptr<Widget> child) { children_.push_back(std::move(child)); }
+
+private:
+  std::vector<std::shared_ptr<const Handler>> handlers_;
+  std::vector<std::unique_ptr<Widget>> children_;
+};
+
+class WEAVEC_ALIASED Label : public Widget {
+public:
+  std::string text;
+};
+
+void build(Widget &window) {
+  auto label = std::make_unique<Label>();
+  auto button = std::make_unique<Widget>();
+  button->on_click([&label = *label] { label.text = "clicked"; });
+  window.add(std::move(label));
+  window.add(std::move(button));
+}
+```
+
+The handlers are behind shared pointers, as an object of such a class has to keep everything that [changes its type in place](/reference/rules/owner-path/). If the label is removed and the button stays, the handler writes to the label's own block, or the checked build stops.
+
 Two such references may name one object, so a borrow of what a node _owns_ ends when another node changes. Copy what you still need:
 
 ```cpp rejected stale-borrow

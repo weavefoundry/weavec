@@ -1906,6 +1906,14 @@ building it and from what the gates found. They override the body.
     threads of its own, so that the lock is asked for there; and so is it for a
     lambda that a `std::function` or another object keeps. Test:
     `cxx-thread-lock-lambdas.cpp`.
+71. **Projections.** (2027-01-01) `std::ranges::find(parent.children, &child,
+    [](const std::unique_ptr<Node> &each) { return each.get(); })` was an
+    `owner-path` error in the lambda: it returns a pointer that may change what
+    `each` owns, and `each` is `const`. A lambda that is the only callable given
+    to an algorithm of the library which only reads returns what the algorithm
+    compares and keeps nowhere. With a second callable, which gets what the
+    projection returns, it is an error still, as it is for a lambda that is
+    given to anything else. Test: `test/Safe/cxx-projections.cpp`.
 
 ## Measured gates
 

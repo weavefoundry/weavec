@@ -3839,6 +3839,51 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      names something an object of that type can own, by the question that
      amendment 98 asks of a result: a string owns no link of a tree, a list of
      nodes owns the text of one. Test: `test/Safe/cxx-changes-by-type.cpp`.
+266. **A container that is read while something is added to it.**
+     `std::copy(v.begin(), v.end(), std::back_inserter(v))`, `std::format_to`
+     into an inserter of a string that is an argument, and the algorithms on
+     ranges with an inserter read a container that they add to: the first
+     element that does not fit leaves every iterator behind. Each of the two
+     arguments alone is a good borrow, and none of the rules compared them. An
+     argument whose type `inserts` (the table's clause) is now an error,
+     `call-alias`, beside another that is read from the same container, or from
+     one that may be the same: that of another object of an aliased class, or a
+     container that an element of the first one is. Containers that differ, or
+     that a test told apart (amendment 263), are fine, and so is a value that
+     the algorithm only compares. The note says to collect the new elements in a
+     container of their own and to append them then. Test:
+     `test/Safe/cxx-inserters.cpp`.
+267. **Names of objects, in lambdas and in members.** A trial wrote a library of
+     widgets and met errors for five forms that are right.
+
+     - *A lambda that only names objects.* What a lambda captured by reference
+       and only uses as a whole, a reference or a struct of references, stays
+       good when what those objects own changes: `auto follow = [&] { offset_ =
+       event.y; }; if (on_bar(event.y)) follow();`, where `event` has a
+       reference to the window. It holds no view of what changed.
+     - *What a lambda changes beside what it reads.* A call of a lambda asked
+       whether what it changes may be what it captured, and took the local that
+       one variable is for what another one refers to. A variable that is
+       captured and is not reached through anything is that variable.
+     - *A named lambda that is given by value.* `auto add = [number](Ui &) { …
+       }; Button *b = ui.find(); b->clicked.connect(add);` gives a copy of the
+       lambda. The copy refers to what the lambda captured, and not to the local
+       `add`.
+     - *An operand that is an object.* `text.set(field.content())` has a struct
+       of shared pointers as an operand. It refers to the object itself, which
+       the other operand may not end by changing what the object leads to.
+     - *A member that is a reference to a callable.* `const
+       std::function<float(int)> &measure_;` shows that its object borrows the
+       callable that the constructor was given, so that it needs to say nothing
+       more: callers see it in the type, as for a reference to a struct. A
+       member that is a `std::function` itself hides what it holds, as before.
+
+     And a view that is given to a function of the program which keeps it, as
+     far as its declaration says, got the advice to copy it. If that function
+     keeps nothing, the fix is there: the note of `escape` proposes
+     `std::string_view WEAVEC_BORROWED line` on its parameter. Tests:
+     `test/Safe/cxx-handles-in-lambdas.cpp`,
+     `cxx-reference-members-to-callables.cpp`.
 
 ## Measured gates
 

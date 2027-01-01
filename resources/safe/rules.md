@@ -5021,6 +5021,25 @@ void repeat_first(std::vector<std::string> &v) {
 }
 ```
 
+#### An algorithm that adds to what it reads
+
+An inserter makes the container grow, and the iterators of the range are left behind:
+
+```cpp rejected
+void twice(std::vector<int> &v) {
+  std::copy(v.begin(), v.end(), std::back_inserter(v));
+}
+```
+
+Collect the new elements first, and then append them:
+
+```cpp accepted
+void twice(std::vector<int> &v) {
+  const std::vector<int> copy = v;
+  v.insert(v.end(), copy.begin(), copy.end());
+}
+```
+
 #### Two elements of one container
 
 Two elements that a call is given may be one. A test that they are two is enough: of their indexes, their keys, two iterators, or the addresses of two references. So is a loop whose second counter starts above the first, and `v[i]` beside `v[i + 1]`:

@@ -390,10 +390,10 @@ Tree b5() {
   Node node;
   return make(node); // expected-error {{'make(node)' holds a borrow of 'node' and is returned [weavec-safe:escape]}}
 }
-void c1(Node &node) { node.take(node); } // expected-error {{'node' is passed twice to 'take', which may change it [weavec-safe:call-alias]}}
+void c1(Node &node) { node.take(node); }
 void c2(Pool &pool) {
   Node *n = pool.at(1);
-  n->take(*n); // expected-error {{'*n' points into 'pool', which 'take' may change through 'n' [weavec-safe:call-alias]}}
+  n->take(*n);
 }
 void c3(Pool &pool) {
   const std::vector<int> &uses = pool.at(1)->uses();
