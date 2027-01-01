@@ -2080,9 +2080,10 @@ struct UseFinder : CodeVisitor<UseFinder> {
               parameter != nullptr)
             if (const auto *of = llvm::dyn_cast<clang::FunctionDecl>(
                     parameter->getDeclContext()))
-              handed.emplace_back(Argument{of->getCanonicalDecl(),
-                                           parameter->getFunctionScopeIndex()},
-                                  to);
+              handed.push_back({.from = {of->getCanonicalDecl(),
+                                         parameter->getFunctionScopeIndex()},
+                                .to = to,
+                                .told = told.contains(call)});
         }
     return true;
   }
@@ -2094,6 +2095,11 @@ struct UseFinder : CodeVisitor<UseFinder> {
   bool VisitReturnStmt(clang::ReturnStmt *statement) {
     if (statement->getRetValue() != nullptr)
       giveUp(statement->getRetValue());
+    tells(statement->getRetValue());
+    return true;
+  }
+  bool VisitIfStmt(clang::IfStmt *statement) {
+    tells(statement->getCond());
     return true;
   }
   bool VisitDeclRefExpr(clang::DeclRefExpr *reference) {
@@ -2110,15 +2116,17 @@ struct UseFinder : CodeVisitor<UseFinder> {
   void handOn() {
     for (bool more = true; more;) {
       more = false;
-      for (const auto &[from, to] : handed)
+      for (const auto &[from, to, result] : handed)
         if (uses.givenUpAfter.contains(from))
           more = uses.givenUpAfter.insert(to).second || more;
     }
-    // (And what the callers of `push` do with the block is for `add` to ask.)
+    // (And what the callers of `push` do with the block is for `add` to ask, if
+    // `push` can tell them what became of it: `return add(list, item);`.)
     for (bool more = true; more;) {
       more = false;
-      for (const auto &[from, to] : handed) {
-        if (to.first->isExternallyVisible() || from == to)
+      for (const auto &[from, to, result] : handed) {
+        if (!result || to.first->isExternallyVisible() || from == to ||
+            from.first->getReturnType()->isVoidType())
           continue;
         DeclSet<Argument> &all = uses.handedFrom[to];
         const std::size_t before = all.size();
@@ -2139,7 +2147,22 @@ private:
   llvm::DenseSet<const clang::Expr *> called;
   /// The arguments each variable was, in the function so far.
   DeclMap<const clang::VarDecl *, std::vector<Argument>> given;
-  std::vector<std::pair<Argument, Argument>> handed;
+  /// The parameters that are given on, and whether what the call returned is
+  /// returned or tested.
+  struct Handed {
+    Argument from;
+    Argument to;
+    bool told = false;
+  };
+  std::vector<Handed> handed;
+  /// The calls in the value of a `return`, or in a condition.
+  llvm::DenseSet<const clang::CallExpr *> told;
+  void tells(const clang::Stmt *value) {
+    forEachStatement(value, [&](const clang::Stmt *each) {
+      if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each))
+        told.insert(call);
+    });
+  }
 
   [[nodiscard]] static const clang::VarDecl *localOf(const clang::Expr *value) {
     const auto *named =
@@ -2248,6 +2271,8 @@ public:
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         &function, const_cast<clang::Stmt *>(body), &ast, options);
     graph = cfg.get();
+    if (graph != nullptr)
+      endAtJumps(*cfg, *body, parents);
     // (`T *a = p, *b;` is two statements there, which stand in it here.)
     if (graph != nullptr)
       for (const auto &[single, written] : graph->synthetic_stmts())
@@ -2497,12 +2522,15 @@ private:
     };
     SafeUnit scratch;
     scratch.definedSafe = unit.definedSafe;
+    // (What takes the place of what, as the names tell it: amendment 312.)
+    const Replacements replaced(of.getBody(), ast);
     const auto reads = [&](Kept keeping) {
       found.message.clear();
       Ownership probe(ast, of, scratch, noting, apart, nullptr);
       probe.probing = true;
       probe.probesPaths = keeping;
       probe.merged = one;
+      probe.replacing = replaced;
       probe.run();
       found.fine = found.message.empty() && !probe.differs &&
                    !probe.unsettled && !probe.reassigned.contains(one) &&
@@ -7131,8 +7159,11 @@ private:
       if (parameter->getType()->isPointerType() && named[parameter] == 1 &&
           !addressed.contains(parameter) && parameter != standsBelow)
         renamed.insert(parameter);
+    // (Amendment 312: one that is taken out of its place, or goes behind
+    // another node, is a borrow until then.)
     for (const clang::VarDecl *parameter : reassigned)
-      borrowLocals.insert(parameter);
+      if (parameter != standsBelow || !unlinked.contains(parameter))
+        borrowLocals.insert(parameter);
     findInitialized(body);
     // The borrows reached only from parameters and owners.
     pathLocals = borrowLocals;
@@ -22344,6 +22375,23 @@ private:
     return std::nullopt;
   }
 
+  /// RFC 0061 amendment 83: neither says so, and the file that has the function
+  /// shows it of both: the one first, and then the other.
+  [[nodiscard]] std::optional<Want> bothPreserve(const clang::CallExpr &call,
+                                                 unsigned one,
+                                                 unsigned other) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    if (callee == nullptr || !preservable(parameterType(call, one)) ||
+        !preservable(parameterType(call, other)) ||
+        other >= callee->getNumParams())
+      return std::nullopt;
+    std::optional<Want> wanted = preservesWant(call, one);
+    if (wanted)
+      wanted->rests.push_back(
+          fixes->factOf("preserves", *callee->getParamDecl(other)));
+    return wanted;
+  }
+
   /// Amendment 39: whether a call may change an owner below its argument
   /// `index`, a pointer to what is not `const`.
   [[nodiscard]] bool mayChange(const clang::CallExpr &call, unsigned index) {
@@ -26086,6 +26134,23 @@ private:
     if (borrow == flow.borrows.end() || !borrow->second.given)
       return false;
     const Located link = placeOf(before.link->getLHS());
+    // Amendment 312: in a reading in which `at` is `parent` too, `parent->head
+    // = n;` would find that `parent` owns itself. Nothing does: the program
+    // stops here.
+    if (const Place inside = link.place.with(StepDeref);
+        merged != nullptr && next == merged && destination.named &&
+        link.named && inside.covers(destination.place) &&
+        llvm::all_of(
+            llvm::drop_begin(destination.place.path, inside.path.size()),
+            [this](std::uintptr_t step) {
+              if (step == StepDeref || step == StepIndex)
+                return true;
+              const clang::QualType type = fieldOf(step)->getType();
+              return !type->isPointerType() || isOwnerType(type);
+            })) {
+      flow.reached = false;
+      return true;
+    }
     if (destination.named) {
       if ((stateOf(flow, destination.place).bits &
            (StateMoved | StatePending)) != 0)
@@ -26991,6 +27056,8 @@ private:
     const std::optional<Place> behind =
         std::exchange(emptiedBehind, std::nullopt);
     takeBack(flow, destination, target, source, by);
+    if (!flow.reached)
+      return;
     if (behind)
       if (const auto left = flow.owners.find(*behind);
           left != flow.owners.end() && left->second.bits == StateMoved)
@@ -28958,6 +29025,9 @@ private:
                        : unsaidBeside(call, static_cast<unsigned>(i),
                                       static_cast<unsigned>(j)))
           wanted = preservesWant(call, *silent);
+        else if (!wanted)
+          wanted = bothPreserve(call, static_cast<unsigned>(i),
+                                static_cast<unsigned>(j));
         error(other->getExprLoc(), rule::CallAlias,
               "'" + text(other) + "' and '" + text(changed) +
                   "' overlap, and '" + calleeName(call) +
@@ -29320,8 +29390,14 @@ private:
                                     unsigned *taken = nullptr) const {
     // (Where no caller gives it up afterwards, the function is to take it.)
     const unsigned left = leavesWith(summaryOf(callee), i, taken);
-    return left != 0 && onlyCalled(callee) &&
-                   uses().givenUpAfter.contains({callee->getCanonicalDecl(), i})
+    // (Or the callers of one that other files see, which hands its parameter
+    // on: RFC 0063 amendment 11.)
+    if (left == 0 || !onlyCalled(callee))
+      return 0;
+    const std::pair<const clang::FunctionDecl *, unsigned> argument{
+        callee->getCanonicalDecl(), i};
+    return uses().givenUpAfter.contains(argument) ||
+                   uses().handedFrom.contains(argument)
                ? left
                : 0;
   }
@@ -38495,6 +38571,8 @@ private:
     for (const clang::CFGElement &element : block) {
       if (const auto statement = element.getAs<clang::CFGStmt>()) {
         transfer(flow, statement->getStmt());
+        if (!flow.reached)
+          return;
         // (Amendment 297: a call of the function itself, of which nothing is
         // known yet.)
         if (const auto *call =
@@ -38556,6 +38634,9 @@ private:
       }
       if (standsAt.empty())
         anchors.push_back({.place = around, .below = true});
+      if (unlinked.contains(standsBelow))
+        flow.owners[Place{.root = standsBelow}] =
+            OwnerState{.bits = StateMoved, .how = How::Lent};
     }
     return flow;
   }

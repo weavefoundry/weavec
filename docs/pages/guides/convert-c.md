@@ -207,6 +207,8 @@ weavec fix ledger/
 
 Besides owners, it writes `WEAVEC_ESCAPES` on parameters a function keeps, `WEAVEC_LIFETIMEBOUND` on those it returns, and the tags of unions that are always read under a test. It marks each file with no errors left `WEAVEC_SAFE_FILE`. `--dry-run` shows the changes and writes none.
 
+Give it the tests and programs that use a library too. Where a function takes a block and can fail, only its callers show who frees the block then: if one of them does, the function gets `WEAVEC_OWNED_IF`, and if none does, it gets the `free` that was missing. Without callers, the compiler assumes that they do.
+
 The number of errors can go up. Once the compiler knows the owners, it follows them through code that it could say nothing about before.
 
 **Run the tests again after this.** `WEAVEC_ESCAPES` is a promise that callers have to keep: what they pass stays where it is for as long as it is used. A safe caller is checked for it, and a local that it passes is put on the heap. Any other caller is trusted.

@@ -1022,6 +1022,8 @@ public:
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         &function, const_cast<clang::Stmt *>(&body), &ast, options);
     graph = cfg.get();
+    if (graph != nullptr)
+      endAtJumps(*cfg, body, parents);
     return graph != nullptr && solve();
   }
 

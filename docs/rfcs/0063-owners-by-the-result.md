@@ -303,3 +303,13 @@ the table says of the library's functions only.
     in a function that sets every member (RFC 0043, amendment 25); a caller in
     another file that gives it a full one leaks that. Test:
     `test/Safe/ownership-result-destructor.c`.
+11. **A `static` function between the caller and the block.** A function that
+    other files see often only hands its parameter to a `static` one of its
+    file, which takes the block where it succeeds and leaves it where it does
+    not. Nobody in the file releases the block then: the public function returns
+    what the other gave, and its callers, who read that result, do. So the fixer
+    does not write a release into the `static` function: it reads from the
+    block's way through the public one that the failure is told to those
+    callers, and gives the public parameter `WEAVEC_OWNED_IF`. A `static`
+    function whose own callers all end there keeps what amendment 78 of RFC 0061
+    says.

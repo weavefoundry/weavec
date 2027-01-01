@@ -49,6 +49,7 @@ class CXXRecordDecl;
 class Decl;
 class FieldDecl;
 class FunctionDecl;
+class CFG;
 class ParentMap;
 class Preprocessor;
 class RecordDecl;
@@ -1398,6 +1399,10 @@ void keptAddresses(clang::ASTContext &ast, const clang::FunctionDecl &function,
 /// Finds whether the body of `function` never reaches its end; true if that is
 /// new.
 bool inferNoReturn(clang::FunctionDecl &function);
+/// RFC 0043, amendment 311: ends, in `graph`, which was built of `body` with
+/// the ends of its locals, those that `goto *target;` leaves.
+void endAtJumps(clang::CFG &graph, const clang::Stmt &body,
+                const clang::ParentMap &parents);
 
 /// RFC 0053, amendment 113: makes the classes, from templates, that the
 /// program's declarations name and nothing used yet.

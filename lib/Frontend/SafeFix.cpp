@@ -5028,8 +5028,20 @@ struct FixPlanner::Impl {
       const auto *parameter =
           llvm::dyn_cast<clang::ParmVarDecl>(owner.declaration);
       const bool stored = want.into;
-      // A text a caller lends is copied, not taken.
-      if (stored && type->getPointeeType().isConstQualified())
+      // A text a caller lends is copied, not taken. (What is given to a
+      // function that releases it is no such text: amendment 82.)
+      const bool given =
+          stored && llvm::any_of(want.subjects, [&](const clang::Decl *each) {
+            const auto *taker = llvm::dyn_cast<clang::ParmVarDecl>(each);
+            const auto *callee = taker == nullptr
+                                     ? nullptr
+                                     : llvm::dyn_cast<clang::FunctionDecl>(
+                                           taker->getDeclContext());
+            return callee != nullptr &&
+                   callee->doesThisDeclarationHaveABody() &&
+                   releasedAlways(*taker, *callee);
+          });
+      if (stored && !given && type->getPointeeType().isConstQualified())
         continue;
       const auto *variable = llvm::dyn_cast<clang::VarDecl>(owner.declaration);
       std::string why = "its block is released here";

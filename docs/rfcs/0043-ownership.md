@@ -3770,6 +3770,26 @@ conversion agents reported (S7). They override the body.
      function with more than 32 errors by its first reading is reported by it:
      no other way to read it makes that many go, and one file of mxml took 4 s,
      now 1.
+311. **What a computed goto leaves (§3).** Clang's graph of a function ends no
+     local where `goto *target;` leaves its scope. Such a jump is no part of the
+     safe language (`no-asm`), but the rest of the function is read all the
+     same: what a local owned there was not said to be lost, and each local of
+     an interpreter's loop was followed to the end of the function. They end at
+     the jump now, except those of a scope that one of the labels is in too.
+     (Lua's `luaV_execute` took over 30 s to check, now 1.) Tests
+     `test/Safe/ownership-computed-goto.c`, `cxx-computed-goto.cpp`.
+312. **A node that is put before another, wherever that is.** RFC 0066
+     (amendment 8) reads the body of a function with two `WEAVEC_PRESERVES`
+     parameters as if the one were below the other, and as if the two were one
+     object. `n->next = at; if (at->prev) at->prev->next = n; else parent->first
+     = n;` (amendment 264) was an error in both readings: a parameter that is
+     below another was a borrow for the whole body, and so could not go behind
+     `n`; and where the two are one, the place that `n` takes over was not
+     recognized by their names. It is a borrow only until `n->next = at;` now,
+     and which statements belong together is found before the names are made
+     one. In that second reading, `parent->first = n;` would say that an object
+     owns itself. None does, and the compiler's comparison of the place with
+     `at` stops the program there: what follows is not read.
 
 ## Measured gates
 

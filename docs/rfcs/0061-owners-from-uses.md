@@ -931,6 +931,17 @@ written by hand.
     nodes, from the member itself; and what is assigned out of another object
     fills it. (json-c's `json_patch_apply_add_replace` stores null on one of its
     ways only, and a stop after it ended a program that was right.)
+82. **Text that is released is no text that is lent.** A `const char *` that is
+    stored is not proposed as an owner, since a program copies a text that a
+    caller lends it. But `t->keys[i] = release(t->keys[i]);`, with a function
+    that always releases its `const void *`, says that the member does own it:
+    there the member, and the parameter that is stored in it, are proposed as
+    any others. 83. **Two parameters that preserve what they own.** `add(root,
+    at, n)`, where `at` is below `root`, is an error in the caller unless both
+    parameters say `WEAVEC_PRESERVES`. The fixer proposed that for one only
+    where the other said it already. Where neither does and the file that
+    defines the function shows it of both, it writes the one, and in the next
+    round the other.
 
 ## Measured gates
 

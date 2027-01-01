@@ -1847,6 +1847,7 @@ void Threads::run() {
   parents = std::make_unique<clang::ParentMap>(const_cast<clang::Stmt *>(body));
   for (const auto &[single, written] : cfg->synthetic_stmts())
     parents->setParent(single, written);
+  endAtJumps(*cfg, *body, *parents);
   for (const clang::ParmVarDecl *each : function.parameters())
     if (const auto says = annotationsOf(each->getType(), ast);
         hasAnnotation(says, EscapesAnnotation) &&
