@@ -253,6 +253,29 @@ struct Fixer {
     return found;
   }
 
+  /// The edits whose text is at `line` and `column` of `path`.
+  std::set<std::string> writtenAt(const std::string &path, unsigned line,
+                                  unsigned column) const {
+    std::set<std::string> found;
+    const auto text = texts.find(path);
+    const auto record = inserted.find(path);
+    if (text == texts.end() || record == inserted.end() || line == 0 ||
+        column == 0)
+      return found;
+    std::size_t at = 0;
+    for (unsigned each = 1; each < line; ++each) {
+      at = text->second.find('\n', at);
+      if (at == std::string::npos)
+        return found;
+      ++at;
+    }
+    at += column - 1;
+    for (const Inserted &each : record->second)
+      if (each.offset <= at && at < each.offset + each.text.size())
+        found.insert(each.key);
+    return found;
+  }
+
   /// Whether `line` of what a compile printed says an error, and is not a line
   /// of the source that it quotes (`    7 |   log("read error: %s");`).
   static bool isError(llvm::StringRef line) {
@@ -851,6 +874,38 @@ struct Fixer {
     }
   }
 
+  /// Whether the file's first directive, which begins at `at`, is an include
+  /// guard: nothing but comments comes after the `#endif` that ends it.
+  /// (`#ifndef _GNU_SOURCE`, `#define _GNU_SOURCE`, `#endif` is none.)
+  static bool guardsFile(llvm::StringRef text) {
+    unsigned depth = 0;
+    while (!text.empty()) {
+      auto [line, rest] = text.split('\n');
+      text = rest;
+      line = line.trim();
+      if (!line.consume_front("#"))
+        continue;
+      line = line.ltrim();
+      if (line.starts_with("if"))
+        ++depth;
+      else if (line.starts_with("endif") && --depth == 0)
+        break;
+    }
+    bool comment = false;
+    while (!text.empty()) {
+      auto [line, rest] = text.split('\n');
+      text = rest;
+      line = line.trim();
+      if (!comment && !line.empty() && !line.starts_with("//") &&
+          !line.starts_with("/*"))
+        return false;
+      if (!comment && line.starts_with("/*"))
+        comment = true;
+      comment = comment && !line.contains("*/");
+    }
+    return true;
+  }
+
   /// Where WeaveC's include (and the file's mark) goes: after the file's
   /// last `#include` (before `limit`) outside every conditional but an
   /// include guard; without one, after the guard's `#define` or `#pragma
@@ -871,12 +926,13 @@ struct Fixer {
       std::size_t end = text.find('\n', at);
       end = end == std::string::npos ? text.size() : end + 1;
       llvm::StringRef line = llvm::StringRef(text).slice(at, end).trim();
-      at = end;
+      const std::size_t begin = std::exchange(at, end);
       if (!line.consume_front("#"))
         continue;
       line = line.ltrim();
       // An include guard: the file's first directive, `#ifndef X`.
-      if (first && line.starts_with("ifndef"))
+      if (first && line.starts_with("ifndef") &&
+          guardsFile(llvm::StringRef(text).substr(begin)))
         guarded = 1;
       first = false;
       if (line.starts_with("if")) {
@@ -1125,7 +1181,20 @@ struct Fixer {
       const bool said = llvm::any_of(applied, [&](const auto &each) {
         return each.second.level == "likely" && isSubject(each.second);
       });
+      // RFC 0061 amendment 75: a release that the fixer wrote, where the block
+      // turned out to have an owner.
+      const std::set<std::string> here =
+          owners || error->rule != "owner-moved"
+              ? std::set<std::string>()
+              : writtenAt(error->file, error->line, error->column);
       for (const auto &[fixKey, fix] : applied) {
+        if (here.contains(fixKey) && fix.aspect == "slot") {
+          blame.insert(fixKey);
+          reasons.push_back(
+              llvm::json::Object{{.K = "fix", .V = fixKey},
+                                 {.K = "error", .V = errorJson(*error)}});
+          continue;
+        }
         if (fix.level != "likely" || makesOwner(fix) != owners)
           continue;
         std::string name = fix.name;
@@ -1842,9 +1911,18 @@ int runFix(llvm::ArrayRef<const char *> operands,
     const std::set<std::string> changed = fixer.markReady();
     if (!changed.empty() && (!fixer.save(changed) || !fixer.rerun(changed)))
       return leave(1);
-    if (!changed.empty())
+    if (!fixer.broken.empty()) {
+      llvm::errs() << "weavec: fix: WEAVEC_SAFE_FILE broke a compile, and is "
+                      "taken out: "
+                   << fixer.broken << '\n';
+      const std::set<std::string> back = fixer.takeOut("mark");
+      fixer.marked.clear();
+      if (!fixer.save(back) || !fixer.rerun(back))
+        return leave(1);
+    } else if (!changed.empty()) {
       llvm::outs() << "weavec: fix: marked " << counted(changed.size(), "file")
                    << " WEAVEC_SAFE_FILE\n";
+    }
   }
   unsigned choice = 0;
   unsigned none = 0;

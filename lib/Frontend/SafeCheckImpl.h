@@ -1225,6 +1225,9 @@ struct OwnerSummaries {
     DeclMap<const clang::FunctionDecl *,
             llvm::SmallSetVector<const clang::FunctionDecl *, 4>>
         callers;
+    /// The functions of a `void *` alone, `free` too, that are given a pointer
+    /// to each type (RFC 0061 amendment 77).
+    TypeMap<llvm::SmallSetVector<const clang::FunctionDecl *, 4>> erased;
   };
   std::optional<Uses> uses;
   /// RFC 0062 amendment 5.
