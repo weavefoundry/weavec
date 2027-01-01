@@ -389,12 +389,15 @@ struct Fixer {
              // compile may.)
              if (!unread.empty() &&
                  (text.starts_with("zeroed ") || text.starts_with("leaves ") ||
-                  text.starts_with("releases ")))
+                  text.starts_with("releases ") || text.starts_with("set ")))
                return false;
              // (Objects that no file leaves with other bytes.)
              if (text.starts_with("zeroed ") &&
-                 !unitOf("raw " + text.substr(7).str()).empty())
+                 says("raw " + text.substr(7).str()))
                return false;
+             // (A member that every function which makes such an object sets.)
+             if (llvm::StringRef member = text; member.consume_front("set "))
+               return !says("unset " + member.str());
              // RFC 0063 §5: what the callers of a function that takes a block
              // only if it succeeds do where it fails.
              if (llvm::StringRef parameter = text;
@@ -430,6 +433,18 @@ struct Fixer {
   bool leftToCallers(const std::string &parameter) const {
     return !unitOf("left " + parameter).empty() ||
            unitOf("forgotten " + parameter).empty();
+  }
+  /// Amendment 72: whether a unit reports `fact`, or `fact unless f` where none
+  /// says that the allocator `f` clears what it returns.
+  bool says(const std::string &fact) const {
+    return llvm::any_of(units, [&](const auto &each) {
+      return llvm::any_of(each.second.evidence, [&](const RuleFix &one) {
+        llvm::StringRef text = one.fact;
+        return one.level == "fact" && text.consume_front(fact) &&
+               (text.empty() || (text.consume_front(" unless ") &&
+                                 unitOf("clears " + text.str()).empty()));
+      });
+    });
   }
   /// The source of a unit that reports `fact`; empty if none does.
   std::string unitOf(const std::string &fact) const {
@@ -480,6 +495,9 @@ struct Fixer {
       for (const RuleFix &fix : fixes) {
         // (RFC 0063 §5: of two ways, the one that the callers show.)
         if (fix.aspect == "if" && fix.level == "choice" && !shown(fix, late))
+          continue;
+        // (Amendment 72: nor one that rests on what some file denies.)
+        if (fix.level != "choice" && !fix.rests.empty() && !shown(fix, late))
           continue;
         // (RFC 0061 amendment 49: a member that another file steps.)
         if (fix.aspect == "owned" &&

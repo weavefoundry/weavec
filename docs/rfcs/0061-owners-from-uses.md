@@ -843,6 +843,39 @@ written by hand.
      released, taken or walked (`i->bound_by = b.first;`), is a reference, and no
      third link beside `next` and `prev`. Test
      `test/Driver/safe-fix-block-by-value.c`.
+71. **A struct that is given and then used.** In `slot->hash = hash_of(key);
+    slot->name = key;`, where `key` is passed by value and the declaration of
+    `hash_of` does not say that it only reads it, the error is at the second
+    line, and `weavec fix` wrote `key.text = NULL;` between the two as a certain
+    fix: the slot lost its name. Null is offered for a member that was moved
+    with its struct only if nothing copies the struct afterwards, and the note
+    says what gave the struct away: `hash_of`, whose parameter may be
+    `WEAVEC_BORROWED`, or another local. (A member that was *released* dangles:
+    null before the copy is right.) The same holds of a loop that starts with
+    the call, and of a fix that releases a member before a struct is assigned or
+    ends: `if (s->in) fclose(s->in);`, with the test where the function that
+    releases it takes no null. Found in the conversion of jq. Test
+    `test/Safe/notes-copied-on.c`.
+72. **Objects that are not zeroed, member by member.** Amendment 28 writes
+    `free(c->name);` before `c->name = …;` where the function read the struct
+    before, or where every object of the type is zeroed. That a function read
+    one member says nothing of another: jq's `compile` reads `bc->globals`,
+    which its caller set, and stores the first `bc->code` in a block that
+    `jv_mem_alloc` left as it was. A release before a store now needs that the
+    function read *that* member first, before it stored it itself, or that each
+    function which makes such an object sets it. A file reports `unset T::m` for
+    a pointer member that it makes an object without, `unset T::m in f` where
+    the function `f` of the file, which it gives the object to, is the one that
+    assigns it (the release is then not written in `f`), and nothing where
+    another file's function is given the object. A block of an allocator of the
+    program (a function that returns `void *`, in whose arguments `sizeof`
+    stands) counts as not zeroed unless the file that defines the allocator
+    reports that it clears what it returns, as one around `calloc` does. Test
+    `test/Driver/safe-fix-unset.c`.
+73. **A slot that is copied instead.** In `v = *slot; if (stays(s)) v =
+    copy(v);`, the slot keeps its value where a copy of it is made: storing
+    zeros in it, which was a certain fix, is a choice there. Test
+    `test/Safe/notes-copied-on.c`.
 
 ## Measured gates
 

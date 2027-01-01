@@ -421,7 +421,7 @@ static std::optional<TagTest> tagTest(const clang::Expr &condition,
            : !fits(against))
     return std::nullopt;
   test.bits = bits ? static_cast<std::uint64_t>(*bits) & full : full;
-  if (test.member->getType()->isSignedIntegerOrEnumerationType())
+  if (width != 0 && test.member->getType()->isSignedIntegerOrEnumerationType())
     test.sign = std::uint64_t{1} << (width - 1);
   const auto whole = static_cast<std::uint64_t>(against);
   test.value = whole & full;
