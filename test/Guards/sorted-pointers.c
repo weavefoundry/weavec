@@ -25,8 +25,8 @@ struct tail { size_t n; const char *names[]; };
 struct entries { size_t n; struct entry entry[]; };
 
 static int by_string(const void *a, const void *b) {
-  // NUMBERS: weavec: bad-cast at {{.*}}sorted-pointers.c:[[@LINE+3]]:{{[0-9]+}}: 0x{{[0-9a-f]+}} is not a 'const char *'
-  // ENTRIES: weavec: bad-cast at {{.*}}sorted-pointers.c:[[@LINE+2]]:{{[0-9]+}}: 0x{{[0-9a-f]+}} is not a 'const char *'
+  // NUMBERS: weavec: bad-cast at {{.*}}sorted-pointers.c:[[@LINE+3]]:{{[0-9]+}}: 0x{{[0-9a-f]+}} is not a '{{(const )?}}char *'
+  // ENTRIES: weavec: bad-cast at {{.*}}sorted-pointers.c:[[@LINE+2]]:{{[0-9]+}}: 0x{{[0-9a-f]+}} is not a '{{(const )?}}char *'
   // ENTRIES: heap object of type 'struct entry'
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }

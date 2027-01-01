@@ -1329,6 +1329,11 @@ building it and from what S0 and the gates found. They override the body.
     no objects: the conversion passes, and each access is compared with the
     extent, which is 0. A size that is a constant is that of an object, and is
     compared as before.
+59. **The tag of what was just assigned (amendment 27).** `while (n-- && (v =
+    next()).kind != END)` says what `v` holds, as `v = next(); if (v.kind ==
+    END)` does. Clang makes a temporary of such an assignment, whose end stood
+    between the test and its branches, so that no rule read the test. Test
+    `tagged-assigned-and-tested.c`.
 
 ## Measured gates
 

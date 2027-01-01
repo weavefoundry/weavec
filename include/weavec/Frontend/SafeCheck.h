@@ -551,6 +551,11 @@ struct SafeUnit {
   /// pointer into what a parameter owns, and others a reference: the pass marks
   /// what they return (RFC 0058).
   llvm::StringSet<> marksResult;
+  /// RFC 0055 amendment 17 (C): the functions that return a `void *` which the
+  /// caller owns, `xmalloc`, and for which type a call of one allocates, by the
+  /// number of the call's `__weavec.change` mark.
+  llvm::StringSet<> allocators;
+  std::map<std::uint64_t, std::string> allocates;
   bool defined = false;
   /// RFC 0041 amendment 20: for each safe C function the unit defines whose
   /// result is a struct or a union, the offsets of its pointers (the first

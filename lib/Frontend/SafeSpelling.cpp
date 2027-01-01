@@ -20,6 +20,7 @@
 #include "clang/AST/Attr.h"
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Lex/Lexer.h"
@@ -51,6 +52,29 @@ static clang::Stmt *withoutEffect(clang::Stmt *statement) {
   return same;
 }
 
+/// The operators of a condition with a temporary, `n && (v = next()).kind`, so
+/// that Clang's CFG has a way for each. (The statement is a scope that ends the
+/// temporary; not a `do`, whose condition is in none.)
+static void dropCleanups(clang::Stmt *statement) {
+  clang::Expr *condition = nullptr;
+  if (auto *branch = llvm::dyn_cast<clang::IfStmt>(statement))
+    condition = branch->getCond();
+  else if (auto *loop = llvm::dyn_cast<clang::WhileStmt>(statement))
+    condition = loop->getCond();
+  else if (auto *counted = llvm::dyn_cast<clang::ForStmt>(statement))
+    condition = counted->getCond();
+  auto *full = llvm::dyn_cast_or_null<clang::ExprWithCleanups>(condition);
+  if (full == nullptr || full->getNumObjects() != 0)
+    return;
+  const auto *binary =
+      llvm::dyn_cast<clang::BinaryOperator>(full->getSubExpr()->IgnoreParens());
+  if (binary == nullptr || !binary->isLogicalOp())
+    return;
+  for (clang::Stmt *&child : statement->children())
+    if (child == condition)
+      child = full->getSubExpr();
+}
+
 /// Takes the parentheses out below `statement`, `(a)->n` as `a->n`: two names
 /// of one place are then one, whichever macro wrote them.
 static void dropParentheses(clang::Stmt *statement) {
@@ -64,6 +88,7 @@ static void dropParentheses(clang::Stmt *statement) {
   const bool keeps =
       llvm::isa<clang::BinaryConditionalOperator, clang::PseudoObjectExpr>(
           statement);
+  dropCleanups(statement);
   if (auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement))
     for (clang::Decl *each : declared->decls())
       if (auto *variable = llvm::dyn_cast<clang::VarDecl>(each);

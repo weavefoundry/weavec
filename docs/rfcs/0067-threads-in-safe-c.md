@@ -690,6 +690,11 @@ following: two holes, then code that is correct and was rejected.
     ownership does (RFC 0043 amendment 123): at most 24 for a block, and joined
     as before where there are more. The same goes for a lock that is given back
     and taken again under one test. Test: `test/Safe/threads-by-flags.c`.
+34. **Globals of the C library that the program declares (§7).** `extern char
+    **environ;`, which `environ(7)` asks for, was the program's own global,
+    which a thread may not read. A variable with C linkage that the table knows
+    and that the file does not define is the library's. Test
+    `threads-library-globals.c`.
 
 ## Measured gates
 

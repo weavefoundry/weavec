@@ -5201,7 +5201,10 @@ struct FixPlanner::Impl {
       if (parameter != nullptr)
         if (auto each =
                 plan(parameter, {.kind = "drops", .name = "", .parameter = -1},
-                     "likely", "drops", "it releases what the struct owns"))
+                     "likely", "drops",
+                     parameter->getType()->getPointeeType()->isPointerType()
+                         ? "it releases the block"
+                         : "it releases what the struct owns"))
           planned.push_back(std::move(*each));
       return planned;
     }

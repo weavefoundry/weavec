@@ -766,6 +766,14 @@ constexpr unsigned LentField = 3;
 /// RFC 0054 amendment 52: how many locals the thread records, and where.
 constexpr unsigned RecordedField = 4;
 constexpr unsigned LocalsField = 5;
+/// RFC 0055 amendment 17: the name of the type that a call of an allocating
+/// function of the program is for.
+inline constexpr llvm::StringLiteral AllocatesMetadata = "weavec.allocates";
+/// The record of the type that the thread's next call of
+/// an allocating function of the program is for, and which function it is.
+constexpr unsigned AllocatesField = 6;
+constexpr unsigned AllocatorField = 7;
+constexpr unsigned HeldFields = 8;
 inline constexpr llvm::StringLiteral PushName = "__weavec_rt_frame_push";
 inline constexpr llvm::StringLiteral PopName = "__weavec_rt_frame_pop";
 /// The calls that record a function's locals and drop them, made inline where

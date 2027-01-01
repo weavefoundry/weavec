@@ -55,7 +55,8 @@ struct List {
   // expected-error@+1 {{what is returned holds a borrow of 'p', which its type 'std::unique_ptr<Task>' does not show [weavec-safe:escape]}}
   std::unique_ptr<Task> f7() const { return std::make_unique<Ref<Plain>>(p); }
   std::unique_ptr<Task> f8() const {
-    // expected-error@+1 {{what is returned holds a borrow of what 't' refers to, which its type 'std::unique_ptr<Task>' does not show [weavec-safe:escape]}}
+    // (Which of the two, the library's `make_unique` decides.)
+    // expected-error-re@+1 {{what is returned holds a borrow of {{(what 't' refers to|'t')}}, which its type 'std::unique_ptr<Task>' does not show [weavec-safe:escape]}}
     return std::make_unique<Deref<Table>>(*t);
   }
   std::unique_ptr<Task> f9() const {

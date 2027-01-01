@@ -3065,6 +3065,8 @@ public:
   /// `unknown`: the answer where what the borrow names is not known.
   [[nodiscard]] bool mayOwn(clang::QualType given, clang::QualType borrow,
                             bool near, bool unknown = true) {
+    if (givesNoBorrow(given))
+      return false;
     llvm::SmallVector<clang::QualType, 4> named;
     if (!namedBy(borrow, named))
       return unknown && holdsOwners(given);
@@ -3161,6 +3163,24 @@ public:
     return !keepsSomewhere(type, view, /*exact=*/true);
   }
 
+  /// RFC 0053, amendment 274: `type` is a `std::function` whose calls return no
+  /// borrow: no reference is into what it owns.
+  [[nodiscard]] bool givesNoBorrow(clang::QualType type) {
+    const auto *callable =
+        llvm::dyn_cast_or_null<clang::ClassTemplateSpecializationDecl>(
+            type.getNonReferenceType()->getAsCXXRecordDecl());
+    if (callable == nullptr || !anyCallable(type) || !erased(type))
+      return false;
+    const llvm::SmallVector<clang::QualType, 4> arguments =
+        typeArguments(*callable);
+    const auto *signature =
+        arguments.empty()
+            ? nullptr
+            : arguments.front()->getAs<clang::FunctionProtoType>();
+    return signature != nullptr && !pointerLike(signature->getReturnType()) &&
+           !tracked(signature->getReturnType());
+  }
+
   /// RFC 0053, amendment 126: an object of just the class `made` refers only
   /// to objects that one of type `given` cannot own.
   [[nodiscard]] bool namesWhole(clang::QualType made, clang::QualType given) {
@@ -3169,11 +3189,13 @@ public:
     Seen seen;
     return made->isRecordType() &&
            pointees(made, named, seen, 0, {.exact = true, .all = true}) &&
-           !named.empty() && llvm::none_of(named, [&](clang::QualType target) {
-             return related(given, target)
-                        ? lendsParts(given) && ownsItsOwn(given)
-                        : reachesObject(given, target);
-           });
+           !named.empty() &&
+           (givesNoBorrow(given) ||
+            llvm::none_of(named, [&](clang::QualType target) {
+              return related(given, target)
+                         ? lendsParts(given) && ownsItsOwn(given)
+                         : reachesObject(given, target);
+            }));
   }
 
   /// Amendment 237: each borrow that the members of `made`, a class of the

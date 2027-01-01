@@ -28,6 +28,7 @@
 #include "weavec/Core/LibrarySpec.h"
 
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/AliasAnalysis.h"
@@ -265,8 +266,10 @@ llvm::Value *allocationRecord(const llvm::CallBase &call) {
   return bundle && !bundle->Inputs.empty() ? bundle->Inputs[0].get() : nullptr;
 }
 
-bool saidUntyped(const ModuleContext &module, const llvm::CallBase &call) {
-  using Kind = SafeUnit::Memory::Kind;
+/// Whether the checker marked the block that `call` allocates as one of
+/// `kinds`.
+static bool saidOf(const ModuleContext &module, const llvm::CallBase &call,
+                   llvm::ArrayRef<SafeUnit::Memory::Kind> kinds) {
   const std::vector<SafeUnit::Memory> &memory = module.options.safe->memory;
   return llvm::any_of(call.users(), [&](const llvm::User *user) {
     const auto *mark = llvm::dyn_cast<llvm::CallInst>(user);
@@ -275,11 +278,137 @@ bool saidUntyped(const ModuleContext &module, const llvm::CallBase &call) {
       return false;
     const auto *index =
         llvm::dyn_cast<llvm::ConstantInt>(mark->getArgOperand(1));
-    if (index == nullptr || index->getZExtValue() >= memory.size())
-      return false;
-    const Kind kind = memory[index->getZExtValue()].kind;
-    return kind == Kind::Untyped || kind == Kind::Begins;
+    return index != nullptr && index->getZExtValue() < memory.size() &&
+           llvm::is_contained(kinds, memory[index->getZExtValue()].kind);
   });
+}
+
+bool saidUntyped(const ModuleContext &module, const llvm::CallBase &call) {
+  using Kind = SafeUnit::Memory::Kind;
+  return saidOf(module, call, {Kind::Untyped, Kind::Begins});
+}
+
+/// Whether `function` returns what `call` gives it, as Clang writes it: through
+/// its locals.
+static bool returnsResult(const llvm::CallBase &call) {
+  llvm::SmallVector<const llvm::Value *, 8> left = {&call};
+  llvm::SmallPtrSet<const llvm::Value *, 8> seen;
+  while (!left.empty()) {
+    const llvm::Value *value = left.pop_back_val();
+    if (!seen.insert(value).second)
+      continue;
+    for (const llvm::User *user : value->users()) {
+      if (llvm::isa<llvm::ReturnInst>(user))
+        return true;
+      if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user)) {
+        if (store->getValueOperand() != value)
+          continue;
+        if (const auto *local =
+                llvm::dyn_cast<llvm::AllocaInst>(store->getPointerOperand()))
+          for (const llvm::User *read : local->users())
+            if (llvm::isa<llvm::LoadInst>(read))
+              left.push_back(read);
+      } else if (const auto *mark = llvm::dyn_cast<llvm::CallInst>(user)) {
+        // (The checker's marks.)
+        if (mark->getCalledFunction() != nullptr &&
+            mark->getCalledFunction()->getName().starts_with("__weavec.") &&
+            mark->arg_size() != 0 && mark->getArgOperand(0) == value)
+          left.push_back(user);
+      } else if (llvm::isa<llvm::PHINode, llvm::SelectInst, llvm::CastInst>(
+                     user)) {
+        left.push_back(user);
+      }
+    }
+  }
+  return false;
+}
+
+/// RFC 0055 amendment 17: `node = xmalloc(sizeof *node)` allocates for the type
+/// that Clang infers, which only the caller knows: it leaves the type's record
+/// in the thread's words, with a number of the function that it calls. A
+/// function that returns what it allocates takes the record when it starts, and
+/// allocates for that type, or hands it on to the function that it calls.
+static void handTypes(ModuleContext &module, llvm::Module &ir) {
+  const llvm::StringSet<> &allocators = module.options.safe->allocators;
+  if (allocators.empty())
+    return;
+  const auto numberOf = [&](const llvm::Function &function) {
+    return llvm::ConstantInt::get(module.i64,
+                                  llvm::xxh3_64bits(function.getName()) | 1U);
+  };
+  const auto leave = [&](llvm::CallBase &call, llvm::Value *record) {
+    llvm::IRBuilder<> builder(&call);
+    builder.CreateStore(record, heldWord(module, builder, AllocatesField));
+    builder.CreateStore(numberOf(*call.getCalledFunction()),
+                        heldWord(module, builder, AllocatorField));
+  };
+  std::vector<llvm::CallBase *> calls;
+  for (llvm::Function &function : ir)
+    for (llvm::Instruction &instruction : llvm::instructions(function))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction))
+        calls.push_back(call);
+  // What the function that runs was given, by function.
+  llvm::DenseMap<llvm::Function *, llvm::Value *> given;
+  const auto givenTo = [&](llvm::Function &function) {
+    llvm::Value *&record = given[&function];
+    if (record != nullptr)
+      return record;
+    llvm::IRBuilder<> builder(
+        &*function.getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+    llvm::Value *word = heldWord(module, builder, AllocatorField);
+    llvm::Value *mine = builder.CreateICmpEQ(
+        builder.CreateLoad(module.i64, word, "allocator"), numberOf(function));
+    record = builder.CreateSelect(
+        mine,
+        builder.CreateLoad(
+            module.ptr, heldWord(module, builder, AllocatesField), "allocates"),
+        llvm::ConstantPointerNull::get(module.ptr));
+    builder.CreateStore(llvm::ConstantInt::get(module.i64, 0), word);
+    return record;
+  };
+  for (llvm::CallBase *call : calls) {
+    const llvm::Function *callee = call->getCalledFunction();
+    if (callee == nullptr)
+      continue;
+    const bool known = allocators.contains(callee->getName());
+    llvm::StringRef type;
+    if (const llvm::MDNode *token =
+            known ? call->getMetadata(AllocatesMetadata)
+                  : call->getMetadata(llvm::LLVMContext::MD_alloc_token);
+        token != nullptr && token->getNumOperands() != 0)
+      if (const auto *name =
+              llvm::dyn_cast<llvm::MDString>(token->getOperand(0)))
+        type = name->getString();
+    // (`char *p = malloc(n); … return p;` says nothing of the type.)
+    const bool identified =
+        typeIdentified(module, type) &&
+        (known || !saidOf(module, *call, {SafeUnit::Memory::Kind::Untyped}));
+    if (known)
+      call->setMetadata(AllocatesMetadata, nullptr);
+    if (known && identified) {
+      leave(*call, typeRecord(module, typeKey(module, type, false), type));
+      continue;
+    }
+    llvm::Function &within = *call->getFunction();
+    if (identified || !allocators.contains(within.getName()) || skips(within) ||
+        (!known && (typedRow(*call) == nullptr || charBlocks(*call))) ||
+        saidOf(module, *call, {SafeUnit::Memory::Kind::Begins}) ||
+        !returnsResult(*call))
+      continue;
+    llvm::Value *record = givenTo(within);
+    if (known) {
+      leave(*call, record);
+      continue;
+    }
+    llvm::CallBase *marked = llvm::CallBase::addOperandBundle(
+        call, module.context.getOrInsertBundleTag(TypeBundle)->getValue(),
+        llvm::OperandBundleDef(TypeBundle.str(),
+                               llvm::ArrayRef<llvm::Value *>{record}),
+        call->getIterator());
+    marked->setMetadata(llvm::LLVMContext::MD_alloc_token, nullptr);
+    call->replaceAllUsesWith(marked);
+    call->eraseFromParent();
+  }
 }
 
 /// Before the optimizer: each allocation call whose type Clang inferred gets
@@ -350,14 +479,38 @@ void typeAllocations(ModuleContext &module, llvm::Function &function) {
   for (llvm::CallBase *call : calls) {
     llvm::Value *record = call->getOperandBundle(TypeBundle)->Inputs[0];
     const core::LibraryEntry *row = typedRow(*call);
-    if (row == nullptr) {
-      // (No longer an allocation the table types: the bundle goes.)
-      llvm::CallBase *plain = llvm::CallBase::removeOperandBundle(
+    const auto plain = [&](llvm::Instruction *at) {
+      return llvm::CallBase::removeOperandBundle(
           call, module.context.getOrInsertBundleTag(TypeBundle)->getValue(),
-          call->getIterator());
-      call->replaceAllUsesWith(plain);
+          at->getIterator());
+    };
+    // Amendment 17: a record that the caller leaves, if it left one.
+    const bool left = !llvm::isa<llvm::GlobalVariable>(record);
+    if (row == nullptr || llvm::isa<llvm::ConstantPointerNull>(record) ||
+        (left && llvm::isa<llvm::InvokeInst>(call))) {
+      // (No longer an allocation the table types: the bundle goes.)
+      llvm::CallBase *untyped = plain(call);
+      call->replaceAllUsesWith(untyped);
       call->eraseFromParent();
       continue;
+    }
+    if (left && row->typed->name != "realloc_typed") {
+      llvm::IRBuilder<> test(call);
+      test.SetCurrentDebugLocation(call->getDebugLoc());
+      llvm::Instruction *typed = nullptr;
+      llvm::Instruction *without = nullptr;
+      llvm::SplitBlockAndInsertIfThenElse(
+          test.CreateICmpNE(record, llvm::ConstantPointerNull::get(module.ptr)),
+          call, &typed, &without);
+
+      llvm::CallBase *untyped = plain(without);
+      call->moveBefore(typed->getIterator());
+      llvm::BasicBlock *join = typed->getSuccessor(0);
+      llvm::IRBuilder<> builder(join, join->getFirstNonPHIIt());
+      llvm::PHINode *either = builder.CreatePHI(module.ptr, 2);
+      call->replaceAllUsesWith(either);
+      either->addIncoming(call, typed->getParent());
+      either->addIncoming(untyped, without->getParent());
     }
     const llvm::StringRef name = row->typed->name;
     llvm::Value *flags = llvm::ConstantInt::get(module.i32, row->typedFlags);
@@ -466,8 +619,10 @@ void prepareFast(ModuleContext &module, llvm::Module &ir) {
   // §9: a program with a fast unit records no heap stacks and makes no
   // container annotations, unless its environment asks.
   announce(module, ir, "fast", "fast_program");
-  if (pools)
+  if (pools) {
+    handTypes(module, ir);
     markAllocations(module, ir);
+  }
   if (fastCxxUnit(module)) {
     clearEnded(module, ir);
     cloneTrusted(module, ir);

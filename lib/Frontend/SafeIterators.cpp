@@ -21,6 +21,7 @@
 #include "CodeVisitor.h"
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
+#include "SafePaths.h"
 #include "SafeTypes.h"
 #include "weavec/Frontend/SafeCheck.h"
 
@@ -471,7 +472,7 @@ public:
         if (block->succ_size() == 2 &&
             !llvm::isa_and_nonnull<clang::SwitchStmt, clang::CXXTryStmt>(
                 block->getTerminatorStmt()))
-          if (const clang::Expr *asked = block->getLastCondition())
+          if (const clang::Expr *asked = lastCondition(*block))
             refine(*asked, first, left);
         std::optional<State> &into = in[next->getBlockID()];
         if (!into) {

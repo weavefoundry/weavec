@@ -428,3 +428,10 @@ These come with the next version. The pages they changed say so. To use them now
 - **The note for a borrow that a call may have kept** says how the function's declaration can rule that out: `if 'read' keeps nothing of it, declare its parameter 'std::span<char> WEAVEC_BORROWED scratch'`.
 - **Safe C++: a helper may release the lock for a while.** `void compact(std::unique_lock<std::mutex> &lock) { …; lock.unlock(); write(); lock.lock(); … }` compiles if the lock is held again wherever it returns. See [`lock-held`](/reference/rules/lock-held/).
 - **A borrow of what a lock guards, given to a helper beside the guard**, is a [`call-alias`](/reference/rules/call-alias/) error if the helper may release the lock. It was accepted: the helper waited, another thread changed what the borrow pointed into, and the helper read on.
+- **Blocks from an `xmalloc` are typed.** `struct node *n = xmalloc(sizeof *n);` takes a block from the pool of its type, and its release gives it back, in whichever file the function is that allocates: four times as fast in a loop that does nothing else. A function that returns a `void *WEAVEC_OWNED` which it allocated needs nothing more.
+- **Safe C: a wrapper of `free`.** `xfree(b->text); xfree(b);`, with `void xfree(void *WEAVEC_OWNED p);` in another file, is accepted as `free` is.
+- **Safe C: `while (n-- && (v = next()).kind != END)`** says what the union of `v` holds.
+- **Safe C: a function that says `WEAVEC_PRESERVES`** may release what it made, and give up its own share of a counted block.
+- **Safe C: a thread may read `environ`** where the program declares it itself.
+- **Safe C++: callables that `emplace` and `std::make_unique` pass on.** `s.emplace(text, f); s->run();` compiles, with a class that keeps the `const std::function<…> &`, also after `f = nullptr;`. `std::make_unique<Loop>(1, f)` is now known to call `f`, which ends the borrows into what `f` changes.
+- **The notes of a leak** name the function that takes such a struct (`give 'v' to 'value_free' before this`), and `weavec fix` writes `WEAVEC_DROPS` on the parameter of `void engine_stop(struct engine *WEAVEC_OWNED *e)`.

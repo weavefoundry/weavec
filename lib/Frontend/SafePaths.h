@@ -209,6 +209,11 @@ private:
   std::vector<Asked> asked;
 };
 
+/// The expression that `block`, which has two ways on, branches on. Clang's own
+/// `getLastCondition` finds none where a temporary ends with the condition:
+/// `if ((v = next()).kind == END)`.
+const clang::Expr *lastCondition(const clang::CFGBlock &block);
+
 } // namespace weavec::frontend
 
 #endif // WEAVEC_LIB_FRONTEND_SAFEPATHS_H

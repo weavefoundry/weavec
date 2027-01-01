@@ -370,6 +370,10 @@ struct __weavec_rt_held_t {
    * address says where the stack was when the first was made. */
   uint64_t recorded;
   struct __weavec_rt_local *locals;
+  /* RFC 0055 amendment 17: the type that the function called `allocator` (a
+   * hash of its name) is to allocate for, which it takes when it starts. */
+  struct __weavec_rt_type *allocates;
+  uint64_t allocator;
 };
 struct __weavec_rt_local {
   uintptr_t address;

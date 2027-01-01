@@ -1906,7 +1906,7 @@ void Threads::run() {
   const auto onward = [&](const clang::CFGBlock *block, State state,
                           unsigned edge) {
     const clang::Stmt *condition =
-        block->succ_size() == 2 ? block->getLastCondition() : nullptr;
+        block->succ_size() == 2 ? lastCondition(*block) : nullptr;
     if (condition != nullptr)
       refine(state, condition, edge == 0);
     // (After a loop that joins each thread, all of them were.)
@@ -1942,7 +1942,7 @@ void Threads::run() {
           continue;
         PathFacts known = after.first;
         const clang::Expr *condition =
-            block->succ_size() == 2 ? block->getLastCondition() : nullptr;
+            block->succ_size() == 2 ? lastCondition(*block) : nullptr;
         if (paths != nullptr && condition != nullptr &&
             !paths->decide(known, *condition, at == 0))
           continue;

@@ -3710,6 +3710,15 @@ conversion agents reported (S7). They override the body.
      which nothing is known, and if that reading still has errors, one that
      keeps only the paths of flags apart is tried. Both are readings as the
      others are: the one with the fewest errors is reported.
+304. **Blocks given to a wrapper of `free` (amendment 257).** `xfree(b->text);
+     xfree(b);`, where another file defines `void xfree(void *WEAVEC_OWNED p)`,
+     was `owner-moved`: `b->text` was moved out of `b`, which is moved while it
+     still points there. With `free` itself it is accepted. A function that
+     takes a `void *` does not reach the members, so that nothing is said if
+     they are null: the compiler stores null in those that were moved out,
+     before the call. A function that takes a `struct box *` may read them, and
+     the error stays. Tests `ownership-released-by-wrapper.c`,
+     `test/Guards/released-by-wrapper.c`.
 
 ## Measured gates
 

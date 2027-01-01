@@ -2081,11 +2081,11 @@ void weavecRtReportWatched(void) {
 struct __weavec_rt_local weavecRtNoLocals[2];
 #if defined(__APPLE__)
 __thread struct __weavec_rt_held_t __weavec_rt_held = {
-    0, 0, 0, 0, 0, &weavecRtNoLocals[1]};
+    0, 0, 0, 0, 0, &weavecRtNoLocals[1], NULL, 0};
 #else
 __thread struct __weavec_rt_held_t __weavec_rt_held
-    __attribute__((tls_model("initial-exec"))) = {0, 0, 0,
-                                                  0, 0, &weavecRtNoLocals[1]};
+    __attribute__((tls_model("initial-exec"))) = {
+        0, 0, 0, 0, 0, &weavecRtNoLocals[1], NULL, 0};
 #endif
 struct __weavec_rt_leads_t __weavec_rt_leads;
 static uint64_t globalsLead;

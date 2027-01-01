@@ -42,7 +42,7 @@ namespace weavec::frontend::guard {
 
 llvm::Value *heldWord(ModuleContext &module, llvm::IRBuilder<> &builder,
                       unsigned field) {
-  auto *type = llvm::ArrayType::get(module.i64, 6);
+  auto *type = llvm::ArrayType::get(module.i64, HeldFields);
   llvm::GlobalVariable *held =
       module.module.getGlobalVariable(HeldName, /*AllowInternal=*/true);
   if (held == nullptr)
@@ -326,6 +326,21 @@ void expandChanges(ModuleContext &module, llvm::Module &ir) {
       for (llvm::CallBase *call : calls)
         holdDuring(module, *call, *change);
     }
+    // RFC 0055 amendment 17.
+    if (const auto *index =
+            llvm::dyn_cast<llvm::ConstantInt>(mark->getArgOperand(1));
+        unit != nullptr && index != nullptr)
+      if (const auto type = unit->allocates.find(index->getZExtValue());
+          type != unit->allocates.end()) {
+        llvm::SmallVector<llvm::CallBase *, 1> calls;
+        callsOf(*mark, calls);
+        for (llvm::CallBase *call : calls)
+          call->setMetadata(
+              AllocatesMetadata,
+              llvm::MDNode::get(
+                  module.context,
+                  llvm::MDString::get(module.context, type->second)));
+      }
     if (change != nullptr && change->kept)
       markEarly(*mark, mark->getArgOperand(0));
   }

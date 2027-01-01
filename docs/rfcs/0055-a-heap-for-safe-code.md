@@ -775,6 +775,22 @@ building it and from what S0 and the gates found. They override the body.
     asks only while it runs on one.
 
     The same call takes 81 µs. Test `entries-of-ended-threads` of `rt_test`.
+17. **Allocations through a function of the program (§1, §2).** Nearly every C
+    program has an `xmalloc`. What it allocates had no type, because only its
+    caller knows it: no block came from a pool or went back to one, each waited
+    for a sweep, and the loop of the jq trial that allocates and releases 20
+    million nodes took 1.69 s where plain `malloc` takes 0.29 s. A function that
+    returns a `void *WEAVEC_OWNED` may be one that allocates. A safe caller
+    leaves the record of the type that Clang infers from the call (its `sizeof`,
+    or the conversion of the result) in two new words of the thread's
+    (`__weavec_rt_held`), with a number made of the function's name. A function
+    that returns what it allocates, as its code shows, takes the record when it
+    starts if the number is its own, clears it, and allocates for that type, or
+    hands it on to the function of the kind that it calls. Where none was left
+    (a caller that is not safe), it allocates as before. What is recorded is
+    only what the runtime's checks compare, as it is for a `malloc`: a wrong
+    guess is a block of another type's pool, never a belief. The loop takes 0.41
+    s. Test `test/Guards/allocation-wrappers.c`.
 
 ## Measured gates
 

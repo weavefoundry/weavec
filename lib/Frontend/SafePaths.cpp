@@ -36,6 +36,25 @@
 
 namespace weavec::frontend {
 
+const clang::Expr *lastCondition(const clang::CFGBlock &block) {
+  // (Not one on whether a temporary was made.)
+  if (block.succ_size() < 2 ||
+      block.getTerminator().getKind() != clang::CFGTerminator::StmtBranch)
+    return nullptr;
+  for (const clang::CFGElement &element : llvm::reverse(block)) {
+    const auto statement = element.getAs<clang::CFGStmt>();
+    if (!statement)
+      continue;
+    const auto *last = llvm::dyn_cast<clang::Expr>(statement->getStmt());
+    if (last == nullptr)
+      return nullptr;
+    last = last->IgnoreParens();
+    const auto *full = llvm::dyn_cast<clang::FullExpr>(last);
+    return full == nullptr ? last : full->getSubExpr()->IgnoreParens();
+  }
+  return nullptr;
+}
+
 /// `expression` without parentheses and conversions to `bool` or of its
 /// own value.
 static const clang::Expr *bare(const clang::Expr *expression) {
@@ -420,7 +439,7 @@ bool PathTests::find(const clang::CFG &graph) {
     if (block->succ_size() != 2 || block->getTerminatorStmt() == nullptr ||
         llvm::isa<clang::SwitchStmt>(block->getTerminatorStmt()))
       continue;
-    const clang::Expr *condition = block->getLastCondition();
+    const clang::Expr *condition = lastCondition(*block);
     if (condition == nullptr)
       continue;
     const Shape shape = shapeOf(*condition, ast);
@@ -569,7 +588,7 @@ void PathTests::findAsked(const clang::CFG &graph) {
       if (!left.flags.contains(flag))
         own.ends.flags.insert(flag);
     if (const clang::Expr *condition =
-            block->succ_size() == 2 ? block->getLastCondition() : nullptr)
+            block->succ_size() == 2 ? lastCondition(*block) : nullptr)
       if (const auto found = indices.find(identityOf(shapeOf(*condition, ast)));
           found != indices.end() && !own.ends.tests.contains(found->second))
         own.uses.tests.insert(found->second);

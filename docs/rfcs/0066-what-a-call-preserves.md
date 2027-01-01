@@ -246,6 +246,14 @@ functions: a C++ program has containers.
    release `p`, which was not counted: `p->next = d->txq; d->txq = NULL;
    pkt_drop(d, p);` was accepted in a function that preserves `d`. Test:
    `test/Safe/ownership-preserves-taken.c`.
+10. **What a function made, or holds a share of (§3).** A function that says
+    `WEAVEC_PRESERVES` could not release a block that it had from a function of
+    another file: `t` might own one of the same type. A function that is given
+    nothing that owns such a block made it, or took it from elsewhere (RFC
+    0062); one whose parameters say `WEAVEC_PRESERVES` took nothing out of them.
+    What is counted may be given up too: a share of its own is not the last one
+    of a block that the parameter owns. What the block leads to is not the
+    function's, and may not be released. Test `ownership-preserves-shares.c`.
 
 ## Measured gates
 

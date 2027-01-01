@@ -58,6 +58,9 @@ bool sharedByAll(const clang::VarDecl &variable, ThreadKinds &kinds,
   return !variable.hasGlobalStorage() ||
          variable.getTLSKind() != clang::VarDecl::TLS_None ||
          ast.getSourceManager().isInSystemHeader(variable.getLocation()) ||
+         // (One that the program declares itself: `extern char **environ;`.)
+         (variable.isExternC() && variable.getDefinition() == nullptr &&
+          core::LibrarySpec::shipped().global(variable.getName())) ||
          kinds.shareable(type) ||
          (type.isConstQualified() && kinds.frozen(type));
 }

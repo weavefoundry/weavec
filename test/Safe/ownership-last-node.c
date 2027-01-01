@@ -126,7 +126,7 @@ void one_way(struct dq *q) {
 }
 
 void all(struct dq *q) {
-  q->head = NULL; // expected-error {{'q->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}} expected-note {{'q->head' owns a block since here; release it first ('free(q->head);'), move it into another owner, or, if it is always null here, say so: 'if (q->head) abort();'}}
+  q->head = NULL; // expected-error {{'q->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}} expected-note {{'q->head' may have a block from before; release it first ('free(q->head);'), move it into another owner, or, if it is always null here, say so: 'if (q->head) abort();'}}
   q->tail = NULL;
 }
 
@@ -170,7 +170,7 @@ void push_after(struct dq *q, struct job *WEAVEC_OWNED j) {
 
 void push_wrong(struct dq *q, struct job *WEAVEC_OWNED j) {
   if (q->head)
-    q->head = j; // expected-error {{'q->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}} expected-note {{'q->head' owns a block since here; release it first ('free(q->head);'), move it into another owner, or, if it is always null here, say so: 'if (q->head) abort();'}}
+    q->head = j; // expected-error {{'q->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}} expected-note {{'q->head' may have a block from before; release it first ('free(q->head);'), move it into another owner, or, if it is always null here, say so: 'if (q->head) abort();'}}
   else
     q->tail->next = j;
 }

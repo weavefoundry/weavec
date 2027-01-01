@@ -4,7 +4,8 @@
 // 0048 amendment 34: a reference that a trusted function returned is believed
 // where its address is kept in a local or returned. RFC 0035 amendment 18: the
 // length of a literal is known when the program is compiled.
-// RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --implicit-check-not="call {{.*}}@__weavec_rt_guard" --implicit-check-not="call {{.*}}@__weavec_rt_range" --implicit-check-not="call {{.*}}@__weavec_rt_strlen" --implicit-check-not="call {{.*}}@__weavec_rt_overlap"
+// (Without exceptions: a library's own `throw` stores to a block that is guarded.)
+// RUN: %weavec_cxx -std=c++20 -O2 -fno-exceptions -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --implicit-check-not="call {{.*}}@__weavec_rt_guard" --implicit-check-not="call {{.*}}@__weavec_rt_range" --implicit-check-not="call {{.*}}@__weavec_rt_strlen" --implicit-check-not="call {{.*}}@__weavec_rt_overlap"
 #include <map>
 #include <memory>
 #include <optional>

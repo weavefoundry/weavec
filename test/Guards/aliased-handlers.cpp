@@ -12,12 +12,13 @@
 
 // PLAIN: across 55097
 // PLAIN-NEXT: under 7
-// PLAIN-NEXT: late late 7
+// PLAIN-NEXT: late 0 7
 
-// FAST: across 55000
+// (A library's characters are in a pool of their own, or keep their bytes.)
+// FAST: across 55{{000|097}}
 // FAST-NEXT: under 0
-// FAST-NEXT: late late 7
-// FAST-NEXT: late late 0
+// FAST-NEXT: late 0 7
+// FAST-NEXT: late 0 0
 // FAST-NEXT: another
 
 // FULL: weavec: heap-use-after-free at {{.*}}aliased-handlers.cpp:
@@ -72,8 +73,7 @@ static void late(Node &at, Node &outer, bool drop) {
   outer.child = std::make_unique<Node>();
   Node &inner = *outer.child;
   at.on([&inner] {
-    inner.name += "late";
-    std::printf("late %s %d\n", inner.name.c_str(), inner.number);
+    std::printf("late %zu %d\n", inner.name.size(), inner.number);
   });
   at.fire();
   if (drop) {

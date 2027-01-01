@@ -3933,6 +3933,23 @@ cost nothing on G2's corpus, and amendment 22 removes 7 of its errors.
      `const` virtual function, changes nothing that the function borrowed: what
      a polymorphic object holds is not shown by its type, and a borrow of
      something that changes may not be stored in one (§6).
+274. **Callables that the library gives to a constructor** (§1, §3). Of
+     `s.emplace(v, f);`, with `f` a `std::function`, any call of the library
+     that is not known to copy `f` was taken to change it, so that an object
+     whose constructor keeps a reference to `f` was stale at once. What the call
+     makes says it, where one constructor of the program is run (amendment 257):
+     one that takes the callable by a reference to `const` does not change it.
+     Beside it, two holes: `std::make_unique<Runs>(1, f)`, and `emplace` of an
+     optional, of a second or later argument that is a `std::function`, did not
+     run `f`, as the parameter of an instance, `F &`, was taken for that of
+     `std::swap`; and one that was moved was taken to be kept, and not called.
+     What a parameter pack declares is now read as the pack's pattern, for each
+     argument; so is what a template of the program may keep of a pointer. And a
+     reference to a `std::function` whose calls return no borrow is one to the
+     whole of it, whatever its library's members could be: an object that keeps
+     one is good after `f = nullptr;`. One that returns a reference may lend what
+     it owns, and the object is a view of that too. Test
+     `test/Safe/cxx-callables-given-to-makers.cpp`.
 
 ## Measured gates
 

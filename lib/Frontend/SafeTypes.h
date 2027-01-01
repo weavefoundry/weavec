@@ -245,6 +245,9 @@ public:
   [[nodiscard]] static std::uint64_t nameIdentity(llvm::StringRef name);
   /// The layouts of the unit's allocated types and its globals.
   void collect(clang::TranslationUnitDecl &unitDecl);
+  /// RFC 0055 amendment 17: the types that the program's own functions allocate
+  /// for, with a layout at the end, under the name that the checks give it.
+  std::vector<clang::QualType> allocated;
   /// One site of `collect`'s walk, for a walk that is made anyway.
   void site(const clang::CXXNewExpr &expression);
   void site(const clang::CastExpr &cast);
@@ -416,6 +419,11 @@ public:
                    const llvm::DenseSet<const clang::VarDecl *> &locals);
   /// The mark on the function that `call` calls.
   void around(clang::CallExpr &call, std::uint64_t index);
+  /// RFC 0055 amendment 17: the name of the type that a call of an allocating
+  /// function of the program allocates for, as Clang infers it; empty if it
+  /// says none. Call conversions, by their calls.
+  std::string allocatedFor(const clang::CallExpr &call);
+  llvm::DenseMap<const clang::CallExpr *, const clang::CastExpr *> converted;
 
   clang::ASTContext &ast;
   SafeUnit &unit;

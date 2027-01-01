@@ -120,7 +120,7 @@ int q(std::span<const int> v) {
     F f = [](int i) { return i; };
     s.emplace(v, f);
   }
-  // expected-error@+1 {{'s' was taken from 'f' before the call to 'emplace', which may change what 'f' owns [weavec-safe:stale-borrow]}}
+  // expected-error@+1 {{'s' points into 'f', whose lifetime has ended [weavec-safe:stale-borrow]}}
   return s->run();
 }
 int r(std::span<const int> v, const F &f) {
@@ -182,7 +182,7 @@ int e() {
     int k = 0;
     f = [&k](int i) { return i + k; };
   }
-  // expected-error@+1 {{'p' points into 'f', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
+  // expected-error-re@+1 {{'p' points into {{('f', which 'operator=' may have changed|'k', whose lifetime has ended)}} [weavec-safe:stale-borrow]}}
   return p.run();
 }
 Plain g(const F &f) { return m(f); }

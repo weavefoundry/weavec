@@ -10902,6 +10902,7 @@ public:
       // (Before the code of a function that calls it is made: what the marks
       // say and what the rules say is of one reading.)
       inferNoReturn(*function);
+      noteAllocator(*function);
       markForCode(*function);
     } else if (llvm::isa<clang::NamespaceDecl, clang::LinkageSpecDecl,
                          clang::ExportDecl>(declaration)) {
@@ -10920,6 +10921,20 @@ public:
               ast.getTargetInfo().getPointerWidth(clang::LangAS::Default) == 64,
           out->fast);
     }
+  }
+  /// RFC 0055 amendment 17: a function that gives its caller a block may
+  /// allocate it.
+  void noteAllocator(const clang::FunctionDecl &function) {
+    const clang::ASTContext &ast = function.getASTContext();
+    if (!out->fast || !out->annotates || ast.getLangOpts().CPlusPlus ||
+        function.getIdentifier() == nullptr ||
+        !function.getReturnType()->isVoidPointerType() ||
+        !hasAnnotation(annotationsOf(function.getReturnType(), ast),
+                       OwnedAnnotation) ||
+        ast.getSourceManager().isInSystemHeader(function.getLocation()) ||
+        libraryRowOf(function, function.getNumParams()))
+      return;
+    out->allocators.insert(function.getName());
   }
   void HandleInlineFunctionDefinition(clang::FunctionDecl *function) override {
     inheritAnnotations(*function);

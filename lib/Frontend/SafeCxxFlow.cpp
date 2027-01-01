@@ -35,6 +35,7 @@
 #include "SafeCheckImpl.h"
 #include "SafeCxxKinds.h"
 #include "SafeParts.h"
+#include "SafePaths.h"
 
 #include "clang/AST/ASTLambda.h"
 #include "clang/AST/ExprCXX.h"
@@ -3346,6 +3347,25 @@ private:
                          holdsNone(each->getMember()->getType()));
                });
   }
+  /// Amendment 274: `call`, of the library, makes an object of the program
+  /// whose constructor takes `argument` by a reference to `const`.
+  [[nodiscard]] bool madeFromConst(const Call &call,
+                                   const Call::Argument &argument) {
+    if (std::less<>()(&argument, call.arguments.begin()) ||
+        !std::less<>()(&argument, call.arguments.end()))
+      return false;
+    const auto index =
+        static_cast<unsigned>(&argument - call.arguments.begin());
+    const auto made = makingOf(call);
+    if (!made.has_value() || made->first.constructor == nullptr ||
+        index < made->second)
+      return false;
+    const clang::CXXConstructorDecl &constructor = *made->first.constructor;
+    const unsigned at = index - made->second;
+    return at < made->first.given.size() && at < constructor.getNumParams() &&
+           constructor.getParamDecl(at)->getType()->isReferenceType() &&
+           !changes(constructor.getParamDecl(at));
+  }
   /// What `call` makes of its arguments holds nothing of `argument`.
   [[nodiscard]] bool madeWithout(const Call &call,
                                  const Call::Argument &argument) {
@@ -5804,7 +5824,7 @@ private:
         return value;
       refersOnly =
           !isLibrary(*product->getAsCXXRecordDecl()) &&
-          !(call.arguments.size() == 1 && CxxKinds::related(given, product)) &&
+          (call.arguments.size() != 1 || !CxxKinds::related(given, product)) &&
           kinds.namesOnlyAliased(product, given);
     }
     // Amendment 15: what it is given refers to nothing but whole objects of
@@ -5815,7 +5835,7 @@ private:
     if (!product.isNull() && product->getAsCXXRecordDecl() != nullptr &&
         !isLibrary(*product->getAsCXXRecordDecl()) && kinds.tracked(given) &&
         !CxxKinds::aliased(given->getAsCXXRecordDecl()) &&
-        !(call.arguments.size() == 1 && CxxKinds::related(given, product)) &&
+        (call.arguments.size() != 1 || !CxxKinds::related(given, product)) &&
         kinds.refersToAliased(given) && kinds.borrowsOnlyAliased(product)) {
       value.add(points(flow, expression));
       llvm::erase_if(value.loans, [&](const Loan &loan) {
@@ -9049,10 +9069,15 @@ private:
     const clang::FunctionDecl *pattern =
         callee == nullptr ? nullptr : callee->getTemplateInstantiationPattern();
     const unsigned index = parameter->getFunctionScopeIndex();
-    if (pattern == nullptr || index >= pattern->getNumParams() ||
+    if (pattern == nullptr || pattern->getNumParams() == 0 ||
         (callee->getPrimaryTemplate() == nullptr && !isLibrary(*callee)))
       return true;
-    const clang::QualType written = pattern->getParamDecl(index)->getType();
+    // (One of `Args &&...args` is declared as all of them are.)
+    clang::QualType written =
+        pattern->getParamDecl(std::min(index, pattern->getNumParams() - 1))
+            ->getType();
+    if (const auto *pack = written->getAs<clang::PackExpansionType>())
+      written = pack->getPattern();
     return isLibrary(*callee)
                ? !written->isDependentType()
                : !written.getNonReferenceType()->isTemplateTypeParmType();
@@ -9143,8 +9168,11 @@ private:
     const bool copied =
         constructor != nullptr && given->isRecordType() &&
         copiesGiven(ast.getCanonicalTagType(constructor->getParent()), given);
+    // (Nor one that the constructor which `emplace` runs takes as `const`.)
     if ((CxxKinds::anyCallable(given) && !copied) || record == nullptr)
-      return Change::Everything;
+      return record != nullptr && madeFromConst(call, argument)
+                 ? Change::Nothing
+                 : Change::Everything;
     if (inRanges(*callee) && !callee->getReturnType()->isVoidType()) {
       // (A range of the program may do anything where it is iterated.)
       if (!isLibrary(*record))
@@ -10351,7 +10379,7 @@ private:
                                        });
       if (whole || beside)
         value.add(named);
-      if (!whole && !kinds.pureView(given))
+      if (!whole && !kinds.pureView(given) && !kinds.givesNoBorrow(given))
         value.add(named.inside());
     }
     return value;
@@ -10941,14 +10969,13 @@ private:
     };
     const bool program =
         !hidden && call.callee != nullptr && !isLibrary(*call.callee) &&
-        !(call.method != nullptr && call.method->getParent()->isLambda()) &&
+        (call.method == nullptr || !call.method->getParent()->isLambda()) &&
         !llvm::isa<clang::CXXConstructorDecl>(call.callee);
     const auto pointedTo = [&](const clang::Expr *e) {
       return e->getType()->isPointerType() ? pointee(flow, e) : object(flow, e);
     };
     for (const Call::Argument &other : call.arguments)
       if (&other != &argument && !noPlace(other) && !givesItself(call, other) &&
-
           !(passesOn && receivedCallable(other.expression)) && !place(other) &&
           !comparedValue(call, other) && !(plain && saysKept(call, other)) &&
           !(kept && CxxKinds::anyCallable(other.expression->getType())) &&
@@ -12853,9 +12880,11 @@ private:
               where + " would keep a borrow of the parameter " +
                   nameOf(loan.root) + ", which its type does not show",
               at,
-              fix.empty() || CxxKinds::anyCallable(into)
-                  ? "store a copy that owns its data, or " + say
-                  : fix + ": store a copy that owns its data, or " + say);
+              (llvm::Twine(fix.empty() || CxxKinds::anyCallable(into)
+                               ? std::string()
+                               : fix + ": ") +
+               "store a copy that owns its data, or " + say)
+                  .str());
         return;
       }
       // Amendment 221: of this object, in one of several types that a
@@ -17108,7 +17137,7 @@ private:
   [[nodiscard]] bool swapsArgument(const Call &call,
                                    const Call::Argument &argument) {
     if (call.callee == nullptr || !isStandard(*call.callee) ||
-        argument.parameter == nullptr ||
+        argument.parameter == nullptr || forwarding(*argument.parameter) ||
         !keepsCallables(argument.expression->getType()))
       return false;
     const clang::FunctionDecl *pattern =
@@ -17307,7 +17336,8 @@ private:
   /// Amendment 266: the container that `expression`, an iterator or an inserter
   /// that is made here, is of: `v` of `v.begin()` and of `std::inserter(v,
   /// at)`.
-  [[nodiscard]] const clang::Expr *madeOver(const clang::Expr *expression) {
+  [[nodiscard]] static const clang::Expr *
+  madeOver(const clang::Expr *expression) {
     const clang::Expr *made =
         strip(strip(expression)->IgnoreImplicitAsWritten());
     if (const auto *of = llvm::dyn_cast<clang::CXXMemberCallExpr>(made))
@@ -23668,7 +23698,7 @@ private:
   /// The condition `block` branches on: of `a && b`, the operand it evaluated.
   [[nodiscard]] static const clang::Expr *
   branchOn(const clang::CFGBlock &block) {
-    if (const clang::Expr *last = block.getLastCondition())
+    if (const clang::Expr *last = lastCondition(block))
       return last;
     // (A call that may throw ends its block, and the branch has its own.)
     const clang::Expr *condition = nullptr;

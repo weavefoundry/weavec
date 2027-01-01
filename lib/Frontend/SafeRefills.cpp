@@ -20,6 +20,7 @@
 #include "SafeRefills.h"
 
 #include "SafeCheckImpl.h"
+#include "SafePaths.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
@@ -340,7 +341,7 @@ private:
       if (way.filled.empty())
         continue;
       const clang::Expr *condition =
-          way.block->succ_size() == 2 ? way.block->getLastCondition() : nullptr;
+          way.block->succ_size() == 2 ? lastCondition(*way.block) : nullptr;
       if (way.block->succ_size() > 1 && condition == nullptr)
         continue;
       unsigned successor = 0;

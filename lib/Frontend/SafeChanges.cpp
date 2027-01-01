@@ -2028,10 +2028,14 @@ void UnfollowedChanges::Impl::mark(clang::FunctionDecl &function) {
         llvm::any_of(call->arguments(), [](const clang::Expr *argument) {
           return argument->getType()->isFunctionPointerType();
         })) {
-      if (call->getBuiltinCallee() == 0)
+      if (call->getBuiltinCallee() == 0) {
+        const std::string type = marks.allocatedFor(*call);
+        const auto index = numbered({.call = call});
+        if (!type.empty())
+          unit.allocates.try_emplace(index, type);
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-        marks.around(const_cast<clang::CallExpr &>(*call),
-                     numbered({.call = call}));
+        marks.around(const_cast<clang::CallExpr &>(*call), index);
+      }
     } else if (const auto slot = releases.find(call); slot != releases.end()) {
       marks.kept(slot->second, numbered({.call = call}));
     }

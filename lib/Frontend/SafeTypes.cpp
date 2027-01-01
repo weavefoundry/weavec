@@ -1710,6 +1710,8 @@ void TypeLayouts::collect(clang::TranslationUnitDecl &unitDecl) {
   } sites;
   sites.self = this;
   sites.TraverseDecl(&unitDecl);
+  for (const clang::QualType type : allocated)
+    (void)layoutOf(type);
 }
 
 std::string TypeLayouts::symbolOf(const clang::VarDecl &variable) {
@@ -2643,9 +2645,17 @@ static bool linksOwned(clang::QualType pointer, const clang::ASTContext &ast) {
 }
 
 void TypeMarks::fills(clang::CallExpr &call) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  const bool known = rowOf(call).entry != nullptr ||
+                     llvm::any_of(markers, [&](const auto &marker) {
+                       return callee != nullptr && marker.second == callee;
+                     });
   for (clang::Stmt *&child : llvm::drop_begin(call.children())) {
     auto *argument = llvm::cast<clang::Expr>(child);
-    const clang::QualType type = argument->getType()->getPointeeType();
+    clang::QualType type = argument->getType()->getPointeeType();
+    // (`xfree(b)`, which takes a `void *`: amendment 304.)
+    if (!type.isNull() && type->isVoidType() && !known)
+      type = argument->IgnoreParenImpCasts()->getType()->getPointeeType();
     // (`&job`, of a struct with owners: RFC 0043, amendment 211.)
     const auto *address =
         llvm::dyn_cast<clang::UnaryOperator>(argument->IgnoreParenImpCasts());
@@ -2655,7 +2665,9 @@ void TypeMarks::fills(clang::CallExpr &call) {
           (type->isRecordType() &&
            ((address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
              ownsWithin(type, ast)) ||
-            linksOwned(argument->getType(), ast)))) ||
+            (argument->getType()->isVoidPointerType()
+                 ? ownsWithin(type, ast)
+                 : linksOwned(argument->getType(), ast))))) ||
         type->isFunctionPointerType() ||
         argument->isNullPointerConstant(
             ast, clang::Expr::NPC_ValueDependentIsNotNull) ||
@@ -2837,6 +2849,24 @@ void TypeMarks::whole(clang::Stmt **slot, std::uint64_t size) {
   rewrites.back().apply();
 }
 
+std::string TypeMarks::allocatedFor(const clang::CallExpr &call) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  if (callee == nullptr || callee->getIdentifier() == nullptr ||
+      !unit.allocators.contains(callee->getName()))
+    return {};
+  // (Amendment 40 of RFC 0054: a block that is allocated as its first part.)
+  const clang::CastExpr *as = converted.lookup(&call);
+  if (beginning.contains(as))
+    return {};
+  const clang::QualType type =
+      clang::infer_alloc::inferPossibleType(&call, ast, as);
+  if (type.isNull() || type->isVoidType())
+    return {};
+  layouts.allocated.push_back(type);
+  const auto named = clang::infer_alloc::getAllocTokenMetadata(type, ast);
+  return named ? named->TypeName.str().str() : std::string();
+}
+
 void TypeMarks::around(clang::CallExpr &call, std::uint64_t index) {
   kept(&*call.child_begin(), index);
 }
@@ -2938,6 +2968,13 @@ public:
   }
 
   bool VisitCastExpr(clang::CastExpr *cast) {
+    // (RFC 0055 amendment 17: what an allocation is for, if its size says
+    // nothing.)
+    if (cast->getType()->isPointerType() &&
+        !cast->getType()->isVoidPointerType())
+      if (const auto *made = llvm::dyn_cast<clang::CallExpr>(
+              cast->getSubExpr()->IgnoreParenCasts()))
+        marks.converted.try_emplace(made, cast);
     if (marks.seen(cast) || marks.passing.contains(cast))
       return true;
     const auto conversion = checkedConversion(*cast, ast);

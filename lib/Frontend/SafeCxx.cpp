@@ -4853,11 +4853,17 @@ private:
       return false;
     const clang::FunctionDecl *pattern =
         owner->getTemplateInstantiationPattern();
-    const unsigned index = parameter.getFunctionScopeIndex();
-    if (pattern == nullptr || index >= pattern->getNumParams())
+    if (pattern == nullptr || pattern->getNumParams() == 0)
       return false;
-    const clang::QualType written =
-        pattern->getParamDecl(index)->getType().getNonReferenceType();
+    // (One of `Args ...args` is declared as all of them are.)
+    clang::QualType written =
+        pattern
+            ->getParamDecl(std::min(parameter.getFunctionScopeIndex(),
+                                    pattern->getNumParams() - 1))
+            ->getType();
+    if (const auto *pack = written->getAs<clang::PackExpansionType>())
+      written = pack->getPattern();
+    written = written.getNonReferenceType();
     return written->isDependentType() && !written->isPointerType();
   }
 

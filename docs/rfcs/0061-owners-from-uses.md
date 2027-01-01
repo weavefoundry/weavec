@@ -796,6 +796,19 @@ written by hand.
     is not asked now, unless what it returns is what the place may still own and
     leads to nothing else (`char *WEAVEC_OWNED detach(struct buf *b);` for
     `b->data`). Test: `test/Safe/fix-drops-or-gives.c`.
+68. **The address of an owner that a call released** (§3). `jq = jq_init(); …
+    jq_teardown(&jq);`: the last call that could change the local was given its
+    address, by a parameter that is a pointer to an owner and does not say that
+    it releases the block. The fix of the leak is `WEAVEC_DROPS` on that
+    parameter (*likely*), as it is for a struct with owners; not for a local
+    that was null until the call, which fills it. Where no fix is planned the
+    note says it. Two notes say more of what is at hand: a struct that a
+    function of the program takes by value is given to that function
+    (`'value_free(v);'`), rather than one member of its union being released
+    with `free`, which is wrong for a counted block; and a place that was set to
+    null last *may have a block from before*, where the note pointed at the
+    `NULL` as what made it own one. Tests: `test/Safe/notes-leaks.c`,
+    `test/Driver/safe-fix-drops-owner.c`.
 
 ## Measured gates
 
