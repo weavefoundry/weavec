@@ -7342,7 +7342,7 @@ private:
   [[nodiscard]] bool lendsForResult(const clang::CXXMethodDecl &method) {
     const clang::QualType type = method.getReturnType();
     return !isLibrary(method) && !method.getParent()->isLambda() &&
-           !CxxKinds::pointerLike(type) && !onlyPolymorphic(type) &&
+           !CxxKinds::pointerLike(type) && !kinds.polymorphicHolder(type) &&
            !kinds.holdsErased(type) && CxxKinds::lendsObject(method) &&
            !lifetimeBoundThis(method);
   }
