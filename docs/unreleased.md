@@ -90,6 +90,7 @@ These come with the next version. The pages they changed say so. To use them now
 - **`weavec fix` tries again** a fix that it withdrew once you have changed the file.
 - **An annotation in the wrong place** says where it goes: `WEAVEC_DROPS` after the `*`, `WEAVEC_LIFETIMEBOUND` after the name.
 - **A function may work on a member of a tagged union**: `list_push(&v->as.list, item)`, `snprintf(v->as.text, …)`. The value cannot change to another kind until the call returns. See [tagged unions](/guides/safe-c/variants/).
+- **Tests of a tag add up.** After `if (v.kind == TEXT) … else if (v.kind == LIST) …`, a member that the union holds with either has no block left, which was reported as a leak, and `v.kind >= TEXT` tells as much as `==` does.
 - **One tag may say what several unions hold**, each with a mask of its own, which a macro may name, and a test of the tag tells which members own nothing. See [tagged unions](/guides/safe-c/variants/).
 - **`const` holds for what a function returns.** A finder that takes a pointer to `const` and returns one without it may be called for either. What it returns from a `const` list cannot be used to free the list's nodes. See [`owner-path`](/reference/rules/owner-path/).
 - **`--coverage`, `-fprofile-generate`, `-fsanitize=undefined` and `-fsanitize=fuzzer`** link with a downloaded toolchain.

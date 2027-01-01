@@ -39,7 +39,8 @@ excludedByTag(const clang::Expr &whole, const TaggedUnion &tagged,
               llvm::function_ref<bool(const clang::Stmt *)> leaves);
 
 /// RFC 0054 amendment 27: a condition that compares a member with a constant:
-/// `(v->type & bits) == value`, or not (`equal`).
+/// `(v->type & bits) == value`, or not (`equal`); with `less`, `<` in place of
+/// `==` (amendment 61).
 struct TagTest {
   const clang::MemberExpr *member = nullptr;
   /// Amendment 302: the calls of accessors of the file through which it is
@@ -49,6 +50,9 @@ struct TagTest {
   std::uint64_t bits = 0;
   std::uint64_t value = 0;
   bool equal = true;
+  bool less = false;
+  /// The bit that a negative value has; none of an unsigned member.
+  std::uint64_t sign = 0;
 
   /// Whether the member, of which `mask` gives `masked`, may be such that the
   /// condition is `truth`.

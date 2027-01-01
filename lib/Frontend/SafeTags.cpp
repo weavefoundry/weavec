@@ -285,6 +285,11 @@ bool excludedByTag(const clang::Expr &whole, const TaggedUnion &tagged,
 bool TagTest::allows(std::uint64_t masked, std::uint64_t mask,
                      bool truth) const {
   // (What `mask` leaves out may be anything.)
+  if (less) {
+    const std::uint64_t tested = masked & bits;
+    const bool told = (bits & ~mask) == 0 && (tested & sign) == 0;
+    return !told || (tested < value) == (truth == equal);
+  }
   const bool may =
       (value & ~bits) == 0 && ((value ^ masked) & bits & mask) == 0;
   const bool must = may && (bits & ~mask) == 0;
@@ -326,17 +331,26 @@ static std::optional<TagTest> tagTest(const clang::Expr &condition,
   // (As a condition, `e` is `e != 0`.)
   test.equal = false;
   if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(tested);
-      binary != nullptr && binary->isEqualityOp()) {
-    test.equal = binary->getOpcode() == clang::BO_EQ;
+      binary != nullptr && binary->isComparisonOp() &&
+      binary->getOpcode() != clang::BO_Cmp) {
+    clang::BinaryOperatorKind op = binary->getOpcode();
     auto known = constant(binary->getRHS());
     tested = binary->getLHS()->IgnoreParenImpCasts();
     if (!known) {
       known = constant(binary->getLHS());
       tested = binary->getRHS()->IgnoreParenImpCasts();
+      op = clang::BinaryOperator::reverseComparisonOp(op);
     }
     if (!known)
       return std::nullopt;
     against = *known;
+    test.less = binary->isRelationalOp();
+    test.equal = op == clang::BO_EQ || op == clang::BO_LT || op == clang::BO_LE;
+    // (`kind <= LIST` is `kind < LIST + 1`.)
+    if (test.less && (against < 0 || against == INT64_MAX))
+      return std::nullopt;
+    if (op == clang::BO_LE || op == clang::BO_GT)
+      ++against;
   }
   // (`kind_of(v) == TEXT`, `is_text(v)`.)
   while (const auto *call = llvm::dyn_cast<clang::CallExpr>(tested)) {
@@ -347,9 +361,9 @@ static std::optional<TagTest> tagTest(const clang::Expr &condition,
     test.through.push_back(call);
     tested = returned->IgnoreParenImpCasts();
     if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(tested);
-        binary != nullptr && binary->isEqualityOp()) {
+        binary != nullptr && binary->isComparisonOp()) {
       std::optional<TagTest> inner =
-          against != 0
+          against != 0 || test.less
               ? std::nullopt
               : tagTest(*tested, ast,
                         calls + static_cast<unsigned>(test.through.size()));
@@ -407,6 +421,8 @@ static std::optional<TagTest> tagTest(const clang::Expr &condition,
            : !fits(against))
     return std::nullopt;
   test.bits = bits ? static_cast<std::uint64_t>(*bits) & full : full;
+  if (test.member->getType()->isSignedIntegerOrEnumerationType())
+    test.sign = std::uint64_t{1} << (width - 1);
   const auto whole = static_cast<std::uint64_t>(against);
   test.value = whole & full;
   if (bits && test.value != whole)

@@ -1334,6 +1334,15 @@ building it and from what S0 and the gates found. They override the body.
     END)` does. Clang makes a temporary of such an assignment, whose end stood
     between the test and its branches, so that no rule read the test. Test
     `tagged-assigned-and-tested.c`.
+61. **What several tests leave (§3.4).** Amendment 27 reads one test of a tag: a
+    member that is for none of the values that it allows holds no block. A
+    member with two values, `char *WEAVEC_OWNED text WEAVEC_WHEN(NAME, TEXT)`,
+    was still said to own one after `if (v.kind == NAME) free(v.as.text); else
+    if (v.kind == TEXT) free(v.as.text);`. The values that the tests on the way
+    ruled out are kept now, until something may change the tag: an assignment to
+    it, and a call where anything but the function may reach it. `<`, `<=`, `>`
+    and `>=` with a constant are tests too. Test
+    `test/Safe/tagged-values-left.c`.
 
 ## Measured gates
 

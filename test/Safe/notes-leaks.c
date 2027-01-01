@@ -59,4 +59,4 @@ void reopen(struct state *s, int n) {
 }
 // CHECK: [[@LINE-3]]:10: error: 's->in' is assigned over while it may still own its block
 // CHECK-NEXT: s->in = fopen
-// CHECK: [[@LINE-5]]:10: note: 's->in' may have a block from before; release it first ('fclose(s->in);')
+// CHECK: [[@LINE-5]]:7: note: fix (likely): write 'if (s->in) fclose(s->in);' before this

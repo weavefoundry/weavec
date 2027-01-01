@@ -42,7 +42,7 @@ void b2(struct dev *WEAVEC_PRESERVES d, struct pkt *WEAVEC_OWNED p) {
   pkt_free(p->next);
   p->next = d->txq;
   d->txq = NULL;
-// expected-error@+1 {{'d' is WEAVEC_PRESERVES, and 'b2' releases a 'char' that 'd' may own [weavec-safe:owner-path]}}
+// expected-error@+1 {{'d' is WEAVEC_PRESERVES, and 'b2' releases a 'struct pkt' that 'd' may own [weavec-safe:owner-path]}}
   pkt_drop(d, p);
 }
 void b3(struct dev *WEAVEC_PRESERVES d) {
@@ -51,7 +51,7 @@ void b3(struct dev *WEAVEC_PRESERVES d) {
     return;
   d->txq = p->next;
   p->next = NULL;
-// expected-error@+1 {{'d' is WEAVEC_PRESERVES, and 'b3' releases a 'char' that 'd' may own [weavec-safe:owner-path]}}
+// expected-error@+1 {{'d' is WEAVEC_PRESERVES, and 'b3' releases a 'struct pkt' that 'd' may own [weavec-safe:owner-path]}}
   pkt_drop(d, p);
 }
 void b4(struct dev *WEAVEC_PRESERVES d) {

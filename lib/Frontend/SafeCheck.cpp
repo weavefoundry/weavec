@@ -1061,7 +1061,7 @@ bool madeOwner(const clang::CallExpr &call, const clang::ASTContext &ast) {
 }
 
 void addReferred(clang::QualType type, const clang::ASTContext &ast,
-                 std::set<const clang::Type *> &blocks) {
+                 OrderedTypes &blocks) {
   llvm::SmallPtrSet<const clang::Type *, 16> seen;
   llvm::SmallVector<clang::QualType, 16> left = {type};
   while (!left.empty()) {
@@ -2693,7 +2693,7 @@ public:
     else if (type->isPointerType() && type->getPointeeType().isConstQualified())
       message = "WEAVEC_PRESERVES is on a pointer to 'const', through which "
                 "nothing is released";
-    else if (std::set<const clang::Type *> blocks;
+    else if (OrderedTypes blocks;
              !type->isPointerType() ||
              (!type->getPointeeType()->isIncompleteType() &&
               (addReferred(type->getPointeeType(), ast, blocks),

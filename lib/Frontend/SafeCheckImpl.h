@@ -775,7 +775,7 @@ struct LinkIn {
 /// RFC 0066 amendment 7: the types of the blocks that the pointers in a `type`
 /// lead to an owner of, however far, by references too.
 void addReferred(clang::QualType type, const clang::ASTContext &ast,
-                 std::set<const clang::Type *> &blocks);
+                 OrderedTypes &blocks);
 
 /// Whether a `type` is an owner, or holds one in its own bytes.
 [[nodiscard]] bool ownsWithin(clang::QualType type,
@@ -1060,7 +1060,7 @@ struct OwnerChanges {
   std::map<unsigned, OwnerMembers> parameters;
   /// Amendment 249: those below which it may store an owner, and what is in
   /// the blocks that it may store there, by the types (null: anything).
-  std::map<unsigned, std::set<const clang::Type *>> fills;
+  std::map<unsigned, OrderedTypes> fills;
   /// Amendment 250: those of them where it does through a local that points to
   /// an owner (`*p = n;`), which may be null before.
   std::set<unsigned> refills;
@@ -1093,13 +1093,13 @@ struct Releases {
   bool any = false;
   /// What the pointers it releases point to; those that it reached from a
   /// parameter, or that are one, by the parameter.
-  std::set<const clang::Type *> types;
-  std::map<unsigned, std::set<const clang::Type *>> from;
+  OrderedTypes types;
+  std::map<unsigned, OrderedTypes> from;
   /// The parameters from which some of those were reached: of any other, only
   /// the block it points to (amendment 141).
   std::set<unsigned> inside;
   /// Amendment 243: what those pointers point to.
-  std::map<unsigned, std::set<const clang::Type *>> below;
+  std::map<unsigned, OrderedTypes> below;
   /// RFC 0066: it may release a table of pointers of what an argument owns, in
   /// a function that says it preserves the rest.
   bool tables = false;
@@ -1108,14 +1108,14 @@ struct Releases {
   bool unseen = false;
   /// RFC 0066 amendment 7: what those functions may release by the references
   /// in what they are given.
-  std::set<const clang::Type *> referred;
+  OrderedTypes referred;
   /// Amendment 217: what `types` and `from` say, by the parameter that each was
   /// reached through, whatever the function stored below it; and the others.
-  std::map<unsigned, std::set<const clang::Type *>> passed;
-  std::set<const clang::Type *> elsewhere;
+  std::map<unsigned, OrderedTypes> passed;
+  OrderedTypes elsewhere;
   /// What makes `any` or `unseen` so, and, for each type, one that releases it.
   const clang::Stmt *why = nullptr;
-  std::map<const clang::Type *, const clang::Stmt *> where;
+  TypeMap<const clang::Stmt *> where;
   /// The call that `why` stands for, in a function that it runs.
   const clang::CallExpr *inner = nullptr;
 };

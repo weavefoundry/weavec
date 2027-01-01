@@ -783,6 +783,9 @@ struct Flow {
   /// Amendment 243: pairs of locals that a test found to point to two objects
   /// (`if (first != n)`), while each has the value it had then.
   DeclSet<std::pair<const clang::VarDecl *, const clang::VarDecl *>> unlike;
+  /// RFC 0054 amendment 61: the values that the tag of a union does not have
+  /// here, by the tests of it: the union's place, and the value.
+  std::set<std::pair<Place, std::uint64_t>> excluded;
   /// Amendment 245: the pairs of locals that may point into one block (`best =
   /// n;`, until `n = n->next`), where one is above the other.
   DeclSet<std::pair<const clang::VarDecl *, const clang::VarDecl *>> level;
@@ -1637,6 +1640,11 @@ join(Flow &into, const Flow &from,
     changed = into.arrived.insert(each).second || changed;
   for (const auto &each : from.along)
     changed = into.along.insert(each).second || changed;
+  changed = std::erase_if(into.excluded,
+                          [&](const auto &each) {
+                            return !from.excluded.contains(each);
+                          }) != 0 ||
+            changed;
   changed = std::erase_if(into.unlike,
                           [&](const auto &each) {
                             return !from.unlike.contains(each);
@@ -2648,7 +2656,7 @@ private:
     if (!second->isRecordType() || opaque(second))
       return false;
     const auto within = [&](clang::QualType outer, clang::QualType inner) {
-      std::set<const clang::Type *> types{
+      OrderedTypes types{
           outer.getCanonicalType().getUnqualifiedType().getTypePtr()};
       ownedTypes(outer, types);
       return mayBeWithin(inner, types);
@@ -3607,11 +3615,13 @@ private:
   }
 
   /// Whether a `type` points to another of its kind, which it may own (no
-  /// declaration needs to say so yet).
+  /// declaration needs to say so yet; not a system's, as a `FILE`).
   [[nodiscard]] static bool linked(clang::QualType type) {
     const clang::RecordDecl *record = type->getAsRecordDecl();
     record = record == nullptr ? nullptr : record->getDefinition();
     return record != nullptr &&
+           !record->getASTContext().getSourceManager().isInSystemHeader(
+               record->getLocation()) &&
            llvm::any_of(record->fields(), [&](const clang::FieldDecl *field) {
              const clang::QualType below = field->getType();
              return below->isPointerType() &&
@@ -3951,6 +3961,29 @@ private:
     return cat("free(", name, ");");
   }
 
+  /// `if (s->in) `, where `family`, which releases `name`, takes no null and
+  /// the place may hold it: a member may on a path beside the one whose state
+  /// this is (`if (s->in == NULL || again) s->in = fopen(...);`).
+  [[nodiscard]] static std::string unlessNull(llvm::StringRef family,
+                                              const Place &place,
+                                              const std::string &name,
+                                              const OwnerState &state) {
+    const std::optional<core::LibraryMatch> row =
+        core::LibrarySpec::shipped().lookup(family, 1);
+    const core::LibraryParam *parameter =
+        !row || row->entry == nullptr || row->entry->params.empty()
+            ? nullptr
+            : &row->entry->params.front();
+    // (A handle that is null is for the library to refuse.)
+    const bool takesNull =
+        parameter == nullptr ||
+        (!parameter->handle &&
+         parameter->null != core::LibraryParam::Null::Forbidden);
+    return takesNull || ((state.bits & StateNull) == 0 && place.path.empty())
+               ? std::string()
+               : cat("if (", name, ") ");
+  }
+
   /// What releases the block of `place`, which is written `name`: the one
   /// function of the program that takes its type over (and what it links to),
   /// or `free`.
@@ -3958,7 +3991,8 @@ private:
                                     const OwnerState &state) {
     if (const std::optional<llvm::StringRef> own = familyAt(place, state);
         own && !own->empty() && !state.mixed)
-      return cat(releasedWith(*own, name), ";");
+      return cat(unlessNull(*own, place, name, state), releasedWith(*own, name),
+                 ";");
     if (const std::optional<std::string> release =
             releasedElsewhere(place, state, name, /*told=*/true))
       return *release;
@@ -3981,7 +4015,8 @@ private:
         (walks(*releases) || !linked(type->getPointeeType())))
       return cat(releases->getName(), "(", name, ");");
     if (const llvm::StringRef family = familyFor(type); !family.empty())
-      return cat(releasedWith(family, name), ";");
+      return cat(unlessNull(family, place, name, state),
+                 releasedWith(family, name), ";");
     return cat("free(", name, ");");
   }
 
@@ -8529,7 +8564,7 @@ private:
             owner.getCanonicalType()))
       return true;
     const clang::QualType block = owner->getPointeeType();
-    std::set<const clang::Type *> types{
+    OrderedTypes types{
         block.getCanonicalType().getUnqualifiedType().getTypePtr()};
     return !ownedUnder(block, types) ||
            mayBeIn(borrow->getPointeeType(), types);
@@ -10729,7 +10764,7 @@ private:
   }
 
   /// The types of the blocks that an object of type `type` owns, and those own.
-  void ownedTypes(clang::QualType type, std::set<const clang::Type *> &found,
+  void ownedTypes(clang::QualType type, OrderedTypes &found,
                   unsigned depth = 0) const {
     type = ast.getBaseElementType(type);
     const clang::RecordDecl *record = type->getAsRecordDecl();
@@ -10768,7 +10803,7 @@ private:
         !given->getPointeeType()->isRecordType() ||
         given->getPointeeType()->isIncompleteType() || isOwnerType(result))
       return false;
-    std::set<const clang::Type *> owned;
+    OrderedTypes owned;
     ownedTypes(given->getPointeeType(), owned);
     const std::function<bool(clang::QualType, unsigned)> all =
         [&](clang::QualType type, unsigned depth) {
@@ -22234,7 +22269,7 @@ private:
     const Releases &releases = releasesOf(call);
     if (releases.any)
       return true;
-    std::set<const clang::Type *> types = releases.types;
+    OrderedTypes types = releases.types;
     for (const auto &[from, released] : releases.from)
       if (from != index)
         types.insert(released.begin(), released.end());
@@ -22244,8 +22279,7 @@ private:
   /// Amendment 167: the blocks that an object of type `type` owns, by what its
   /// members declare: `types` gets what each of them is a block of. False if
   /// that is not known (an incomplete type, a `void *`).
-  [[nodiscard]] bool ownedUnder(clang::QualType type,
-                                std::set<const clang::Type *> &types,
+  [[nodiscard]] bool ownedUnder(clang::QualType type, OrderedTypes &types,
                                 unsigned depth = 0) const {
     type = ast.getBaseElementType(type);
     if (depth > 16)
@@ -22282,7 +22316,7 @@ private:
   /// argument owns by its type. (What it finds by a reference, or in a global,
   /// is RFC 0062's.)
   [[nodiscard]] bool reachesUnder(const clang::CallExpr &call, unsigned index,
-                                  std::set<const clang::Type *> &types) const {
+                                  OrderedTypes &types) const {
     const clang::QualType type = call.getArg(index)->getType();
     if (!type->isPointerType())
       return ownedUnder(type, types);
@@ -22312,8 +22346,7 @@ private:
 
   /// Amendment 167: whether an object of type `to` may be in a block that is
   /// declared as one of `types`: a struct is not in one of numbers or pointers.
-  [[nodiscard]] bool mayBeWithin(clang::QualType to,
-                                 std::set<const clang::Type *> types) const {
+  [[nodiscard]] bool mayBeWithin(clang::QualType to, OrderedTypes types) const {
     if (to->isRecordType())
       std::erase_if(types, [](const clang::Type *type) {
         return type->isScalarType() && !type->isCharType();
@@ -22329,7 +22362,7 @@ private:
     if (definitionOf(call) != nullptr || rowOf(call).entry != nullptr)
       return false;
     const auto outside = [&](unsigned owner, unsigned part) {
-      std::set<const clang::Type *> types;
+      OrderedTypes types;
       const clang::QualType to = pointeeGiven(call.getArg(part));
       const clang::QualType from = pointeeGiven(call.getArg(owner));
       if (to.isNull() || from.isNull() || to->isPointerType() ||
@@ -22351,11 +22384,11 @@ private:
         !to->isRecordType())
       return false;
     const clang::QualType pointee = pointeeGiven(call.getArg(changed));
-    std::set<const clang::Type *> types;
+    OrderedTypes types;
     ownedTypes(pointee, types);
     for (const clang::QualType whole : wholes(pointee))
       ownedTypes(whole, types);
-    std::set<const clang::Type *> below;
+    OrderedTypes below;
     return ownedUnder(pointee, below) &&
            llvm::all_of(types,
                         [&](const clang::Type *type) {
@@ -22370,7 +22403,7 @@ private:
   /// is converted to; one made from numbers alone is a new block.
   [[nodiscard]] bool resultUnder(const clang::CallExpr &call,
                                  const clang::FunctionDecl &in,
-                                 std::set<const clang::Type *> &types) const {
+                                 OrderedTypes &types) const {
     const clang::QualType type = call.getType();
     // (What nothing that is given owns did not come out of it. What comes out
     // and is no owner by its declaration is still where it was.)
@@ -22404,7 +22437,7 @@ private:
   /// tell. Not of the arguments `apart`.
   [[nodiscard]] bool
   releasesByTypes(const clang::CallExpr &call, const clang::FunctionDecl &in,
-                  std::set<const clang::Type *> &types,
+                  OrderedTypes &types,
                   const std::map<unsigned, unsigned> &apart = {}) const {
     return definitionOf(call) == nullptr && rowOf(call).entry == nullptr &&
            call.getBuiltinCallee() == 0 &&
@@ -22457,7 +22490,7 @@ private:
         call.getBuiltinCallee() != 0 || held.isNull() ||
         !held->isPointerType() || held->getPointeeType()->isPointerType())
       return false;
-    std::set<const clang::Type *> types;
+    OrderedTypes types;
     // (`update(n->index)`, with what `n` owns: that does not own `n`.)
     const auto below = [&](const clang::Expr *argument) {
       const clang::Expr *given = argument->IgnoreParenImpCasts();
@@ -22506,7 +22539,7 @@ private:
     if (llvm::any_of(members, namesOwner))
       return false;
     const Releases &releases = releasesOf(call);
-    std::set<const clang::Type *> types = releases.types;
+    OrderedTypes types = releases.types;
     for (const auto &[from, released] : releases.from)
       types.insert(released.begin(), released.end());
     return !releases.any && !mayBeIn(type->getPointeeType(), types) &&
@@ -22528,7 +22561,7 @@ private:
         type->getPointeeType()->isPointerType())
       return false;
     const Releases &releases = releasesOf(call);
-    std::set<const clang::Type *> types = releases.types;
+    OrderedTypes types = releases.types;
     for (const auto &[from, released] : releases.from)
       types.insert(released.begin(), released.end());
     const auto namesOwner = [&](const clang::FieldDecl *member) {
@@ -22542,7 +22575,7 @@ private:
     if (named && !types.empty())
       return false;
     const clang::QualType pointee = pointeeGiven(call.getArg(index));
-    std::set<const clang::Type *> below;
+    OrderedTypes below;
     if (releases.any || (releases.tables && !types.empty()) ||
         pointee.isNull() || !pointee->isRecordType() ||
         !ownedUnder(pointee, below) ||
@@ -22561,12 +22594,12 @@ private:
   /// Amendment 202: `call` stores to no owner in an object of one of `types`,
   /// whatever leads there, by the types of what its function changes.
   [[nodiscard]] bool changesNoneOf(const clang::CallExpr &call,
-                                   const std::set<const clang::Type *> &types) {
+                                   const OrderedTypes &types) {
     const OwnerChanges &changes = changesOf(call);
     if (changes.all || changes.assigns)
       return false;
     const auto apart = [&](clang::QualType changed) {
-      std::set<const clang::Type *> objects;
+      OrderedTypes objects;
       if (!ownedUnder(changed, objects))
         return false;
       objects.insert(ast.getBaseElementType(changed)
@@ -22672,7 +22705,7 @@ private:
               filled != known[given.callee].fills.end())
             for (const OwnerRoot &root : given.roots) {
               // (A copy: `mine` may be the callee's.)
-              const std::set<const clang::Type *> types = filled->second;
+              const OrderedTypes types = filled->second;
               mine.fills[root.parameter].insert(types.begin(), types.end());
               if (known[given.callee].refills.contains(given.parameter))
                 mine.refills.insert(root.parameter);
@@ -23001,7 +23034,7 @@ private:
       return {};
     OwnerMembers members;
     for (const clang::FieldDecl *field : record->getDefinition()->fields()) {
-      std::set<const clang::Type *> types;
+      OrderedTypes types;
       (void)ownedUnder(field->getType(), types);
       if (mayBeWithin(held, types))
         members.insert(field);
@@ -23158,7 +23191,7 @@ private:
       }
     };
     const auto fills = [&](const clang::Expr *lvalue) {
-      std::set<const clang::Type *> types;
+      OrderedTypes types;
       const clang::QualType stored = lvalue->getType();
       if (!stored->isPointerType() || stored->getPointeeType()->isVoidType() ||
           !ownedUnder(stored->getPointeeType(), types))
@@ -26801,7 +26834,11 @@ private:
           takenFrom->emplace_back(place, given.place.place.root);
         const llvm::SaveAndRestore<bool> along(
             movesAlong, follow && !following->back().second.empty());
-        out[place] = takeOwner(flow, value, name, how, by);
+        std::vector<const clang::Decl *> into;
+        if (!place.path.empty() && place.path.back() != StepDeref &&
+            place.path.back() != StepIndex)
+          into.push_back(fieldOf(place.path.back()));
+        out[place] = takeOwner(flow, value, name, how, by, std::move(into));
       } else if (!holdsOwners(type)) {
         return;
       } else if (type->isRecordType()) {
@@ -27049,6 +27086,7 @@ private:
     if (const auto *call = llvm::dyn_cast<clang::CallExpr>(statement)) {
       endsBeside(flow, *call);
       forgetAnswers(flow);
+      forgetTags(flow, /*written=*/nullptr, call);
       forgetLent(flow, *call);
       handleChosen(flow, *call);
       if (assignedThrough(*call)) {
@@ -27163,6 +27201,8 @@ private:
       } else if (binary->isCompoundAssignmentOp()) {
         arithmetic(flow, binary->getLHS());
         clearTagged(flow, *binary);
+        const Located changed = placeOf(binary->getLHS());
+        forgetTags(flow, &changed);
         forgetHolder(flow, variableOf(binary->getLHS()));
         forgetSlots(flow, binary->getLHS());
         noteResult(flow, variableOf(binary->getLHS()), nullptr);
@@ -27176,8 +27216,10 @@ private:
     if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(statement)) {
       if (unary->isIncrementDecrementOp()) {
         arithmetic(flow, unary->getSubExpr());
-        if (const Located stepped = placeOf(unary->getSubExpr()); stepped.known)
+        const Located stepped = placeOf(unary->getSubExpr());
+        if (stepped.known)
           clearTagged(flow, stepped, unary->getSubExpr());
+        forgetTags(flow, &stepped);
         forgetHolder(flow, variableOf(unary->getSubExpr()));
         forgetSlots(flow, unary->getSubExpr());
         noteResult(flow, variableOf(unary->getSubExpr()), nullptr);
@@ -27198,6 +27240,9 @@ private:
               borrow.element.reset();
           });
           forgetEither(flow, variable);
+          std::erase_if(flow.excluded, [&](const auto &each) {
+            return each.first.root == variable;
+          });
           forgetHolder(flow, variable);
           dropCounted(flow, nameOf(*variable), declaration);
           handleDecl(flow, *variable, declaration);
@@ -30202,7 +30247,7 @@ private:
       return false;
     llvm::SmallVector<Place, 8> fields;
     ownerFields(node->getPointeeType(), Place{}.with(StepDeref), fields);
-    std::set<const clang::Type *> types;
+    OrderedTypes types;
     for (const Place &field : fields) {
       const clang::FieldDecl &member = *fieldOf(field.path.back());
       if (ownerLink(member, ast))
@@ -30719,7 +30764,7 @@ private:
       return false;
     if (preservedBy(*call))
       return true;
-    std::set<const clang::Type *> types;
+    OrderedTypes types;
     return llvm::all_of(
                llvm::seq(call->getNumArgs()),
                [&](unsigned i) { return reachesUnder(*call, i, types); }) &&
@@ -30889,7 +30934,7 @@ private:
             beside.emplace_back(local, second);
             continue;
           }
-          std::set<const clang::Type *> types;
+          OrderedTypes types;
           if (!reachesUnder(*call, j, types) || !types.empty())
             other.insert(local);
         }
@@ -30943,7 +30988,7 @@ private:
         any = true;
         continue;
       }
-      std::set<const clang::Type *> types;
+      OrderedTypes types;
       if (!reachesUnder(call, i, types) || !types.empty())
         return false;
     }
@@ -31054,13 +31099,13 @@ private:
     return found;
   }
 
-  void notePassed(const clang::CallExpr &call,
-                  std::set<const clang::Type *> types, const Made &mine,
-                  const auto &through, Releases &found) const {
+  void notePassed(const clang::CallExpr &call, OrderedTypes types,
+                  const Made &mine, const auto &through,
+                  Releases &found) const {
     std::set<unsigned> roots;
     bool other = false;
     for (unsigned i = 0; i < call.getNumArgs(); ++i) {
-      std::set<const clang::Type *> given;
+      OrderedTypes given;
       std::ignore = reachesUnder(call, i, given);
       if (given.empty() || mine.has(call.getArg(i)))
         continue;
@@ -31407,7 +31452,7 @@ private:
         // (RFC 0067 amendment 28: once the caller's lock is given back, another
         // thread may release what it guards.)
         if (summaries.givesUp.contains(body->getCanonicalDecl())) {
-          std::set<const clang::Type *> guarded;
+          OrderedTypes guarded;
           if (const clang::MemberExpr *lock = givenBack(*call))
             unknown(!ownedUnder(
                 ast.getCanonicalTagType(
@@ -31452,10 +31497,10 @@ private:
                   mine.has(call->getArg(i)) ||
                   keptBelow(parameterType(*call, i)))
                 continue;
-              std::set<const clang::Type *> types;
+              OrderedTypes types;
               unknown(!reachesUnder(*call, i, types));
               if (apart.contains(i)) {
-                if (std::set<const clang::Type *> *const own = takes(i))
+                if (OrderedTypes *const own = takes(i))
                   own->insert(types.begin(), types.end());
                 continue;
               }
@@ -31480,16 +31525,16 @@ private:
               given[i] = {.index = *root, .given = true, .reached = true};
           // (Not one that is given nothing that leads anywhere, by its name or
           // through a pointer: `hash(1)`, `test(c)`.)
-          if (std::set<const clang::Type *> types;
+          if (OrderedTypes types;
               (callee != nullptr ? definitionOf(callee) == nullptr
                                  : givesNumbers(*call)) &&
               releasesByTypes(*call, *body, types, apart)) {
             if (givesNumbers(*call))
               return;
             for (const unsigned i : llvm::make_first_range(apart)) {
-              std::set<const clang::Type *> taken;
+              OrderedTypes taken;
               unknown(!reachesUnder(*call, i, taken));
-              if (std::set<const clang::Type *> *const own = takes(i))
+              if (OrderedTypes *const own = takes(i))
                 own->insert(taken.begin(), taken.end());
             }
             if (types.empty() && !apart.empty() &&
@@ -31497,7 +31542,7 @@ private:
               return;
             if (types.empty()) {
               // (`db_read(db, key)`: only by what `db` refers to.)
-              std::set<const clang::Type *> referred;
+              OrderedTypes referred;
               for (const clang::Expr *argument : call->arguments())
                 addReferred(argument->IgnoreParenCasts()->getType(), ast,
                             referred);
@@ -31657,7 +31702,7 @@ private:
     // Amendment 249: what it released of the others.
     if (!passed && !without.empty() && variable != nullptr &&
         variable->getType()->isPointerType()) {
-      std::set<const clang::Type *> others = releases.elsewhere;
+      OrderedTypes others = releases.elsewhere;
       for (const auto &[index, from] : releases.passed)
         if (!llvm::is_contained(without, index))
           others.insert(from.begin(), from.end());
@@ -31668,7 +31713,7 @@ private:
     // Amendment 244: what the link of `after` had when the function was called
     // is not among what it released through that.
     if (passed && variable != nullptr) {
-      std::set<const clang::Type *> others = releases.elsewhere;
+      OrderedTypes others = releases.elsewhere;
       for (const auto &[index, from] : releases.passed)
         if (index >= call.getNumArgs() ||
             variableOf(call.getArg(index)->IgnoreParenCasts()) != after)
@@ -31676,7 +31721,7 @@ private:
       const clang::QualType to = variable->getType()->getPointeeType();
       return mayBeIn(to, others) || (releases.tables && inTable(to));
     }
-    std::set<const clang::Type *> types = releases.types;
+    OrderedTypes types = releases.types;
     for (const auto &[index, from] : releases.from) {
       // (RFC 0066 amendment 9: `from` has only what the caller gave there.)
       if (llvm::is_contained(without, index) || llvm::is_contained(own, index))
@@ -31699,7 +31744,7 @@ private:
   /// Whether an object of type `to` may be in a block that is released as one
   /// of `types`.
   [[nodiscard]] bool mayBeIn(clang::QualType to,
-                             const std::set<const clang::Type *> &types) const {
+                             const OrderedTypes &types) const {
     if (types.empty())
       return false;
     if (to->isVoidType() || to->isIncompleteType())
@@ -32043,7 +32088,7 @@ private:
       llvm::SmallVector<Anchor, 2> reached;
       // (Of a function of another file: the blocks that it may release there.)
       bool byTypes = definitionOf(call) == nullptr;
-      std::set<const clang::Type *> released;
+      OrderedTypes released;
       for (const auto &[place, borrow] : flow.views) {
         const clang::QualType member = declaredType(place);
         if (!member.isNull() && member->isPointerType() &&
@@ -33906,7 +33951,7 @@ private:
                                         calleeName(*releases.inner), "'"))};
     }
     const clang::QualType pointee = parameter.getType()->getPointeeType();
-    std::set<const clang::Type *> below;
+    OrderedTypes below;
     if (isOwnerType(pointee))
       below.insert(pointee->getPointeeType().getCanonicalType().getTypePtr());
     ownedTypes(isOwnerType(pointee) ? pointee->getPointeeType() : pointee,
@@ -33925,7 +33970,7 @@ private:
                    clang::QualType(each, 0), clang::QualType(type, 0));
              });
     };
-    const auto release = [&](const std::set<const clang::Type *> &types,
+    const auto release = [&](const OrderedTypes &types,
                              bool certain) -> std::optional<Broken> {
       for (const clang::Type *type : types)
         if (!inTable(clang::QualType(type, 0)) && (certain || owned(type))) {
@@ -34044,7 +34089,7 @@ private:
   void checkBeside() {
     const llvm::ArrayRef<clang::ParmVarDecl *> given = function.parameters();
     const auto within = [&](clang::QualType outer, clang::QualType inner) {
-      std::set<const clang::Type *> types{
+      OrderedTypes types{
           outer.getCanonicalType().getUnqualifiedType().getTypePtr()};
       ownedTypes(outer, types);
       return mayBeWithin(inner, types);
@@ -34542,7 +34587,7 @@ private:
                                 const clang::VarDecl *variable) {
     // (What it returns to the caller may have it: `name = put(v, n);`; or a
     // global.)
-    if (std::set<const clang::Type *> given;
+    if (OrderedTypes given;
         owns(call.getType()) &&
         (!ownedUnder(call.getType(), given) || variable == nullptr ||
          !variable->getType()->isPointerType() ||
@@ -35812,6 +35857,7 @@ private:
                    const clang::Expr *target, const clang::Expr *source,
                    const clang::Stmt *by, bool drop) {
     if (!eachChoice(flow, source, [&](Flow &each, const clang::Expr *arm) {
+          newValue(each, destination, arm);
           storeOwner(each, destination, target, arm, by, drop);
         }))
       storeOwner(flow, destination, target, source, by, drop);
@@ -35988,6 +36034,20 @@ private:
     }
   }
 
+  /// The local `destination`, if it is one, is about to be given `source`: what
+  /// was known through its old value is not of the new one. (Of an arm of a
+  /// `?:`, in the flow there, which is that of its end.)
+  void newValue(Flow &flow, const Located &destination,
+                const clang::Expr *source) {
+    if (!destination.known || !destination.place.path.empty())
+      return;
+    leaveRoot(flow, *destination.place.root);
+    // (`head = head->next;` gives the block of `head` to who borrows it.)
+    forgetFrom(flow, destination.place.root, /*below=*/destination.owner);
+    startAgain(flow, destination.place.root);
+    notePrior(flow, destination.place.root, source);
+  }
+
   void handleAssign(Flow &flow, const clang::Expr *target,
                     const clang::Expr *source, const clang::Stmt *by) {
     if (const clang::Expr *named = throughResult(target)) {
@@ -36024,13 +36084,8 @@ private:
         sameSlot(target, source->IgnoreParenCasts()))
       return;
     storeViews(flow, destination, source);
-    if (destination.known && destination.place.path.empty()) {
-      leaveRoot(flow, *destination.place.root);
-      // (`head = head->next;` gives the block of `head` to who borrows it.)
-      forgetFrom(flow, destination.place.root, /*below=*/destination.owner);
-      startAgain(flow, destination.place.root);
-      notePrior(flow, destination.place.root, source);
-    }
+    forgetTags(flow, &destination);
+    newValue(flow, destination, source);
     if (target->getType()->isRecordType()) {
       if (holdsOwners(target->getType()))
         assignRecord(flow, destination, target, source, by);
@@ -36093,7 +36148,10 @@ private:
         eraseBelow(each, destination.place);
         each.borrows[destination.place.root] = std::move(next);
       };
-      if (!eachChoice(flow, source, give))
+      if (!eachChoice(flow, source, [&](Flow &each, const clang::Expr *arm) {
+            newValue(each, destination, arm);
+            give(each, arm);
+          }))
         give(flow, source);
       return;
     }
@@ -37263,10 +37321,18 @@ private:
   /// holds with no value that `allowed` says the tag may have are empty.
   void refineTag(Flow &flow, const Place &base, const TaggedUnion &tagged,
                  llvm::function_ref<bool(std::uint64_t)> allowed) {
+    // (`else if (v.kind == LIST)`: what the tests before this one left.)
+    const Place whole = base.with(stepOf(tagged.field));
+    for (const auto &[member, values] : tagged.when)
+      for (const std::uint64_t value : values)
+        if (!allowed(value))
+          flow.excluded.emplace(whole, value);
     for (const auto &[member, values] : tagged.when) {
-      if (llvm::any_of(values, allowed))
+      if (llvm::any_of(values, [&](std::uint64_t value) {
+            return !flow.excluded.contains({whole, value});
+          }))
         continue;
-      const Place at = base.with(stepOf(tagged.field)).with(stepOf(member));
+      const Place at = whole.with(stepOf(member));
       llvm::SmallVector<Place, 4> owners;
       if (isOwnerType(member->getType()))
         owners.push_back(at);
@@ -37333,6 +37399,34 @@ private:
       return known(pair.first) || known(pair.second);
     });
   }
+  /// RFC 0054 amendment 61: `written`, or what `call` may reach, may have
+  /// changed: what the tests said of a tag there is no more.
+  void forgetTags(Flow &flow, const Located *written,
+                  const clang::CallExpr *call = nullptr) const {
+    if (flow.excluded.empty() || (call != nullptr && leavesMembers(*call)))
+      return;
+    // (No pointer is a tag.)
+    if (written != nullptr && written->known && !written->type.isNull() &&
+        written->type->isPointerType())
+      return;
+    std::erase_if(flow.excluded, [&](const auto &each) {
+      const Place &at = each.first;
+      const bool own = at.root->hasLocalStorage() &&
+                       !addressed.contains(at.root) &&
+                       !llvm::is_contained(at.path, StepDeref);
+      if (!own)
+        return true;
+      if (written == nullptr)
+        return false;
+      if (!written->known || !written->named)
+        return written->place.root == nullptr || written->place.root == at.root;
+      // (The tag stands beside the union.)
+      Place base = at;
+      base.path.pop_back();
+      return written->place.covers(base) || base.covers(written->place);
+    });
+  }
+
   /// Amendment 273: `call` may give each local whose address it is given
   /// another. (`make(k ? &a : &b)`: what it leaves in them is known after it.)
   void forgetLent(Flow &flow, const clang::CallExpr &call) const {

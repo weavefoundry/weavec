@@ -5019,23 +5019,26 @@ struct FixPlanner::Impl {
           llvm::is_contained(function->parameters(), parameter) &&
           function->doesThisDeclarationHaveABody() &&
           releasedAlways(*parameter, *function);
+      const bool takes = parameter == nullptr && variable != nullptr &&
+                         variable->hasLocalStorage();
+      const bool place =
+          llvm::isa<clang::FieldDecl>(owner.declaration) ||
+          (want.declaration == nullptr && !stored && !takes &&
+           want.expression != nullptr && !want.expression->isPRValue());
       if (want.depth != 0 && want.declaration == nullptr)
         why = "what it points to goes to an owner here";
       else if (parameter != nullptr && want.declaration != nullptr)
         why = owner.depth == 0 ? "it is given a block that nothing else owns"
                                : "it is given the address of an owner here";
-      else if (llvm::isa<clang::FieldDecl>(owner.declaration))
+      else if (place)
         why = "a block with no other owner is stored in it";
       else if (want.declaration != nullptr)
         why = owner.depth == 0 ? "it returns a block that nothing else owns"
                                : "it returns the address of an owner";
       else if (stored)
         why = "it is given to an owner here";
-      else if (parameter == nullptr && variable != nullptr &&
-               variable->hasLocalStorage())
+      else if (takes)
         why = "it takes the block from the owner it is given, and releases it";
-      else if (want.expression != nullptr && !want.expression->isPRValue())
-        why = "a block with no other owner is stored in it";
       subjects.push_back(key(owner.declaration));
       if (viewReleased(want.expression, *owner.declaration, type)) {
         planned.push_back(choice(

@@ -3080,7 +3080,8 @@ conversion agents reported (S7). They override the body.
      place was assigned depended on where the compiler had allocated them. One
      test had one error on Linux and another on macOS. They are ordered by where
      they are declared now (`lib/Frontend/DeclOrder.h`), and so are the maps of
-     the other rules. The tests' programs give the same errors under an
+     the other rules, and the sets of types, by which an error says what a
+     function releases. The tests' programs give the same errors under an
      allocator that places blocks at random.
 255. **What a local struct leads to.** (2026-12-30) `struct context c = {text,
      0}; clear(c.text); return *at;`, where `at` points into what `text` owns,
@@ -3749,6 +3750,14 @@ conversion agents reported (S7). They override the body.
      null. An owner that compares equal to the address of a global (`if (b !=
      &standard) free(b);`) has no block. Tests `test/Guards/blocks-by-value.c`,
      `test/Safe/ownership-not-a-global.c`.
+308. **A pointer that a `?:` steps (§3).** `at = key < (*at)->key ? &(*at)->left
+     : &(*at)->right;` assigns `at` in both arms, and each was followed from the
+     end of its arm, where `at` still has its old value (amendment 114): a local
+     that was read from `*at` before the walk counted as taken out of `*at`
+     after it, with nothing that compared the two, and its block was released
+     while the root still led to it. (Found by the generated tree programs.)
+     What was known through the old value ends in each arm now. Test
+     `test/Guards/stepped-by-choice.c`.
 
 ## Measured gates
 
