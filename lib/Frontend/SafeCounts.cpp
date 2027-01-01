@@ -45,6 +45,22 @@ const clang::FieldDecl *refcountOf(clang::QualType type) {
   return nullptr;
 }
 
+const clang::Expr *countedObject(const clang::Expr *pointer) {
+  while (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(
+             pointer->IgnoreParenCasts())) {
+    const auto *part = address->getOpcode() != clang::UO_AddrOf
+                           ? nullptr
+                           : llvm::dyn_cast<clang::MemberExpr>(
+                                 address->getSubExpr()->IgnoreParens());
+    while (part != nullptr && !part->isArrow())
+      part = llvm::dyn_cast<clang::MemberExpr>(part->getBase()->IgnoreParens());
+    if (part == nullptr)
+      break;
+    pointer = part->getBase();
+  }
+  return pointer;
+}
+
 std::optional<CountPlace> countPlace(const clang::Expr *lvalue, bool declared) {
   const auto *member =
       llvm::dyn_cast<clang::MemberExpr>(lvalue->IgnoreParenImpCasts());
@@ -67,7 +83,9 @@ std::optional<CountPlace> countPlace(const clang::Expr *lvalue, bool declared) {
     if (member == nullptr)
       return std::nullopt;
   }
-  return CountPlace{.object = member->getBase(), .field = field};
+  // (`DROP(&list->base)`, a macro: `(&list->base)->refs` is a count of
+  // `list`'s.)
+  return CountPlace{.object = countedObject(member->getBase()), .field = field};
 }
 
 /// Amendment 9: no block has so many owners; a count that is told by a test
@@ -280,6 +298,167 @@ std::optional<CountStep> countStep(const clang::Stmt &statement,
   if (by && !atomic->adds)
     by = -*by;
   return make(address->getSubExpr(), by, atomic->before, true);
+}
+
+const clang::Expr *countedUp(const clang::Stmt &statement,
+                             const clang::ASTContext &ast, bool declared) {
+  if (const auto step = countStep(statement, ast, declared))
+    return step->by > 0 ? step->object : nullptr;
+  const auto *call = llvm::dyn_cast<clang::CallExpr>(&statement);
+  const clang::FunctionDecl *callee =
+      call == nullptr ? nullptr : call->getDirectCallee();
+  callee = callee == nullptr ? nullptr : callee->getDefinition();
+  if (callee == nullptr || ast.getLangOpts().CPlusPlus)
+    return nullptr;
+  const clang::ParmVarDecl *counted = nullptr;
+  forEachStatement(callee->getBody(), [&](const clang::Stmt *each) {
+    const auto step = countStep(*each, ast, declared);
+    const auto *named = !step || step->by < 0
+                            ? nullptr
+                            : llvm::dyn_cast<clang::DeclRefExpr>(
+                                  step->object->IgnoreParenImpCasts());
+    if (named != nullptr)
+      counted = llvm::dyn_cast<clang::ParmVarDecl>(named->getDecl());
+  });
+  return counted == nullptr ||
+                 counted->getFunctionScopeIndex() >= call->getNumArgs()
+             ? nullptr
+             : countedObject(call->getArg(counted->getFunctionScopeIndex()));
+}
+
+/// Whether the count that `step` changed is zero where `value` is not: null if
+/// `value` says nothing of it.
+static std::optional<bool> zeroWhere(const clang::Expr *value,
+                                     const CountStep &step,
+                                     const clang::ASTContext &ast) {
+  value = value->IgnoreParenImpCasts();
+  if (const auto *both = llvm::dyn_cast<clang::UnaryOperator>(value);
+      both != nullptr && both->getOpcode() == clang::UO_LNot) {
+    const std::optional<bool> inside = zeroWhere(both->getSubExpr(), step, ast);
+    return inside ? std::optional(!*inside) : std::nullopt;
+  }
+  const clang::Expr *count = value;
+  clang::BinaryOperatorKind op = clang::BO_NE;
+  int against = 0;
+  if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(value);
+      binary != nullptr && binary->isComparisonOp()) {
+    const std::optional<int> number = smallConstant(binary->getRHS(), ast);
+    if (!number)
+      return std::nullopt;
+    against = *number;
+    op = binary->getOpcode();
+    count = binary->getLHS()->IgnoreParenImpCasts();
+  }
+  // (The value of `c->refs--` is one more than what is left.)
+  int more = 0;
+  if (count == step.at) {
+    more = step.before ? 1 : 0;
+  } else {
+    const std::optional<CountPlace> read = countPlace(count, false);
+    if (!read || step.atomic || read->field != step.field ||
+        !spelledPlace(read->object) ||
+        spelledPlace(read->object) != spelledPlace(step.object))
+      return std::nullopt;
+  }
+  const auto holds = [&](int left) {
+    const int is = left + more;
+    switch (op) {
+    case clang::BO_EQ:
+      return is == against;
+    case clang::BO_NE:
+      return is != against;
+    case clang::BO_LT:
+      return is < against;
+    case clang::BO_LE:
+      return is <= against;
+    case clang::BO_GT:
+      return is > against;
+    default:
+      return is >= against;
+    }
+  };
+  const bool last = holds(0);
+  if (last == holds(1) || last == holds(2) || last == holds(against + 2))
+    return std::nullopt;
+  return last;
+}
+
+std::optional<CountTold> countTold(const clang::FunctionDecl *function,
+                                   const clang::ASTContext &ast,
+                                   bool declared) {
+  function = function == nullptr ? nullptr : function->getDefinition();
+  const auto *body =
+      function == nullptr
+          ? nullptr
+          : llvm::dyn_cast_or_null<clang::CompoundStmt>(function->getBody());
+  if (body == nullptr || body->body_empty() || body->size() > 3 ||
+      !function->getReturnType()->isIntegralOrEnumerationType() ||
+      ast.getLangOpts().CPlusPlus)
+    return std::nullopt;
+  CountTold told;
+  std::optional<bool> zero;
+  const auto steps = [&](const clang::Expr *within) {
+    within = within->IgnoreParenImpCasts();
+    std::optional<CountStep> found = countStep(*within, ast, declared);
+    if (const auto *not0 = llvm::dyn_cast<clang::UnaryOperator>(within);
+        !found && not0 != nullptr && not0->getOpcode() == clang::UO_LNot)
+      found =
+          countStep(*not0->getSubExpr()->IgnoreParenImpCasts(), ast, declared);
+    if (const auto *binary = llvm::dyn_cast<clang::BinaryOperator>(within);
+        !found && binary != nullptr)
+      found =
+          countStep(*binary->getLHS()->IgnoreParenImpCasts(), ast, declared);
+    if (!found || found->by != -1 || told.step.at != nullptr)
+      return false;
+    told.step = *found;
+    return true;
+  };
+  const auto constant =
+      [&](const clang::Stmt *statement) -> std::optional<int> {
+    if (const auto *block = llvm::dyn_cast<clang::CompoundStmt>(statement))
+      statement = block->size() == 1 ? block->body_front() : nullptr;
+    const auto *leaves = llvm::dyn_cast_or_null<clang::ReturnStmt>(statement);
+    return leaves == nullptr ? std::nullopt
+                             : smallConstant(leaves->getRetValue(), ast);
+  };
+  for (const clang::Stmt *each : body->body()) {
+    if (zero)
+      return std::nullopt;
+    if (const auto *leaves = llvm::dyn_cast<clang::ReturnStmt>(each)) {
+      if (told.step.at == nullptr && !steps(leaves->getRetValue()))
+        return std::nullopt;
+      zero = zeroWhere(leaves->getRetValue(), told.step, ast);
+      if (!zero)
+        return std::nullopt;
+    } else if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(each)) {
+      // (`if (--c->refs > 0) return false; return true;`.)
+      if (each != *(body->body_end() - 2) || branch->getElse() != nullptr ||
+          (told.step.at == nullptr && !steps(branch->getCond())))
+        return std::nullopt;
+      const std::optional<bool> under =
+          zeroWhere(branch->getCond(), told.step, ast);
+      const std::optional<int> first = constant(branch->getThen());
+      const std::optional<int> second = constant(body->body_back());
+      if (!under || !first || !second || (*first == 0) == (*second == 0))
+        return std::nullopt;
+      zero = *under == (*first != 0);
+      break;
+    } else if (const auto *expression = llvm::dyn_cast<clang::Expr>(each);
+               expression == nullptr || !steps(expression)) {
+      return std::nullopt;
+    }
+  }
+  const auto *named = told.step.object == nullptr
+                          ? nullptr
+                          : llvm::dyn_cast<clang::DeclRefExpr>(
+                                told.step.object->IgnoreParenImpCasts());
+  told.parameter = named == nullptr
+                       ? nullptr
+                       : llvm::dyn_cast<clang::ParmVarDecl>(named->getDecl());
+  if (!zero || told.parameter == nullptr)
+    return std::nullopt;
+  told.nonzero = *zero;
+  return told;
 }
 
 std::optional<CountSet> countSet(const clang::Stmt &statement, bool declared) {

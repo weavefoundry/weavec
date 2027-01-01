@@ -280,6 +280,32 @@ different program.
     block that it does not own, in a parameter whose declaration says nothing,
     gives two errors: that the pointer is kept (`escape`), and that no share was
     taken. The first is left out where the second says how to write both.
+15. **Helpers that count** (§2, §3). Few programs write `if (--o->refs == 0)` at
+    each release: jq has `if (refcnt_dec(v.u.ptr))`, others have a `kref`, a
+    struct of its own inside each object. A function whose body only gives up
+    the share that its parameter is, and returns a test of what is left
+    (`c->n--; return c->n == 0;`, `return --c->n;`, `if (--c->n > 0) return
+    false; return true;`), says with its result whether that was the last: its
+    parameter is `WEAVEC_OWNED_IF(return == 0)` (RFC 0063), or the condition
+    that fits, which is the fix of its error, a likely one. Where the result
+    says so, the caller has the whole block, as under `if (--o->refs == 0)`, in
+    a local, a member or an element. What such a function, or one that counts a
+    share for its caller, is given may be the address of a part of the object
+    with the count in it: `kref_put(&c->ref)` gives up the share that `c` is. So
+    may what a macro is given: in `(&l->base)->refs`, the count is `l`'s. And
+    the address of the first part of what an owner points to is the block itself
+    for a parameter that owns too, as it was for a local (RFC 0043, amendment
+    44).
+
+    `weavec fix` reads these helpers: a count that is tested through one is
+    found as one tested in place is, a function that counts through one and
+    returns its parameter returns a share, and a struct passed by value, which a
+    function copies with one share more (`val copy(val v) { if (v.kind == STR)
+    retain(v.u.ptr); return v; }`), is lent to it (`WEAVEC_BORROWED`). Programs
+    of each form convert with no edit by hand. Tests
+    `test/Safe/shares-last-told.c`, `shares-in-a-base.c`, `shares-in-a-member.c`,
+    `test/Convert/counted-by-helpers.c`, `counted-in-a-value.c`,
+    `counted-by-a-member.c`, `counted-base-objects.c`.
 
 ## Measured gates
 

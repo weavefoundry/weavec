@@ -407,6 +407,24 @@ struct Fixer {
                     !unitOf(fact).empty();
            });
   }
+  /// Amendment 69: whether `fix` takes out nothing but what the fixer wrote: a
+  /// release, where a function was then found to release the block too. (A
+  /// statement of the program's own stays: what took the block may only read
+  /// it.)
+  bool takesOwn(const RuleFix &fix) const {
+    return fix.aspect == "removal" && !fix.edits.empty() &&
+           llvm::all_of(fix.edits, [&](const FixEdit &edit) {
+             const llvm::StringRef gone = llvm::StringRef(edit.removed).trim();
+             const auto record = inserted.find(edit.file);
+             if (gone.empty() || !edit.text.empty() || record == inserted.end())
+               return false;
+             const std::size_t begin = edit.offset + edit.removed.find(gone);
+             return llvm::any_of(record->second, [&](const Inserted &each) {
+               return each.offset <= begin &&
+                      begin + gone.size() <= each.offset + each.text.size();
+             });
+           });
+  }
   /// Whether a caller releases the block of `parameter` after the call, or none
   /// forgets it.
   bool leftToCallers(const std::string &parameter) const {
@@ -470,7 +488,7 @@ struct Fixer {
              // leaves alone.)
              !unitOf("spared " + fix.declaration).empty()))
           continue;
-        if ((fix.level != "choice" || shown(fix, late)) &&
+        if ((fix.level != "choice" || shown(fix, late) || takesOwn(fix)) &&
             !withdrawn.contains(keyOf(fix)) && !applied.contains(keyOf(fix)) &&
             (!certainOnly || fix.level == "certain"))
           proposed[keyOf(fix)].push_back(&fix);
@@ -1144,6 +1162,42 @@ struct Fixer {
     return found;
   }
 
+  /// RFC 0061 amendment 69: the annotations written by the fixer that the rules
+  /// say are for nothing (`bad-annotation`), as what they rested on is gone:
+  /// the last one before the name that each error is at.
+  std::set<std::string> forNothing() const {
+    std::set<std::string> found;
+    for (const auto &[key, error] : errors()) {
+      const auto text = texts.find(error->file);
+      const auto record = inserted.find(error->file);
+      if (error->rule != "bad-annotation" || text == texts.end() ||
+          record == inserted.end())
+        continue;
+      std::size_t begin = 0;
+      for (unsigned each = 1; each < error->line && begin != std::string::npos;
+           ++each) {
+        begin = text->second.find('\n', begin);
+        begin += begin == std::string::npos ? 0 : 1;
+      }
+      if (begin == std::string::npos)
+        continue;
+      const std::size_t at = begin + error->column - 1;
+      const Inserted *last = nullptr;
+      for (const Inserted &each : record->second)
+        if (each.offset >= begin && each.offset + each.text.size() <= at &&
+            applied.contains(each.key) &&
+            (last == nullptr || each.offset > last->offset))
+          last = &each;
+      // (With nothing but the annotation between the two.)
+      if (last != nullptr && llvm::StringRef(text->second)
+                                 .slice(last->offset + last->text.size(), at)
+                                 .trim(" *&")
+                                 .empty())
+        found.insert(last->key);
+    }
+    return found;
+  }
+
   static bool makesOwner(const RuleFix &fix) {
     return llvm::StringRef(fix.aspect).starts_with("owned");
   }
@@ -1200,6 +1254,20 @@ struct Fixer {
       dropIncludes(changed, round);
       if (!save(changed) || !rerun(changed))
         return false;
+      // (What was written for what this owned, and now is for nothing.)
+      const std::set<std::string> others =
+          broken.empty() ? forNothing() : std::set<std::string>();
+      if (!others.empty()) {
+        std::set<std::string> again;
+        for (const std::string &each : others) {
+          again.merge(takeOut(each));
+          applied.erase(each);
+        }
+        dropIncludes(again, round);
+        if (!save(again) || !rerun(again))
+          return false;
+        changed.merge(again);
+      }
       if (broken.empty() && errors().size() <= with) {
         withdrawn[key] = applied[key].fact;
         applied.erase(key);

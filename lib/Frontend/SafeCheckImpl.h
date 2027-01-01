@@ -166,6 +166,9 @@ struct CountPlace {
 };
 [[nodiscard]] std::optional<CountPlace> countPlace(const clang::Expr *lvalue,
                                                    bool declared = true);
+/// What `pointer` points to, or what it points into: `c` of `&c->ref`, a part
+/// of `*c` with the count in it.
+[[nodiscard]] const clang::Expr *countedObject(const clang::Expr *pointer);
 
 /// §2: a change of a count: `at` counts `by` more owners of what `object`
 /// points to (fewer, if it is negative).
@@ -181,6 +184,24 @@ struct CountStep {
 [[nodiscard]] std::optional<CountStep> countStep(const clang::Stmt &statement,
                                                  const clang::ASTContext &ast,
                                                  bool declared = true);
+
+/// The object that `statement` counts one more owner of, itself or by a call of
+/// a function here that does (`retain(o)`); null if it counts none.
+[[nodiscard]] const clang::Expr *countedUp(const clang::Stmt &statement,
+                                           const clang::ASTContext &ast,
+                                           bool declared = true);
+
+/// RFC 0064 amendment 15: what a function does that only gives up the share its
+/// parameter `parameter` is, and whose result says whether that was the last:
+/// where it is not zero, with `nonzero`, else where it is.
+struct CountTold {
+  const clang::ParmVarDecl *parameter = nullptr;
+  CountStep step;
+  bool nonzero = false;
+};
+[[nodiscard]] std::optional<CountTold>
+countTold(const clang::FunctionDecl *function, const clang::ASTContext &ast,
+          bool declared = true);
 
 /// The count of what `object` points to is given `value`.
 struct CountSet {

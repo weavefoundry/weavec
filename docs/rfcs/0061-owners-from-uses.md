@@ -809,6 +809,40 @@ written by hand.
     null last *may have a block from before*, where the note pointed at the
     `NULL` as what made it own one. Tests: `test/Safe/notes-leaks.c`,
     `test/Driver/safe-fix-drops-owner.c`.
+69. **What rested on an owner that was taken out, and what the program wrote**
+    (§2, §6). `weavec fix` of jq wrote `block WEAVEC_BORROWED b` on ninety
+    parameters, as `block` had an owner then, and left them when it took the
+    owner out: ninety `bad-annotation` errors of its own. An annotation that the
+    fixer wrote and that the rules then say is for nothing goes with what it was
+    for, before the errors with and without the owner are compared. A tag's
+    value whose enumerator is declared after the union, or in another file, is
+    written as the number (`WEAVEC_WHEN(133)`), where the name broke the
+    compile. A tag that an initializer gives (`value v = {.kind = NUMBER};
+    v.as.number = d;`) says which member is used after it, as one that was
+    assigned does (amendment 51), and a block that an initializer puts in a
+    struct which leaves the function (`value v = {TEXT, {t}}; return v;`) says
+    that the member owns it.
+
+    Nor is a release that the program wrote taken out because a function before
+    it took the block: that function may only look at it, and its declaration
+    did not say so yet (`if (kind_of(v) == TEXT) …; free(text_of(v));`). Taking
+    such a release out is a choice, but for a release that the fixer wrote
+    itself, and the errors of a struct passed by value say first that the
+    function that was given it only looks at it (`WEAVEC_BORROWED`), in another
+    file too, which reports the fact `looks`. Tests
+    `test/Driver/safe-fix-values.c`, `safe-fix-rested.c`.
+70. **Initializers say who owns, too** (§2). Where a block is stored is read
+     from assignments; a struct's initializer stores it as well (`block b = {i,
+     i};`), so that the members are rivals, or the two ends of a list, and a
+     function keeps what it was given there. A parameter that is put in a struct
+     which the function returns is an owner if the unit releases what the member
+     holds, or if the list has an end that owns: `WEAVEC_BORROWED`, which was
+     proposed for the member, cannot be returned. What a walk gives (`for (i =
+     b.last; i; i = i->prev) use(block_of(i));`) says nothing of the ends. A
+     member that is given what another one holds, and from which nothing is
+     released, taken or walked (`i->bound_by = b.first;`), is a reference, and no
+     third link beside `next` and `prev`. Test
+     `test/Driver/safe-fix-block-by-value.c`.
 
 ## Measured gates
 

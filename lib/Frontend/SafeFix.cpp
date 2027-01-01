@@ -2341,6 +2341,19 @@ struct FixPlanner::Impl {
       }
       bool VisitCallExpr(clang::CallExpr *call) {
         calls.push_back(call);
+        // (`if (drop_ref(o)) free(o);`: amendment 15.)
+        if (const auto told =
+                countTold(call->getDirectCallee(), ast, /*declared=*/false))
+          if (const unsigned at = told->parameter->getFunctionScopeIndex();
+              at < call->getNumArgs()) {
+            // (`if (kref_put(&c->ref)) free(c);`.)
+            CountStep step = told->step;
+            const clang::Expr *whole = countedObject(call->getArg(at));
+            if (whole != call->getArg(at))
+              step.object = whole;
+            if (const auto name = spelledPlace(whole))
+              less.emplace_back(*name, step);
+          }
         return true;
       }
       // (`struct obj *o = malloc(…);`: this unit makes them.)
@@ -2370,6 +2383,10 @@ struct FixPlanner::Impl {
               tested.insert(step->field);
             else if (const auto place = countPlace(e, false))
               tested.insert(place->field);
+            else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e))
+              if (const auto told =
+                      countTold(call->getDirectCallee(), ast, false))
+                tested.insert(told->step.field);
           }
           left.insert(left.end(), each->child_begin(), each->child_end());
         }
@@ -3106,10 +3123,12 @@ struct FixPlanner::Impl {
 
   /// Of those, the one that owns the next node: the only one that does not lead
   /// back; null where the program says another, and for a tree.
-  [[nodiscard]] const clang::FieldDecl *
-  ownerLinkOf(clang::QualType node) const {
+  [[nodiscard]] const clang::FieldDecl *ownerLinkOf(clang::QualType node) {
     const clang::FieldDecl *found = nullptr;
     for (const clang::FieldDecl *link : linksOf(node)) {
+      // (`struct inst *bound_by;`, beside `next` and `prev`.)
+      if (onlyNames(Slot{pattern(link), 0}))
+        continue;
       const bool said =
           hasAnnotation(annotationsOf(link->getType(), ast), OwnedAnnotation);
       if (leadsBack(*link) ? said : found != nullptr)
@@ -3441,6 +3460,74 @@ struct FixPlanner::Impl {
   }
   DeclMap<const clang::VarDecl *, const clang::Expr *> foundPlaces;
 
+  /// The pointers among the members that `list` initializes in a struct of C,
+  /// with what each is given.
+  [[nodiscard]] llvm::SmallVector<
+      std::pair<const clang::FieldDecl *, const clang::Expr *>, 2>
+  membersGiven(const clang::InitListExpr &list) const {
+    llvm::SmallVector<std::pair<const clang::FieldDecl *, const clang::Expr *>,
+                      2>
+        out;
+    const clang::InitListExpr &all =
+        list.getSemanticForm() != nullptr ? *list.getSemanticForm() : list;
+    const auto *record = ast.getLangOpts().CPlusPlus
+                             ? nullptr
+                             : all.getType()->getAsRecordDecl();
+    if (record == nullptr || isLibrary(*record))
+      return out;
+    const auto add = [&](const clang::FieldDecl *field,
+                         const clang::Expr *value) {
+      if (field->getType()->isPointerType() &&
+          !llvm::isa<clang::ImplicitValueInitExpr>(value))
+        out.emplace_back(field, value);
+    };
+    if (record->isUnion()) {
+      if (const clang::FieldDecl *chosen = all.getInitializedFieldInUnion();
+          chosen != nullptr && all.getNumInits() != 0)
+        add(chosen, all.getInit(0));
+      return out;
+    }
+    unsigned i = 0;
+    for (const clang::FieldDecl *field : record->fields())
+      if (!field->isUnnamedBitField() && i < all.getNumInits())
+        add(field, all.getInit(i++));
+    return out;
+  }
+
+  /// Amendment 70: `function` returns a struct of `member`'s type, in which
+  /// `member` owns what it points to, or is the other end of a list from the
+  /// member that does: `static block block_of(struct inst *i) { block b = {i,
+  /// i}; return b; }`.
+  bool returnsOwnerIn(const clang::FieldDecl &member,
+                      const clang::FunctionDecl *function) {
+    const auto *record = function == nullptr || ast.getLangOpts().CPlusPlus
+                             ? nullptr
+                             : function->getReturnType()->getAsRecordDecl();
+    if (record == nullptr || record->getDefinition() == nullptr ||
+        member.getType()->getPointeeType().isConstQualified())
+      return false;
+    const std::function<bool(const clang::RecordDecl &, unsigned)> has =
+        [&](const clang::RecordDecl &in, unsigned depth) {
+          return declaresSameEntity(&in, member.getParent()) ||
+                 (depth < 4 &&
+                  llvm::any_of(
+                      in.fields(),
+                      [&](const clang::FieldDecl *each) {
+                        const auto *part = each->getType()->getAsRecordDecl();
+                        return part != nullptr &&
+                               part->getDefinition() != nullptr &&
+                               has(*part->getDefinition(), depth + 1);
+                      }));
+        };
+    if (!has(*record->getDefinition(), 0))
+      return false;
+    if (gaveUp(&member))
+      return true;
+    const Slot slot{pattern(&member), 0};
+    const clang::FieldDecl *link = ownerLinkOf(nodeAt(slot));
+    return link != nullptr && ownerEnd(slot, *link).has_value();
+  }
+
   const std::map<Slot, Holder> &holding() {
     if (holders)
       return *holders;
@@ -3527,6 +3614,10 @@ struct FixPlanner::Impl {
           if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
             for (unsigned i = 0; i < call->getNumArgs(); ++i)
               note(call->getArg(i), storedBy(*call, i));
+          } else if (const auto *list =
+                         llvm::dyn_cast<clang::InitListExpr>(at)) {
+            for (const auto &[field, value] : membersGiven(*list))
+              note(value, {Slot{field, 0}});
           } else if (const auto *assign =
                          llvm::dyn_cast<clang::BinaryOperator>(at);
                      assign != nullptr &&
@@ -3674,6 +3765,11 @@ struct FixPlanner::Impl {
           for (const Slot &slot : slotsOf(assign->getLHS(), function))
             stores.push_back(
                 {.to = slot, .at = assign, .value = assign->getRHS()});
+        } else if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(at)) {
+          // (Amendment 70: `struct list l = {n, n};`.)
+          for (const auto &[field, value] : membersGiven(*list))
+            stores.push_back(
+                {.to = Slot{field, 0}, .at = value, .value = value});
         }
       });
       for (const Store &store : stores) {
@@ -3689,11 +3785,23 @@ struct FixPlanner::Impl {
         made(store.value, seen, [&](const clang::FunctionDecl *callee) {
           resultsIn[callee].insert(store.to);
         });
+        // (`for (i = b.last; i; i = i->prev) use(block_of(i));`: that says
+        // nothing of the ends.)
+        const clang::VarDecl *walker = variableOf(store.value);
+        const auto steps =
+            walker == nullptr ? values.end() : values.find(walker);
+        const bool walks =
+            steps != values.end() &&
+            llvm::any_of(steps->second, [&](const clang::Expr *value) {
+              return goesAlong(value, walker, values);
+            });
         from(store.value, [&](const Slot &slot) {
           const auto *local = llvm::dyn_cast<clang::VarDecl>(slot.first);
           if (local != nullptr && local->isLocalVarDeclOrParm())
             return;
           all[store.to].before.insert(slot);
+          if (walks)
+            return;
           for (const auto &[end, link] :
                {std::pair(store.to, slot), std::pair(slot, store.to)})
             if (const auto *field =
@@ -3940,6 +4048,32 @@ struct FixPlanner::Impl {
     return refers(slot);
   }
 
+  /// Amendment 70: whether `slot`, a member of a struct that only this file
+  /// knows, is given what another place holds and the unit releases from there,
+  /// and never releases it or goes along it: `i->bound_by = b.first;`.
+  bool onlyNames(const Slot &slot) {
+    const auto *field = llvm::dyn_cast<clang::FieldDecl>(slot.first);
+    const std::map<Slot, Holder> &all = holding();
+    const auto found = all.find(slot);
+    return field != nullptr && found != all.end() && !found->second.taken &&
+           !found->second.walked && !found->second.registered &&
+           found->second.made.empty() &&
+           sources.isInMainFile(
+               sources.getExpansionLoc(field->getLocation())) &&
+           // (`*list = e->next;`: what it holds goes on.)
+           llvm::none_of(all,
+                         [&](const auto &each) {
+                           return each.first != slot &&
+                                  each.second.before.contains(slot);
+                         }) &&
+           llvm::any_of(found->second.before, [&](const Slot &place) {
+             const auto holder = all.find(place);
+             return holder != all.end() && place.first != field &&
+                    (holder->second.taken || holder->second.emptied ||
+                     !holder->second.by.empty());
+           });
+  }
+
   /// Of the ends of a list that is linked both ways, of which `slot` is one,
   /// the one that the link `link`, which owns, leads from; none if the unit
   /// does not show which it is.
@@ -4009,7 +4143,7 @@ struct FixPlanner::Impl {
     const auto found = all.find({pattern(owner.declaration), owner.depth});
     if (found == all.end())
       return Standing::Owner;
-    if (besideResult(found->first))
+    if (besideResult(found->first) || onlyNames(found->first))
       return Standing::Reference;
     const auto rank = [&](const Slot &slot, const Holder &holder) {
       const Owner each{.declaration = slot.first, .depth = slot.second};
@@ -4890,6 +5024,8 @@ struct FixPlanner::Impl {
       else if (parameter != nullptr && want.declaration != nullptr)
         why = owner.depth == 0 ? "it is given a block that nothing else owns"
                                : "it is given the address of an owner here";
+      else if (llvm::isa<clang::FieldDecl>(owner.declaration))
+        why = "a block with no other owner is stored in it";
       else if (want.declaration != nullptr)
         why = owner.depth == 0 ? "it returns a block that nothing else owns"
                                : "it returns the address of an owner";
@@ -5062,6 +5198,13 @@ struct FixPlanner::Impl {
       subject(want.keeper);
       const auto *parameter =
           llvm::dyn_cast_or_null<clang::ParmVarDecl>(want.declaration);
+      if (parameter != nullptr && want.keeper != nullptr &&
+          parameter->getType()->isPointerType() &&
+          returnsOwnerIn(*want.keeper, function))
+        return owned({.kind = Want::Kind::Owned,
+                      .declaration = want.keeper,
+                      .subjects = {}},
+                     function, subjects);
       // (Or by reference, `Rows(const Sheet &sheet) : sheet_(&sheet)`.)
       if (parameter != nullptr && want.keeper != nullptr &&
           (parameter->getType()->isPointerType() ||
@@ -5156,11 +5299,19 @@ struct FixPlanner::Impl {
                            {.kind = lent ? "borrowed" : "shares",
                             .name = "",
                             .parameter = -1},
-                           "likely", lent ? "lent" : "shares",
+                           want.rests.empty() ? "likely" : "choice",
+                           lent ? "lent" : "shares",
                            lent ? "the function gives none of its owners away"
                                 : "it counts one more owner of it, and keeps "
-                                  "no pointer to it"))
+                                  "no pointer to it")) {
+        if (!want.rests.empty()) {
+          each->what =
+              declares(each->what) + ", if the function only looks at it";
+          each->fix.text = each->what;
+          each->fix.rests = want.rests;
+        }
         planned.push_back(std::move(*each));
+      }
       return planned;
     }
     case Want::Kind::Preserves:
@@ -5678,10 +5829,9 @@ struct FixPlanner::Impl {
     // (`c->refs++; return c;`: what it returns is a share of its own.)
     bool counted = false;
     forEachStatement(definition->getBody(), [&](const clang::Stmt *each) {
-      const auto step = countStep(*each, ast, /*declared=*/false);
-      counted =
-          counted || (step && step->by > 0 && variableOf(step->object) == own &&
-                      countOf(own->getType()) != nullptr);
+      const clang::Expr *object = countedUp(*each, ast, /*declared=*/false);
+      counted = counted || (object != nullptr && variableOf(object) == own &&
+                            countOf(own->getType()) != nullptr);
     });
     if (counted)
       return {};

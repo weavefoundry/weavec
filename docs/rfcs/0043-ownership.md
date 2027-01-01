@@ -3719,6 +3719,36 @@ conversion agents reported (S7). They override the body.
      before the call. A function that takes a `struct box *` may read them, and
      the error stays. Tests `ownership-released-by-wrapper.c`,
      `test/Guards/released-by-wrapper.c`.
+305. **A function that only reads an owner (§3).** Code that hides its
+     representation reads it through small functions: `static struct text
+     *text_of(value v) { return (struct text *)v.u.ptr; }`, `box_text(b)`. What
+     such a call returned was a borrow of everything in the argument, so that
+     `struct text *t = text_of(v); free(t->bytes); free(t);` was rejected where
+     `t = (struct text *)v.u.ptr` was not. In C, the call of a function of the
+     file with one `return`, of an owner reached from a parameter, which assigns
+     nothing and calls nothing that may change what the parameter points to, is
+     that read, wherever the argument has a name: the local takes the block, or
+     borrows it until the place is assigned (amendments 34 and 38), and a
+     release of the call's result releases the place's block. Test
+     `test/Safe/ownership-read-by-a-function.c`.
+306. **The first member, stored (§2).** Amendment 44 takes `&s->base`, the
+     address of the first member of what the owner `s` points to, for the block
+     where it is assigned, returned or given to an owner. So it is in an
+     initializer (`value v = {TEXT, {&s->count}};`), and of a block that a call
+     just made (`{&text_new(n)->count}`). Test
+     `test/Safe/ownership-first-member-stored.c`.
+307. **Lists that are passed by value (§3).** `typedef struct { struct inst
+     *WEAVEC_OWNED first; struct inst *last; } block;`, as compilers keep their
+     instructions. Amendment 152 takes a node out at the end where
+     `n->prev->next = NULL;` and `else l->head = NULL;` are the two ways;
+     `n->prev->next = n->next;` beside the same `else` is that too, and the node
+     that it takes was the last one and the only one, which the compiler
+     compares. A function that puts what it is given in a struct and returns it
+     (`block b = {n, n}; return b;`) changes nothing in the node: what the
+     caller's `block_of(node_new())` has in it is null where `node_new` left it
+     null. An owner that compares equal to the address of a global (`if (b !=
+     &standard) free(b);`) has no block. Tests `test/Guards/blocks-by-value.c`,
+     `test/Safe/ownership-not-a-global.c`.
 
 ## Measured gates
 

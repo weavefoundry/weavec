@@ -1753,19 +1753,52 @@ void Replacements::findLast(const Parts &parts, const clang::ASTContext &ast) {
     closing.try_emplace(assign, node);
     ends.insert(variableRead(*node->getBase()));
   }
+  // `n->prev->next = n->next;`: the `n->prev` of it.
+  const auto passedBy =
+      [&](const clang::BinaryOperator &store) -> clang::MemberExpr * {
+    auto *link =
+        llvm::dyn_cast<clang::MemberExpr>(store.getLHS()->IgnoreParens());
+    const clang::MemberExpr *in =
+        link == nullptr || !ownerLink(*link->getMemberDecl(), ast)
+            ? nullptr
+            : nodeMember(*link);
+    clang::MemberExpr *node = in == nullptr ? nullptr : before(in->getBase());
+    auto *next =
+        llvm::dyn_cast<clang::MemberExpr>(throughCasts(store.getRHS()));
+    const clang::MemberExpr *from =
+        node == nullptr || next == nullptr ||
+                next->getMemberDecl() != link->getMemberDecl()
+            ? nullptr
+            : nodeMember(*next);
+    return from != nullptr && variableRead(*from->getBase()) ==
+                                  variableRead(*node->getBase())
+               ? node
+               : nullptr;
+  };
   // `else l->head = NULL;`: that one was the first too.
   const auto look = [&](const Parts::Way &one, const Parts::Way &other) {
-    const auto found = llvm::find_if(
-        one, [&](const auto *store) { return closing.contains(store); });
-    if (found == one.end())
+    clang::MemberExpr *node = nullptr;
+    bool passes = false;
+    for (const clang::BinaryOperator *store : one) {
+      if (node == nullptr)
+        node = closing.lookup(store);
+      if (node == nullptr) {
+        node = passedBy(*store);
+        passes = node != nullptr;
+      }
+    }
+    if (node == nullptr)
       return;
-    clang::MemberExpr *node = closing.lookup(*found);
     for (const clang::BinaryOperator *store : other)
       if (ownsPlace(*store->getLHS(), ast) && givesNull(store->getRHS(), ast) &&
           clang::ASTContext::hasSameUnqualifiedType(
               store->getLHS()->getType()->getPointeeType(),
-              node->getBase()->getType()->getPointeeType()))
+              node->getBase()->getType()->getPointeeType())) {
         closing.try_emplace(store, node);
+        // (The only node that there was.)
+        if (passes)
+          ends.insert(variableRead(*node->getBase()));
+      }
   };
   for (const auto &[one, other] : parts.ways) {
     look(one, other);

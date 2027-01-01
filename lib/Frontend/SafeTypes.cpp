@@ -5662,11 +5662,22 @@ static std::string sourceText(const clang::Expr &expression,
       .str();
 }
 
-/// The value `constant` names, as a declaration at the top of the file can
-/// write it: an enumerator by its name, wherever a macro spells the test.
+/// The value `constant` names, as the declaration of `record` can write it: an
+/// enumerator by its name, wherever a macro spells the test, or the number, if
+/// the enumerator is declared after that, or in another file.
 static std::string constantText(const clang::Expr &constant,
-                                const clang::ASTContext &ast) {
+                                const clang::ASTContext &ast,
+                                const clang::RecordDecl &record) {
   const clang::Expr *inner = constant.IgnoreParenImpCasts();
+  clang::Expr::EvalResult number;
+  bool seen = true;
+  forEachStatement(inner, [&](const clang::Stmt *each) {
+    if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(each))
+      seen = seen && ast.getSourceManager().isBeforeInTranslationUnit(
+                         name->getDecl()->getLocation(), record.getBeginLoc());
+  });
+  if (!seen && inner->EvaluateAsInt(number, ast))
+    return llvm::toString(number.Val.getInt(), 10);
   if (const auto *named = llvm::dyn_cast<clang::ConstantExpr>(inner))
     inner = named->getSubExpr()->IgnoreParenImpCasts();
   if (const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(inner))
@@ -5741,7 +5752,7 @@ public:
         excluded.emplace_back(guard.field, value);
         return std::nullopt;
       }
-      guard.values.emplace_back(constantText(*constant, ast), value);
+      guard.values.emplace_back(constantText(*constant, ast, record), value);
       return guard;
     }
     return std::nullopt;
@@ -5961,7 +5972,7 @@ private:
       if (label->getRHS() != nullptr ||
           !label->getLHS()->EvaluateAsInt(result, ast))
         return std::nullopt;
-      guard.values.emplace_back(constantText(*label->getLHS(), ast),
+      guard.values.emplace_back(constantText(*label->getLHS(), ast, record),
                                 result.Val.getInt().getZExtValue());
       at = label->getSubStmt();
     }
@@ -6044,7 +6055,9 @@ static Evidence gather(const clang::FieldDecl &unionField,
               }))
             evidence
                 .values[llvm::cast<clang::FieldDecl>(member->getMemberDecl())]
-                .emplace_back(constantText(*constant, *ast), value);
+                .emplace_back(
+                    constantText(*constant, *ast, *unionField->getParent()),
+                    value);
         }
     }
     /// What the last statement before `member`'s that assigns the tag of the
@@ -6084,6 +6097,26 @@ static Evidence gather(const clang::FieldDecl &unionField,
           value = assign->getRHS();
         else
           return std::nullopt;
+        // (`value v = {.kind = NUMBER}; v.as.number = d;`.)
+        const clang::Expr *literally =
+            value == nullptr ? nullptr : value->IgnoreParenCasts();
+        if (const auto *literal =
+                llvm::dyn_cast_or_null<clang::CompoundLiteralExpr>(literally))
+          literally = literal->getInitializer();
+        if (const auto *list =
+                llvm::dyn_cast_or_null<clang::InitListExpr>(literally)) {
+          if (!list->isSemanticForm() && list->getSemanticForm() != nullptr)
+            list = list->getSemanticForm();
+          const unsigned at = evidence.tag->getFieldIndex();
+          const clang::Expr *given =
+              list->getType()->getAsRecordDecl() != unionField->getParent() ||
+                      at >= list->getNumInits()
+                  ? nullptr
+                  : list->getInit(at);
+          return llvm::isa_and_nonnull<clang::ImplicitValueInitExpr>(given)
+                     ? nullptr
+                     : given;
+        }
         const auto *call =
             value == nullptr
                 ? nullptr
@@ -6168,8 +6201,8 @@ static Evidence gather(const clang::FieldDecl &unionField,
       for (const auto &each : evidence.values)
         if (llvm::is_contained(llvm::make_second_range(each.second), value))
           return;
-      evidence.values[chosen].emplace_back(constantText(*constant, *ast),
-                                           value);
+      evidence.values[chosen].emplace_back(
+          constantText(*constant, *ast, *unionField->getParent()), value);
     }
     bool VisitBinaryOperator(clang::BinaryOperator *op) {
       if (op->isAssignmentOp())

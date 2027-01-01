@@ -706,6 +706,24 @@ int list_add(struct list *l, struct obj *o) {
 - An object that is never released, such as an interpreter's `null`, has a count that no count reaches, `(size_t)-1`. Test for it before each step: `if (o->refs != IMMORTAL && --o->refs == 0) free(o);`. It may be a `static` object.
 - A plain pointer to a counted struct is a [reference](#pointers-that-only-refer), what others call a weak pointer. A child's `parent` is one: two owners that own each other are never freed, as in Rust and C++.
 
+A function that gives a share up and says whether it was the last one has a [condition](#functions-that-can-fail) on its parameter. The count may be a struct of its own, inside each object:
+
+```c accepted
+struct ref { int WEAVEC_REFCOUNT count; };
+struct conn { int fd; struct ref ref; char *WEAVEC_OWNED name; };
+
+static bool ref_put(struct ref *WEAVEC_OWNED_IF(!return) r) {
+  return --r->count == 0;
+}
+
+void conn_put(struct conn *WEAVEC_OWNED c) {
+  if (ref_put(&c->ref)) {
+    free(c->name);
+    free(c);
+  }
+}
+```
+
 `weavec fix` recognizes a count by the test that leads to a release. It marks the count and the owners for you.
 
 ## Pointers that only refer
