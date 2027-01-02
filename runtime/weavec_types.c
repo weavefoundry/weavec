@@ -1833,7 +1833,10 @@ linkFail(const void *block, const char *place, const char *node,
     weavecRtFailTyped("owner-count", message, 0, site);
     return;
   }
-  if (node == NULL)
+  if (released == 3)
+    (void)snprintf(message, sizeof message,
+                   "the loop has ended and '%s' still owns a block", place);
+  else if (node == NULL)
     (void)snprintf(message, sizeof message,
                    "'%s' is assigned over while it owns a block", place);
   else if (released != 0)

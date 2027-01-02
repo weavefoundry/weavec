@@ -1315,6 +1315,14 @@ bytes at <address>` (the destination is not named); its object line is
     program stay: a handler of `atexit`, or one that is reached by `longjmp`,
     may walk over the object by its count. Test
     `test/Safe/counted-pair-aborts.c`.
+54. **Annotations in the type of a pointer to a function (amendment 32).** `void
+    vec_init(vec *v, void (*release)(void *item)) { … }` takes over what its
+    header says, `void (*release)(void *WEAVEC_OWNED item)`, as it takes over
+    the annotations of its own parameters: a definition may leave out all that
+    the declaration has, or has to say the same. Before, the two were
+    `bad-annotation`, which `weavec fix` could not repair. The calls through the
+    parameter in the body are of the type that the header gives (`(*release)(p)`
+    too).
 
 ## Measured gates
 

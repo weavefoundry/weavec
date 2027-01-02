@@ -792,6 +792,8 @@ void set(struct value *v,
 
 The compiler compares the tag before each use of a member, and the program stops with `union-member` when it says another one. Storing a different tag clears the union.
 
+The tag has to be in the same struct as the union. If the program reads it from another object (`v->option->kind`), keep a copy in the struct and set it where the struct is made.
+
 If the tag shares its field with other bits, use `WEAVEC_TAGGED_BY(tag, mask)`. The mask is a constant, which a macro may name. Several unions of a struct may have the same tag. A member without `WEAVEC_WHEN` cannot be used.
 
 ### Store the tag first
@@ -3538,6 +3540,20 @@ void item_free(struct item *WEAVEC_OWNED it) {
 
 In an array of structs, free what each element owns in a loop, and then the array. A loop that stops too early is a leak that the compiler does not see.
 
+A queue or a list may be emptied first. A loop that takes its nodes out until there are none leaves it empty, and the program checks that when the loop ends (the report is [`owner-leak`](/reference/reports/#owner-leak)):
+
+```c accepted
+struct job { struct job *WEAVEC_OWNED next; int v; };
+struct queue { struct job *WEAVEC_OWNED head; size_t n; };
+struct job *WEAVEC_OWNED queue_pop(struct queue *q);
+void queue_free(struct queue *WEAVEC_OWNED q) {
+  struct job *j;
+  while ((j = queue_pop(q)) != NULL)
+    free(j);
+  free(q);
+}
+```
+
 For a struct that the caller keeps, such as a local, mark the parameter `WEAVEC_DROPS`. The function then has to release every owner inside and leave them null:
 
 ```c accepted
@@ -3790,7 +3806,16 @@ int value_after(const struct node *n) {
 }
 ```
 
-The rule is the same for a parameter that is `WEAVEC_PRESERVES`: the function may add to what the object owns, and releases none of it. An array of pointers may move to a larger block.
+A function that is `WEAVEC_PRESERVES` releases none of what the object owns, and may be given what is behind a pointer to `const`. One that counts another owner says so:
+
+```c accepted
+struct blob { int WEAVEC_REFCOUNT refs; char *WEAVEC_OWNED bytes; };
+struct entry { struct blob *WEAVEC_OWNED data; };
+struct blob *WEAVEC_OWNED blob_ref(struct blob *WEAVEC_PRESERVES b);
+struct blob *WEAVEC_OWNED data_of(const struct entry *e) { return blob_ref(e->data); }
+```
+
+Its own body is held to that. It may add to what the object owns, and an array of pointers may move to a larger block:
 
 ```c rejected
 struct cache { char *WEAVEC_OWNED *WEAVEC_OWNED WEAVEC_COUNTED_BY(n) names; size_t n; };

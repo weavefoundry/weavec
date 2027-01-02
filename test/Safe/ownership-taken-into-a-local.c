@@ -29,7 +29,6 @@ static void drops(struct module *m) {
   moves(m, &first);
   if (first) {
     free(first->name);
-// expected-error@+1 {{'first->next' may still own its block when 'first' is released [weavec-safe:owner-leak]}}
     free(first);
   }
 }

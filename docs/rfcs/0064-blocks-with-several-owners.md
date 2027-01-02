@@ -312,6 +312,12 @@ different program.
     file returned was one share of several. It is the only one if every path of
     that function counted the first owner of a block it made, or returns what
     such a function does (`OwnerSummary::whole`, `sharedResult`).
+17. **What is no count of owners** (§5). `if (j->left > 0) { j->left--;
+    queue_add(q, j); continue; } job_free(j);` counts how often a job runs
+    again, and `weavec fix` took `left` for its count of owners. A count is
+    tested for what the step left: in the step's own condition, after it, or,
+    before it, by a comparison with 1 or 2 (`if (o->refs > 1) { o->refs--;
+    return; }`). Test `test/Driver/safe-fix-ticker.c`.
 
 ## Measured gates
 

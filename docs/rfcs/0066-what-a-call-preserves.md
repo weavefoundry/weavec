@@ -254,6 +254,15 @@ functions: a C++ program has containers.
     What is counted may be given up too: a share of its own is not the last one
     of a block that the parameter owns. What the block leads to is not the
     function's, and may not be released. Test `ownership-preserves-shares.c`.
+11. **New blocks that hold shares (§3).** `tensor *WEAVEC_OWNED
+    tensor_mul(tensor *a, tensor *b)` returns a new block that owns a share of
+    each of its operands. A function preserves what is below its parameters if
+    it returns, as an owner, a block that it made, into which it stored nothing
+    but blocks that it made and shares that it counted (`t->from[0] =
+    tensor_ref(a);`, or `a->refs++; t->left = a;`), or a share itself (`return
+    tensor_ref(a);`). What it took out of a parameter (`t->left = a->left;
+    a->left = NULL;`) is still what its caller borrows from. So `tensor_mul(d,
+    d)` needs only `WEAVEC_PRESERVES` on both, which `weavec fix` writes.
 
 ## Measured gates
 

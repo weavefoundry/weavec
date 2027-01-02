@@ -306,6 +306,12 @@ weavec: owner-leak at queue.c:21:16: 'n' is taken out of 'l->head', which owns a
 
 `l->head = n->next;` takes `n` out of a list, but `l->head` is not `n`: the node is in another list, was taken out before, or the list's links are wrong. See [Lists linked both ways](/guides/safe-c/ownership/#lists-linked-both-ways).
 
+```text
+weavec: owner-leak at queue.c:33:10: the loop has ended and 'q->head' still owns a block
+```
+
+`while ((j = queue_pop(q))) job_free(j);` takes everything out of `q` before `free(q)`, which needs `q->head` to be null. Here the loop ended and it was not: `queue_pop` returned null while there was something left.
+
 ### `owner-count`
 
 ```text

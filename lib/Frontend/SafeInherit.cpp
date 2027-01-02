@@ -24,6 +24,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 
@@ -32,11 +33,18 @@
 
 namespace weavec::frontend {
 
-/// Whether a pointer in `type`, to any depth, says something.
+/// Whether a pointer in `type`, to any depth, says something: also one that a
+/// function is given or returns to which `type` leads.
+// NOLINTNEXTLINE(misc-no-recursion): over a type
 static bool saysAny(clang::QualType type, const clang::ASTContext &ast) {
   for (unsigned depth = 0; depth < 8; ++depth) {
     if (!annotationsOf(type, ast).empty())
       return true;
+    if (const auto *called = type->getAs<clang::FunctionProtoType>())
+      return saysAny(called->getReturnType(), ast) ||
+             llvm::any_of(called->param_types(), [&](clang::QualType given) {
+               return saysAny(given, ast);
+             });
     if (!type->isPointerType() && !type->isReferenceType())
       return false;
     type = type->getPointeeType();
@@ -153,6 +161,16 @@ struct Reads : CodeVisitor<Reads> {
     if (cast->getCastKind() == clang::CK_LValueToRValue &&
         reads(cast->getSubExpr()))
       cast->setType(cast->getSubExpr()->getType().getUnqualifiedType());
+    return true;
+  }
+  bool VisitUnaryOperator(clang::UnaryOperator *through) {
+    // (`(*release)(item)`)
+    if (const auto *read = llvm::dyn_cast<clang::ImplicitCastExpr>(
+            through->getSubExpr()->IgnoreParens());
+        through->getOpcode() == clang::UO_Deref && read != nullptr &&
+        read->getCastKind() == clang::CK_LValueToRValue &&
+        reads(read->getSubExpr()))
+      through->setType(read->getType()->getPointeeType());
     return true;
   }
   // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method,readability-make-member-function-const)

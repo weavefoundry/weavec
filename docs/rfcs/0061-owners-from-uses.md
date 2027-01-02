@@ -1116,6 +1116,40 @@ written by hand.
      n->next; if (n->next) n->next->prev = n->prev;`, which look alike, it takes
      the one that leads from the list's first node, not the one that it read
      last (`listsOf`). Test: `test/Convert/tile-map.c`.
+104. **A link that the next calls do not read.** `*at = t->next; for (…)
+     deps_remove(&t->needs.items[i]->needed_by, t); target_free(t);`: a target
+     is taken out of its list, those beside it are told, and it is released.
+     `t->next = NULL;` after the first is what the rules want, and it was a
+     choice, since the calls might read the link. A function of the file that
+     does not name the member, nor does any that it calls, reads it by no
+     pointer; of one in another file, its own file says so (the fact `unnamed`,
+     with the member), and the edit is made once it does. Test
+     `test/Driver/safe-fix-build-plan.c`.
+105. **Taken out by a function that found it.** `block *b = doc_at(d, at);
+     b->prev->next = b->next; … return b;` takes a node out of a list, and its
+     result is to be `WEAVEC_OWNED`. Amendment 94 finds the list for a parameter
+     only, and the local was held to be a borrow that the function returns. A
+     local that holds what a function of the file found is now looked at in the
+     same way, if that function only finds (`onlyFinds`). Test:
+     `test/Driver/safe-fix-block-editor.c`.
+106. **A call that takes a block with some results, and accessors.** Where one
+     round finds both that a release is one too many, because a call took the
+     block (amendment 13), and that the call should say with which results it
+     takes it (`WEAVEC_OWNED_IF(return)`), only the second is written: the
+     release stays, and is right. And a result that comes from a call of the
+     program whose own result is a borrow (`best = vec_at(&r->packages, i);`,
+     whose first parameter is `WEAVEC_LIFETIMEBOUND`) is a borrow of what that
+     call was given, which is the evidence for `WEAVEC_LIFETIMEBOUND` on `r`.
+107. **Stores under a test, and a tag in another object (amendments 51 and
+     60).** What the program stores under a test of the tag counts as evidence
+     as what it reads there does: after `switch (v->kind) { case FLAG:
+     v->as.number++; …; case NUMBER: …; v->as.number = n; }` the member `number`
+     is for both values. Before, only the reads counted, and a member that was
+     only stored for one value stopped the converted program there. And where
+     the struct of a union has no field that could be its tag, but refers to an
+     object that has one (`v->of->kind`), the note of `union-pointer` says to
+     keep a copy of it beside the union. `weavec fix` does not write that: where
+     the copy is set is for the program to say.
 
 ## Measured gates
 

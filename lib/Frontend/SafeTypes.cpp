@@ -2489,6 +2489,53 @@ void TypeMarks::compare(const clang::Expr &member) {
     unit.startedLinks[link->second].compared = true;
 }
 
+/// `while ((j = queue_pop(q)))` as `while ((j = queue_pop(q)) ? 1 : (mark(q),
+/// 0))`.
+void TypeMarks::drains(const Drain &drain, clang::Stmt *&slot,
+                       std::string member) {
+  const std::uint64_t index = unit.startedLinks.size();
+  if (!links.try_emplace(drain.condition, index).second)
+    return;
+  unit.startedLinks.push_back(
+      {.member = std::move(member),
+       .offset = static_cast<std::uint64_t>(
+           ast.toCharUnitsFromBits(
+                  static_cast<std::int64_t>(ast.getFieldOffset(drain.field)))
+               .getQuantity()),
+       .released = {},
+       .drained = true});
+  const clang::SourceLocation at = drain.condition->getExprLoc();
+  const clang::FPOptionsOverride options;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): in the unit's AST
+  auto *object = const_cast<clang::Expr *>(drain.object);
+  if (!object->getType()->isPointerType())
+    object = clang::UnaryOperator::Create(
+        ast, object, clang::UO_AddrOf, ast.getPointerType(object->getType()),
+        clang::VK_PRValue, clang::OK_Ordinary, at, false, options);
+  const auto number = [&](unsigned value) {
+    return clang::IntegerLiteral::Create(
+        ast,
+        llvm::APInt(static_cast<unsigned>(ast.getTypeSize(ast.IntTy)), value),
+        ast.IntTy, at);
+  };
+  clang::Expr *compared = clang::BinaryOperator::Create(
+      ast, call(StartsMarker, object, index, at), number(drain.ends ? 1 : 0),
+      clang::BO_Comma, ast.IntTy, clang::VK_PRValue, clang::OK_Ordinary, at,
+      options);
+  clang::Expr *goesOn = number(drain.ends ? 0 : 1);
+  auto *condition = llvm::cast<clang::Expr>(slot);
+  auto *either = new (ast)
+      clang::ConditionalOperator(condition, at, drain.ends ? compared : goesOn,
+                                 at, drain.ends ? goesOn : compared, ast.IntTy,
+                                 clang::VK_PRValue, clang::OK_Ordinary);
+  rewritten.insert(either);
+  rewrites.push_back({.node = nullptr,
+                      .original = condition,
+                      .replacement = either,
+                      .slot = &slot});
+  rewrites.back().apply();
+}
+
 void TypeMarks::before(clang::BinaryOperator &assign, clang::Expr &compared) {
   clang::Expr *value = assign.getRHS();
   auto *both = clang::BinaryOperator::Create(
@@ -5417,6 +5464,28 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
         !named.empty())
       memberNames(function, named);
   }
+  // Amendment 372: how the program writes it, before the marks.
+  struct Emptied {
+    Drain drain;
+    clang::Stmt **slot;
+    std::string member;
+  };
+  std::vector<Emptied> emptied;
+  for (const Drain &drain : drainsIn(*function.getBody(), ast)) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): in the unit's AST
+    auto *holder = const_cast<clang::Stmt *>(drain.holder);
+    for (clang::Stmt *&child : holder->children())
+      if (child == drain.condition) {
+        std::string member;
+        llvm::raw_string_ostream stream(member);
+        drain.object->IgnoreParenImpCasts()->printPretty(
+            stream, nullptr, ast.getPrintingPolicy());
+        stream << (drain.object->getType()->isPointerType() ? "->" : ".")
+               << drain.field->getName();
+        emptied.push_back(
+            {.drain = drain, .slot = &child, .member = std::move(member)});
+      }
+  }
   Marker visitor(*this, ast, function.getBody());
   visitor.TraverseStmt(function.getBody());
   // A constructor's member initializers are its code too.
@@ -5443,6 +5512,9 @@ void TypeMarks::mark(clang::FunctionDecl &function) {
       parts(*function.getBody());
     globals(*function.getBody());
   }
+  // (Last: nothing else is to be marked in what this adds.)
+  for (Emptied &each : emptied)
+    drains(each.drain, *each.slot, std::move(each.member));
 }
 
 /// `path`, the address of a member of a tagged union by the names of members
@@ -6355,7 +6427,20 @@ static Evidence gather(const clang::FieldDecl &unionField,
     void addStored() {
       if (evidence.tag == nullptr)
         return;
-      for (const auto &[member, text] : untested)
+      for (const auto &[member, text] : untested) {
+        const auto *chosen =
+            llvm::cast<clang::FieldDecl>(member->getMemberDecl());
+        // (Amendment 107: a store under a test, `case NUMBER: v->as.number =
+        // n;`.)
+        if (const auto guard =
+                written.contains(member)
+                    ? guards->of(*member, *unionField->getParent(), text)
+                    : std::nullopt;
+            guard && !guard->flag && guard->field == evidence.tag) {
+          if (!saysAnother(*chosen, *guard))
+            add(*chosen, *guard);
+          continue;
+        }
         if (const clang::Expr *constant = storedBefore(*member, text)) {
           clang::Expr::EvalResult result;
           if (constant->isValueDependent() ||
@@ -6366,12 +6451,10 @@ static Evidence gather(const clang::FieldDecl &unionField,
                 return llvm::is_contained(llvm::make_second_range(each.second),
                                           value);
               }))
-            evidence
-                .values[llvm::cast<clang::FieldDecl>(member->getMemberDecl())]
-                .emplace_back(
-                    constantText(*constant, *ast, *unionField->getParent()),
-                    value);
+            evidence.values[chosen].emplace_back(
+                constantText(*constant, *ast, *unionField->getParent()), value);
         }
+      }
     }
     /// What the last statement before `member`'s that assigns the tag of the
     /// struct spelled `text` gives it; null if that is not known.
@@ -7445,8 +7528,53 @@ bool systemUnion(const clang::RecordDecl &record) {
   return ofSystem(record) && untaggedUnion(record);
 }
 
+/// RFC 0061 amendment 107: the tag of the union `record`, `of->kind`, where
+/// the struct that it is in has no field that could be one and refers to one
+/// object that has: what it names, and the struct.
+static std::optional<std::pair<std::string, const clang::RecordDecl *>>
+tagElsewhere(const clang::RecordDecl &record) {
+  const auto *outer =
+      llvm::dyn_cast_or_null<clang::RecordDecl>(record.getLexicalParent());
+  if (outer == nullptr || outer->isUnion() || !outer->isCompleteDefinition())
+    return std::nullopt;
+  const auto tells = [](const clang::FieldDecl *field) {
+    return field->getType()->isEnumeralType();
+  };
+  const clang::FieldDecl *through = nullptr;
+  const clang::FieldDecl *tag = nullptr;
+  for (const clang::FieldDecl *field : outer->fields()) {
+    if (field->getType()->isIntegralOrEnumerationType())
+      return std::nullopt;
+    const clang::QualType type = field->getType();
+    const clang::RecordDecl *other =
+        type->isPointerType() ? type->getPointeeType()->getAsRecordDecl()
+                              : nullptr;
+    other = other == nullptr ? nullptr : other->getDefinition();
+    if (other == nullptr || llvm::count_if(other->fields(), tells) != 1)
+      continue;
+    if (through != nullptr)
+      return std::nullopt;
+    through = field;
+    tag = *llvm::find_if(other->fields(), tells);
+  }
+  if (through == nullptr)
+    return std::nullopt;
+  return std::pair(through->getNameAsString() + "->" + tag->getNameAsString(),
+                   outer);
+}
+
 std::string untaggedNote(const clang::RecordDecl &record,
                          const clang::ASTContext &ast, llvm::StringRef tag) {
+  if (const auto elsewhere = tag.empty() && !ofSystem(record)
+                                 ? tagElsewhere(record)
+                                 : std::nullopt)
+    return "if '" + elsewhere->first +
+           "' tells which member is live, keep a copy of it in '" +
+           shownType(ast.getCanonicalTagType(elsewhere->second), ast) +
+           "', beside the union: 'WEAVEC_TAGGED_BY(" +
+           llvm::StringRef(elsewhere->first).rsplit('>').second.str() +
+           ")' names a field of the same struct, and 'WEAVEC_WHEN(…)' on the "
+           "members its values";
   if (!ofSystem(record))
     return "say which field tells which member is live: 'WEAVEC_TAGGED_BY(" +
            (tag.empty() ? std::string("<tag>") : tag.str()) +

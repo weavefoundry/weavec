@@ -12037,6 +12037,9 @@ private:
     for (const clang::Expr *member : out->starts)
       typeMarks->compare(*member);
     out->starts.clear();
+    for (const clang::Expr *condition : out->drained)
+      typeMarks->compare(*condition);
+    out->drained.clear();
     for (const auto &[call, field] : out->dropped)
       typeMarks->compare(*call, *field);
     out->dropped.clear();

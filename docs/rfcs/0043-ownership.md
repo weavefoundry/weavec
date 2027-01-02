@@ -4404,6 +4404,69 @@ conversion agents reported (S7). They override the body.
      compares it with null where the node is released. What else the node owns
      is an error still. Tests: `test/Safe/ownership-released-at-cursor.c`,
      `test/Guards/released-at-cursor.c`, `test/Driver/safe-fix-connections.c`.
+369. **A call that only stores an element.** A heap whose elements know where
+     they are has one function that puts an element in its place, `static void
+     put(queue *q, size_t i, job *j) { q->heap[i] = j; j->place = i; }`, and its
+     sift is `put(q, i, q->heap[parent]); i = parent;`. Written out (`q->heap[i]
+     = q->heap[parent];`), the rules follow which element is there twice and
+     which store fills it. Through the call each move was an `owner-slot`. Such
+     a call is now read as what its body does: where the body is one store of a
+     parameter in an element of an array that another one points to, at an index
+     that is a third, and stores of numbers in the same block, and the arguments
+     have no side effects. Only ownership's rules read it so, and only where
+     that leaves fewer errors than the call does; the code that is made has the
+     call. What the rules ask the compiler to do with an argument (amendment
+     229) is done with the argument; where it would be done after the store
+     itself, which the code does not have, the call is read as a call. The fixer
+     proposes nothing in those lines. Not done in C++, where a container does
+     this. Tests: `test/Safe/ownership-stored-by-a-call.c`,
+     `test/Guards/stored-by-a-call.c`, `test/Driver/safe-fix-ticker.c`.
+370. **What a function preserves, below `const`.** `blob_ref(e->data)`, of a
+     `const struct entry *e`, was `owner-path`: the function is not one that
+     takes a pointer to `const`, because it counts one up. What the `const` is
+     for is that the caller's borrows go on, and a parameter that is
+     `WEAVEC_PRESERVES` says just that (RFC 0066), except for a table of
+     pointers, which the function may move. So it may be given what is reached
+     through a pointer to `const`, unless what it points to may own such a
+     table. It may add a block where there was none; a caller that stores its
+     own there afterwards loses that one, which is a leak. `weavec fix` writes
+     `WEAVEC_PRESERVES` where the function's file shows it. Tests:
+     `test/Safe/ownership-preserved-below-const.c`,
+     `test/Driver/safe-fix-snapshots.c`.
+371. **A node that is stored through a link of its own.** `b->prev = next ?
+     next->prev : d->last; if (b->prev) b->prev->next = b; else d->first = b; if
+     (next) next->prev = b;`: after the assignment through `b->prev`, `b` was
+     moved and used again. Through a local (`prev->next = b;`) it goes on as a
+     borrow, and through a link of the node that is taken out as well (amendment
+     120). Now it does here too: a borrow of no place that is known, for the
+     node before `b` may be any. That `b` is given to another owner or released
+     is an error as before. A release of the list by another name ends such a
+     borrow no more than it ends one that a walk found: the block of `b` is then
+     used as what it was. Test: `test/Safe/ownership-linked-through-itself.c`.
+372. **Loops that empty an object.** `void queue_free(queue *WEAVEC_OWNED q) {
+     job *j; while ((j = queue_pop(q))) job_free(j); free(q); }` is how a queue
+     is released, and it was an error: that `q->head` is null where the loop
+     ends is a promise of `queue_pop`, whose body is in another file or takes
+     what a third function found. The loop says what the program means, so the
+     rules believe it, and the compiler compares: where such a loop ends by its
+     condition, and the function rests on the owner being null (it releases the
+     object, leaves the object's scope or returns while the parameter is
+     `WEAVEC_DROPS`), the owner is compared with null there, and the program
+     stops with `owner-leak` if something is left. What tells such a loop is its
+     condition (or that of the `if (!j) break;` in a loop that has none): a call
+     that returned an owner from an object and now returned null; a call that
+     returned no more than a number, or the object's own number (`q->n > 0`), if
+     the loop gives the object to a function that may change it. The owner is
+     the only one in the object that has blocks of the type returned, or, for a
+     number, blocks with links to each other: of an array, which stays when it
+     is empty, nothing is believed. The function must come to the place that
+     needs it whenever the loop has ended, so that no program stops for what it
+     was not going to release; otherwise it is an error as before, as it is
+     where another way out of the loop (`break`) leads there. And a local that a
+     call fills through its address (`while (queue_next(q, &j)) free(j);`) is
+     released as one that it returned is: its link is compared when the program
+     runs (amendment 117). Tests: `test/Safe/ownership-drained.c`,
+     `test/Guards/drained.c`, `test/Driver/safe-fix-block-editor.c`.
 
 ## Measured gates
 

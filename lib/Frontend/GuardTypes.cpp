@@ -481,7 +481,7 @@ private:
       // (Amendment 117: `free(n)`, where `n` may be null.)
       const bool released = !link.released.empty();
       llvm::Instruction *at = &call;
-      if (released) {
+      if (released || link.drained) {
         llvm::IRBuilder<> test(&call);
         test.SetCurrentDebugLocation(call.getDebugLoc());
         at = llvm::SplitBlockAndInsertIfThen(test.CreateIsNotNull(node),
@@ -517,9 +517,11 @@ private:
         }
         if (other != nullptr)
           lost = builder.CreateAnd(lost, other);
+        unsigned kind = released ? 1 : 0;
+        if (link.drained)
+          kind = 3;
         linkFail(lost, call, at, held, link.member,
-                 released ? module.text(link.released) : nullptr,
-                 released ? 1 : 0);
+                 released ? module.text(link.released) : nullptr, kind);
       }
     }
     eraseMarker(call, node);

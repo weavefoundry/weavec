@@ -16,6 +16,7 @@
 #define WEAVEC_LIB_FRONTEND_SAFETYPES_H
 
 #include "SafeCheckImpl.h"
+#include "SafeDrains.h"
 #include "SafePositions.h"
 #include "weavec/Frontend/SafeCheck.h"
 
@@ -373,6 +374,9 @@ public:
   /// place is given as it is.
   void startsList(clang::BinaryOperator &assign);
   void compare(const clang::Expr &member);
+  /// Amendment 372: the same for a loop that empties an object, where its
+  /// condition, which `slot` has, ends it.
+  void drains(const Drain &drain, clang::Stmt *&slot, std::string member);
   /// Amendment 117: the same for `free(n)`, of each link of what `n` points
   /// to.
   void drops(clang::CallExpr &call);

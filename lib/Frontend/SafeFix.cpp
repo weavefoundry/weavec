@@ -2377,7 +2377,10 @@ struct FixPlanner::Impl {
     struct Uses : CodeVisitor<Uses> {
       const clang::ASTContext &ast;
       std::vector<std::pair<std::string, CountStep>> less;
-      DeclSet<const clang::FieldDecl *> tested;
+      /// The counts that a condition reads, and where; no place for a test that
+      /// makes the count one less, or asks whether one owner is left.
+      std::vector<std::pair<const clang::FieldDecl *, clang::SourceLocation>>
+          tested;
       std::vector<const clang::CallExpr *> calls;
       DeclSet<const clang::FieldDecl *> ones;
       DeclSet<const clang::FieldDecl *> others;
@@ -2459,14 +2462,25 @@ struct FixPlanner::Impl {
           if (each == nullptr)
             continue;
           if (const auto *e = llvm::dyn_cast<clang::Expr>(each)) {
-            if (const auto step = countStep(*e, ast, false))
-              tested.insert(step->field);
-            else if (const auto place = countPlace(e, false))
-              tested.insert(place->field);
-            else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e))
+            if (const auto step = countStep(*e, ast, false)) {
+              tested.emplace_back(step->field, clang::SourceLocation());
+            } else if (const auto place = countPlace(e, false)) {
+              tested.emplace_back(place->field, e->getExprLoc());
+            } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
               if (const auto told =
                       countTold(call->getDirectCallee(), ast, false))
-                tested.insert(told->step.field);
+                tested.emplace_back(told->step.field, clang::SourceLocation());
+            } else if (const auto *compare =
+                           llvm::dyn_cast<clang::BinaryOperator>(e);
+                       compare != nullptr && compare->isComparisonOp()) {
+              // (`if (o->refs > 1) { o->refs--; return; }`)
+              const auto count =
+                  countPlace(compare->getLHS()->IgnoreParenImpCasts(), false);
+              clang::Expr::EvalResult with;
+              if (count && compare->getRHS()->EvaluateAsInt(with, ast) &&
+                  (with.Val.getInt() == 1 || with.Val.getInt() == 2))
+                tested.emplace_back(count->field, clang::SourceLocation());
+            }
           }
           left.insert(left.end(), each->child_begin(), each->child_end());
         }
@@ -2487,6 +2501,16 @@ struct FixPlanner::Impl {
         return true;
       }
       // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+      /// Whether a condition asks what `step` left. (`if (j->left > 0) {
+      /// j->left--; … }` counts what is still to do.)
+      [[nodiscard]] bool asks(const CountStep &step) const {
+        return llvm::any_of(tested, [&](const auto &each) {
+          return each.first == step.field &&
+                 (each.second.isInvalid() || step.at == nullptr ||
+                  ast.getSourceManager().isBeforeInTranslationUnit(
+                      step.at->getExprLoc(), each.second));
+        });
+      }
     };
     DeclSet<const clang::FieldDecl *> ones;
     DeclSet<const clang::FieldDecl *> otherwise;
@@ -2505,7 +2529,7 @@ struct FixPlanner::Impl {
       for (const auto &[name, step] : body.less) {
         const clang::RecordDecl *record =
             step.object->getType()->getPointeeType()->getAsRecordDecl();
-        if (record == nullptr || !body.tested.contains(step.field) ||
+        if (record == nullptr || !body.asks(step) ||
             refcountOf(step.object->getType()->getPointeeType()) != nullptr ||
             hasAnnotateAttr(*step.field, RefcountAnnotation))
           continue;
@@ -4099,19 +4123,26 @@ struct FixPlanner::Impl {
   /// n->prev->next = n->next; else l->head = n->next;`, and so with the node
   /// that takes its place). None for any other. Amendment 103: or that
   /// another function takes out for it (`leave(u); free(u);`).
+  /// (`locals`: or a local that a function which only looks found: amendment
+  /// 105.)
   // NOLINTNEXTLINE(misc-no-recursion)
-  DeclSet<Slot> listsOf(const Owner &owner, unsigned depth = 0) {
+  DeclSet<Slot> listsOf(const Owner &owner, unsigned depth = 0,
+                        bool locals = false) {
     DeclSet<Slot> places;
-    const auto *parameter =
-        llvm::dyn_cast<clang::ParmVarDecl>(owner.declaration);
+    const auto *parameter = llvm::dyn_cast<clang::VarDecl>(owner.declaration);
+    const auto *given = llvm::dyn_cast<clang::ParmVarDecl>(owner.declaration);
     const auto *function =
-        parameter == nullptr || owner.depth != 0
+        parameter == nullptr || owner.depth != 0 ||
+                (given == nullptr &&
+                 (!locals || !parameter->hasLocalStorage() ||
+                  !parameter->getType()->isPointerType()))
             ? nullptr
             : llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
     function = function == nullptr ? nullptr : function->getDefinition();
     if (function == nullptr || ast.getLangOpts().CPlusPlus)
       return places;
-    parameter = function->getParamDecl(parameter->getFunctionScopeIndex());
+    if (given != nullptr)
+      parameter = function->getParamDecl(given->getFunctionScopeIndex());
     // `f`, of `n->prev->f`, where `prev` is another link of the node.
     const auto before = [&](const clang::Expr *to) -> const clang::FieldDecl * {
       const auto *link = llvm::dyn_cast<clang::MemberExpr>(to->IgnoreParens());
@@ -4168,7 +4199,9 @@ struct FixPlanner::Impl {
         for (unsigned i = 0;
              i < std::min(call->getNumArgs(), callee->getNumParams()); ++i)
           if (places.empty() && variableOf(call->getArg(i)) == parameter)
-            places = listsOf({callee->getParamDecl(i), 0U}, depth + 1);
+            places =
+                listsOf({.declaration = callee->getParamDecl(i), .depth = 0U},
+                        depth + 1);
       }
       return places;
     }
@@ -5385,8 +5418,17 @@ struct FixPlanner::Impl {
       }
       if (const auto *finder =
               llvm::dyn_cast<clang::FunctionDecl>(owner.declaration);
-          finder != nullptr && owner.depth == 0 && onlyFinds(*finder))
+          finder != nullptr && owner.depth == 0 && onlyFinds(*finder)) {
+        // (`n = list_at(l, i); n->prev->next = n->next; … return n;`)
+        for (const clang::VarDecl *local : reached.locals)
+          for (const Slot &place :
+               listsOf({.declaration = local, .depth = 0U}, 0, /*locals=*/true))
+            if (const Owner each{.declaration = place.first,
+                                 .depth = place.second};
+                !llvm::is_contained(found, each))
+              found.push_back(each);
         continue;
+      }
       // (`a->tail = &a->head;`: what it points to is an owner already.)
       const bool pointsToOwner =
           want.declaration == owner.declaration && owner.depth != 0;
@@ -6281,6 +6323,34 @@ struct FixPlanner::Impl {
         return gives(call->getArg(*match->entry->resultOf), own, function,
                      depth + 1);
     }
+    // (Amendment 106: `vec_at(&r->packages, i)`, whose declaration says what
+    // its result points into.)
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e);
+        call != nullptr && call->getDirectCallee() != nullptr &&
+        !ast.getLangOpts().CPlusPlus) {
+      const clang::FunctionDecl &callee = *call->getDirectCallee();
+      std::optional<bool> any;
+      for (unsigned i = 0;
+           i < std::min(call->getNumArgs(), callee.getNumParams()); ++i)
+        if (callee.getParamDecl(i)->hasAttr<clang::LifetimeBoundAttr>())
+          if (const std::optional<bool> given =
+                  gives(call->getArg(i), own, function, depth + 1))
+            any = any.value_or(false) || *given;
+      if (any)
+        return any;
+    }
+    if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+        address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
+        !ast.getLangOpts().CPlusPlus) {
+      const clang::Expr *part = address->getSubExpr()->IgnoreParens();
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(part);
+      while (member != nullptr && !member->isArrow()) {
+        part = member->getBase()->IgnoreParens();
+        member = llvm::dyn_cast<clang::MemberExpr>(part);
+      }
+      if (member != nullptr)
+        return gives(member->getBase(), own, function, depth + 1);
+    }
     if (const auto *named = llvm::dyn_cast<clang::DeclRefExpr>(e))
       if (const auto *variable =
               llvm::dyn_cast<clang::VarDecl>(named->getDecl());
@@ -6629,6 +6699,11 @@ void FixPlanner::want(clang::SourceLocation at, Want wanted) {
 void FixPlanner::leave(
     std::vector<std::pair<clang::SourceRange, clang::SourceRange>> ranges) {
   impl->untouched = std::move(ranges);
+}
+
+void FixPlanner::leaveAlso(
+    llvm::ArrayRef<std::pair<clang::SourceRange, clang::SourceRange>> ranges) {
+  impl->untouched.insert(impl->untouched.end(), ranges.begin(), ranges.end());
 }
 
 std::optional<FixPlanner::Note>

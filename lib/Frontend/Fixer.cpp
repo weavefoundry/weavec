@@ -730,6 +730,14 @@ struct Fixer {
                        [&](const FixEdit &edit) { return allowed(edit.file); }))
         merged.emplace(key, std::move(fix));
     }
+    // (Amendment 106: a release that is taken out because a call takes the
+    // block, if the call is to say with which results it does.)
+    std::erase_if(merged, [&](const auto &each) {
+      return each.second.aspect == "removal" &&
+             llvm::any_of(each.second.because, [&](const std::string &taker) {
+               return merged.contains(taker + "|if");
+             });
+    });
     return merged;
   }
 

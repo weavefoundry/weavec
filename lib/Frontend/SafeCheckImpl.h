@@ -26,6 +26,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
@@ -1359,6 +1360,9 @@ struct OwnerSummaries {
       converted;
   /// Those that return only blocks that they made.
   DeclMap<const clang::FunctionDecl *, bool> makes;
+  /// And those that return new blocks, which may own shares of others (RFC
+  /// 0066, amendment 11).
+  DeclMap<const clang::FunctionDecl *, bool> news;
   /// The WEAVEC_BORROWED members that each, or what it calls, may store a
   /// pointer in that another member held (RFC 0041 amendment 37).
   DeclMap<const clang::FunctionDecl *, DeclSet<const clang::FieldDecl *>> mixes;
@@ -1489,6 +1493,41 @@ void findElementOwners(const clang::FunctionDecl &function);
 void checkOwnership(clang::ASTContext &ast, const clang::FunctionDecl &function,
                     SafeUnit &unit, const RuleReport &report,
                     OwnerSummaries &summaries, FixPlanner *fixes);
+
+/// RFC 0043 amendment 369 (SafeInlined.cpp): the calls in a C function of one
+/// that only stores an element, `put(q, i, j);`, which ownership's rules may
+/// read as what its body does.
+class InlinedStores {
+public:
+  InlinedStores(clang::ASTContext &ast, const clang::FunctionDecl &function);
+  ~InlinedStores();
+  InlinedStores(const InlinedStores &) = delete;
+  InlinedStores &operator=(const InlinedStores &) = delete;
+  InlinedStores(InlinedStores &&) = delete;
+  InlinedStores &operator=(InlinedStores &&) = delete;
+
+  [[nodiscard]] bool empty() const { return calls.empty(); }
+  /// Puts the stores in the place of the calls, and the calls back.
+  void apply();
+  void undo();
+  /// Where the calls stand: the rules read something else there.
+  [[nodiscard]] std::vector<std::pair<clang::SourceRange, clang::SourceRange>>
+  ranges() const;
+  /// Whether `statement` stands for a call.
+  [[nodiscard]] bool made(const clang::Stmt *statement) const;
+
+private:
+  clang::ASTContext &ast;
+  clang::FunctionDecl &function;
+  /// In the order of the source.
+  llvm::MapVector<const clang::CallExpr *, llvm::SmallVector<clang::Stmt *, 3>>
+      calls;
+  std::vector<std::pair<clang::Stmt **, clang::Stmt *>> changed;
+  clang::Stmt *whole = nullptr;
+  bool applied = false;
+
+  void walk(clang::Stmt *&slot);
+};
 
 /// RFC 0061 amendment 27: for the fixes of every file, the structs of which
 /// this one makes objects whose bytes are zero or given (`zeroed`), and those
@@ -1661,6 +1700,9 @@ public:
   /// No fix is written into one of `ranges`, or between the two of a pair.
   void
   leave(std::vector<std::pair<clang::SourceRange, clang::SourceRange>> ranges);
+  /// The same of these too.
+  void leaveAlso(
+      llvm::ArrayRef<std::pair<clang::SourceRange, clang::SourceRange>> ranges);
   /// A note with its fix-its: where, the text, and the insertions.
   struct Note {
     clang::SourceLocation at;

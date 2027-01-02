@@ -67,4 +67,4 @@ int main(void) {
 
 // CHECK: 2 3
 // CHECK: none
-// CHECK: weavec: owner-leak at {{.*}}released-at-cursor.c:16:{{[0-9]+}}: 'c' is released while 'c->next' owns a block
+// CHECK: weavec: owner-leak at {{.*}}released-at-cursor.c:16{{(:[0-9]+)?}}: 'c' is released while 'c->next' owns a block

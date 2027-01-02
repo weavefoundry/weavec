@@ -548,6 +548,8 @@ WEAVEC_RT_API void __weavec_rt_lent_check(const void *address, uint64_t size,
  * node. Amendment 117: `free(node)`, where its member `place` still owns
  * `block` (`released`: 1). RFC 0064 section 2: `free(node)`, where its member
  * `place` counts `block` owners, more than one (`owner-count`; `released`: 2).
+ * RFC 0043 amendment 372: a loop has ended that empties the object whose member
+ * `place` still owns `block` (`released`: 3).
  */
 WEAVEC_RT_API void __weavec_rt_link_fail(const void *block, const char *place,
                                          const char *node,

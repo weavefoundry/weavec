@@ -797,9 +797,13 @@ struct SafeUnit {
     /// RFC 0064 §2: the bytes of the member, if it counts the owners of the
     /// block that is released, and is compared with one.
     unsigned count = 0;
+    /// Amendment 372: compared where a loop that empties its object ends.
+    bool drained = false;
   };
   std::vector<StartedLink> startedLinks;
   std::vector<const clang::Expr *> starts;
+  /// Amendment 372: the conditions of those loops that need the comparison.
+  std::vector<const clang::Expr *> drained;
   std::vector<std::pair<const clang::CallExpr *, const clang::FieldDecl *>>
       dropped;
   /// Amendment 280: `call` releases a node of which the function gave one of

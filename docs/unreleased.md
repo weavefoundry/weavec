@@ -486,3 +486,12 @@ These come with the next version. The pages they changed say so. To use them now
 - **`weavec fix` reads results across files.** A function that leaves a block in `*out` only where it succeeds, or keeps a parameter only then, is given `WEAVEC_OWNED_IF(return >= 0)` in its header and its source, whichever way its callers test the result.
 - **`weavec fix` leaves a node to its list, also where another function takes it out:** `leave(u); free(u);`.
 - **Tagged unions with members that have no name.** `union { double num WEAVEC_WHEN(NUM); struct { struct env *closure; … } WEAVEC_WHEN(FN); } WEAVEC_TAGGED_BY(kind);` says what it holds, and `weavec fix` writes it.
+- **Safe C: heaps that move their elements with a function.** `put(q, i, q->heap[parent]); i = parent;`, where `put` stores the element and tells it its place, compiles as the same store written out does.
+- **Safe C: a function that says `WEAVEC_PRESERVES`** may be given what is behind a pointer to `const`: `blob_ref(entry->data)` of a `const struct entry *`.
+- **`weavec fix` no longer takes a count of work for a count of owners** (`if (job->left > 0) { job->left--; … }`).
+- **Safe C: a node that is put into a list through its own link.** After `b->prev->next = b;` the function may go on with `b`, as after `prev->next = b;`.
+- **Safe C: queues that are emptied before they are released.** `while ((j = queue_pop(q))) job_free(j); free(q);` compiles wherever `queue_pop` is, and so do the loops with `while (queue_next(q, &j))`, `while (!queue_empty(q))`, `while (q->n > 0)` and `if (!j) break;`. The program checks that the list is empty where the loop ends, and stops with [`owner-leak`](/reference/reports/#owner-leak) if it is not.
+- **Safe C: a definition takes over what its header says inside the type of a pointer to a function.** With `void vec_init(vec *v, void (*release)(void *WEAVEC_OWNED item));` in the header, the definition may leave the annotation out.
+- **Safe C: `WEAVEC_PRESERVES` on functions that return a new object with shares of their arguments**, such as `tensor_mul(d, d)` and other operations on reference-counted nodes.
+- **`weavec fix` converts containers of `void *` with a release function**: it says with which results `vec_push` takes its item, and which results point into the container.
+- **`weavec fix` counts stores as evidence for `WEAVEC_WHEN`.** A member that is read for one value of the tag and stored for another is for both.
