@@ -108,9 +108,9 @@ void elements(char *WEAVEC_OWNED s) {
   two[0] = NULL;
 }
 struct vec either(struct vec a, struct vec b, int c) {
-  struct vec r = c ? a : b; // expected-error {{'a' holds owners, and they are moved from one struct, not through '?:' [weavec-safe:owner-source]}} expected-error {{'b' holds owners}}
-  free(a.data);
-  free(b.data);
+  struct vec r = c ? a : b;
+  free(a.data); // expected-error {{'a.data' is used after it may have been moved into 'r' [weavec-safe:owner-moved]}}
+  free(b.data); // expected-error {{'b.data' is used after it may have been moved into 'r' [weavec-safe:owner-moved]}}
   return r;
 }
 

@@ -21,6 +21,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/Stmt.h"
 #include "clang/Basic/Builtins.h"
+#include "clang/Basic/SourceManager.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -182,6 +183,70 @@ static const clang::ValueDecl *named(const clang::Expr *value) {
   return reference == nullptr ? nullptr : reference->getDecl();
 }
 
+/// Whether the file releases objects one after another by `release`, each
+/// left through its `link`: `head = at->next; release(at);` of `at = head`,
+/// or `next = at->next; release(at); at = next;`. Who leaves such a link alone
+/// only leaves it to its caller.
+static bool leavesThrough(const clang::FunctionDecl &release,
+                          const clang::FieldDecl &link) {
+  const clang::ASTContext &ast = release.getASTContext();
+  return llvm::any_of(
+      ast.getTranslationUnitDecl()->decls(), [&](const clang::Decl *each) {
+        const auto *function = llvm::dyn_cast<clang::FunctionDecl>(each);
+        if (function == nullptr || !function->isThisDeclarationADefinition() ||
+            function->getCanonicalDecl() == release.getCanonicalDecl() ||
+            ast.getSourceManager().isInSystemHeader(function->getLocation()))
+          return false;
+        llvm::SmallVector<const clang::ValueDecl *, 2> released;
+        // Where each value goes: a place, or a local that is declared.
+        struct Given {
+          const clang::ValueDecl *local;
+          const clang::Expr *place;
+          const clang::Expr *value;
+        };
+        llvm::SmallVector<Given, 8> given;
+        forEachStatement(function->getBody(), [&](const clang::Stmt *at) {
+          if (const auto *call = llvm::dyn_cast<clang::CallExpr>(at)) {
+            const clang::FunctionDecl *callee = call->getDirectCallee();
+            if (callee != nullptr && call->getNumArgs() == 1 &&
+                callee->getCanonicalDecl() == release.getCanonicalDecl())
+              if (const clang::ValueDecl *object = named(call->getArg(0)))
+                released.push_back(object);
+          } else if (const auto *assign =
+                         llvm::dyn_cast<clang::BinaryOperator>(at)) {
+            if (assign->getOpcode() == clang::BO_Assign)
+              given.push_back({.local = named(assign->getLHS()),
+                               .place = assign->getLHS(),
+                               .value = assign->getRHS()});
+          } else if (const auto *declared =
+                         llvm::dyn_cast<clang::DeclStmt>(at)) {
+            for (const clang::Decl *decl : declared->decls())
+              if (const auto *local = llvm::dyn_cast<clang::VarDecl>(decl);
+                  local != nullptr && local->getInit() != nullptr)
+                given.push_back({.local = local,
+                                 .place = nullptr,
+                                 .value = local->getInit()});
+          }
+        });
+        return llvm::any_of(given, [&](const Given &next) {
+          const auto *member =
+              llvm::dyn_cast<clang::MemberExpr>(next.value->IgnoreParenCasts());
+          const clang::ValueDecl *object =
+              member == nullptr || member->getMemberDecl() != &link
+                  ? nullptr
+                  : named(member->getBase());
+          return object != nullptr && llvm::is_contained(released, object) &&
+                 llvm::any_of(given, [&](const Given &first) {
+                   return first.local == object &&
+                          (next.local != nullptr
+                               ? named(first.value) == next.local
+                               : isSamePlace(first.value->IgnoreParenImpCasts(),
+                                             next.place));
+                 });
+        });
+      });
+}
+
 llvm::SmallVector<const clang::FieldDecl *, 2>
 sparedLinks(const clang::FunctionDecl &function) {
   llvm::SmallVector<const clang::FieldDecl *, 2> spared;
@@ -224,7 +289,8 @@ sparedLinks(const clang::FunctionDecl &function) {
     return spared;
   for (const clang::FieldDecl *field : record->fields())
     if (clang::ASTContext::hasSameUnqualifiedType(field->getType(), type) &&
-        !llvm::is_contained(mentioned, field))
+        !llvm::is_contained(mentioned, field) &&
+        !leavesThrough(function, *field))
       spared.push_back(field);
   return spared;
 }

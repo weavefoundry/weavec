@@ -553,6 +553,8 @@ void BranchHints::take(const clang::FunctionDecl &function) {
       --shaper.named[each.local];
     shaper.findOnce(body, once, blocks);
     settle(body);
+    findLateClears(ast, body, blocks, cleared);
+    settle(body);
   }
   if (const auto *constructor =
           llvm::dyn_cast<clang::CXXConstructorDecl>(&function))
@@ -617,8 +619,9 @@ void BranchHints::show() {
 
 std::vector<std::pair<clang::SourceRange, clang::SourceRange>>
 BranchHints::moved() const {
-  std::vector<std::pair<clang::SourceRange, clang::SourceRange>> ranges;
-  ranges.reserve(once.size());
+  std::vector<std::pair<clang::SourceRange, clang::SourceRange>> ranges =
+      cleared;
+  ranges.reserve(cleared.size() + once.size());
   for (const Once &each : once)
     ranges.emplace_back(each.range, each.reader);
   return ranges;

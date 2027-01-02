@@ -4214,6 +4214,162 @@ conversion agents reported (S7). They override the body.
      was not picked leaked with no error and nothing compared it. Each arm gives
      up its own; only what both did is gone after them. Test
      `test/Safe/ownership-one-of-two-links.c`.
+349. **Two places that are set at once.** `w->root = w->focus = make();` gives
+     the block to `w->root`, which owns it, and lets `w->focus` refer to it. The
+     assignment that runs first is that of `w->focus`, and the rules found a new
+     block in a place that is no owner. In a safe C function it is read, and
+     compiled, as `w->focus = w->root = make();` where the first target is a
+     `WEAVEC_OWNED` member, the second a member or a global of the same type
+     that is not, and neither is volatile, has an effect, or is found through
+     the other. Two owners that are set at once stay an error, and null, which gives neither
+     a block, is set as the program writes it. (`ownerFirst` in
+     `lib/Frontend/SafeSpelling.cpp`; test
+     `test/Safe/ownership-chained-owners.c`.)
+350. **The root that is closed.** `if (!n->parent) { node_free(n); w->root =
+     NULL; }`: a node with no parent is the root, so the place that is set to
+     null beside its release is the one that owned it. Where a test says that
+     the link back of a node is null (the link, or a local that was given only
+     that), a store of null to an owner beside a call that is given the node,
+     before or after it, takes the node out of that place; the compiler compares
+     the two where the store is, and stops with `owner-leak` where the place had
+     another block. The comparison stands after the release in one of the two
+     orders: it compares addresses, and the block is not reused in between. An
+     arm that leaves (`else return;`) says nothing of what follows the `if`.
+     Also, what a `?:` gives a local counts as moved from each of its arms, for
+     what a store of null to such a link closes. (`Replacements::findAlone`,
+     `closedAfter`, `takeClosing`; tests `test/Safe/ownership-closed-root.c`,
+     `test/Guards/closed-root.c`.)
+351. **The last element of a heap, put where the sifting ended.** `top = a[0];
+     last = a[--n]; while (…) { … a[i] = a[kid]; i = kid; } if (n > 0) a[i] =
+     last; return top;` was an `owner-leak` of `last` where `n` is 0: amendments
+     138 and 267 read what follows only as far as the first loop. The statements
+     between the two may now be anything that only looks at members of what
+     `last` has (or gives it to a function whose parameter points to `const`)
+     and that leaves the array and its count where they are. Then the test says,
+     where it is false, that the last element was the first one, so its block is
+     that of `top`. It is so of the first element alone, and of a test that says
+     exactly that: `n > 1`, `a[1]` and a count that changes in between stay
+     errors. The two locals may be declared in one statement. (`onlySifts` and
+     `tells` in `removedAt`; tests `ownership-heap-sift.c`,
+     `test/Guards/heap-pop.c`.)
+352. **A node that was given on one path, and made on another.** `if (c->broken)
+     { conn_free(c); c = conn_open(p); } idle_push(p, c);`: of `c->next` the
+     function knows nothing where it was given `c`, and that it is null where it
+     made one. Amendments 49 and 117 compare such a link when the program runs,
+     but of a node that came from two places they asked only what the call
+     returned. Where each path knows nothing of the link, or has a node that
+     owns nothing yet, it is compared as well. A path on which the link is known
+     to own a block, or on which the node comes from a function whose node may
+     have one, stays an error. (`OwnerState::unasked`, which `join` merges;
+     tests `ownership-given-or-made.c`, `test/Guards/given-or-made.c`.)
+353. **What runs before the element is cleared.** `row *r = st->buckets[i];
+     while (r) { …; version_free(st, v); …; } st->buckets[i] = NULL;` was an
+     `owner-slot`: the loop calls a function that is given `st`. A function of
+     the file that never names the array's member, nor anything it calls, and
+     that copies no struct with owners in it, cannot read the element, so it may
+     run in between; so may a call that only takes text, and one that ends the
+     program (`if (r->users) abort();`). (`neverNames`, `givesUp` in
+     `leavesAlone`; test `ownership-cleared-around.c`.)
+354. **What a function that only tests says.** `if (topic_empty(t)) { *at =
+     t->next; free(t); }`, where `topic_empty` returns `!t->children &&
+     !t->subs`, was an error: the rules decide in one function, and nothing in
+     this one said that `t->children` is null. A test that several places need
+     gets a name, so that such functions are in every program. Where the body of
+     the function is in the file, and only tests (it assigns nothing but its own
+     locals, and what it calls changes nothing), what each of its results says
+     of its parameters is read from it once (`toldBy` in
+     `lib/Frontend/SafePredicates.cpp`): which pointers below them are null or
+     are not, and what a tag is. The caller refines what it knows of its
+     arguments as its own test would (`refineTold`), also for `is_empty(s) ==
+     false` and `assert(is_empty(s))`. `!s || !s->top` says that `s->top` owns
+     nothing: nothing is below a pointer that is null. A loop in the body says
+     nothing but what its `return`s do. A struct that begins with an array
+     (`char name[16];`) is also no longer taken to be in each block of
+     characters that a call releases. Tests `test/Safe/ownership-predicates.c`,
+     `test/Convert/message-broker.c`.
+355. **An assert that ends the program where `realloc` failed** (amendment 299).
+     `p->kids = realloc(p->kids, size); assert(p->kids);` is read as `if
+     (!p->kids) abort();` is: the next statement ends the program where the
+     place is null. That is a call that does not return, under any of the forms
+     that an `assert` of a C library expands to (a statement expression with an
+     `if`, a conditional expression, `__builtin_expect` around the test);
+     `assert(p->kids && ready)` says it too, `assert(p->kids || ready)` does
+     not. With `NDEBUG` there is no test, and the statement is the error that it
+     was: the old block is lost where `realloc` fails.
+356. **A node whose neighbor goes** (amendments 139, 243 and 265). In `n =
+     r->next; list_remove(l, n); r->len++;` the function takes out and releases
+     the node that it is given, which is not `r`: `n` is below `r`. So what a
+     call releases of a parameter ends no borrow of a node that is above the
+     argument, or that a test told from it (`areOtherNodes`), unless it also
+     releases what it reaches from that parameter; the same for `list_remove(l,
+     r->next)`, where only `r`, and what is above it, is known to be another.
+     Three things that stood in the way of using this: a block of characters or
+     numbers that is released or stored says nothing of which node is above
+     another (`r->text = text;`); a place whose block `realloc` was given may be
+     set after statements that read the same member of another such node
+     (`memcpy(text + r->len, n->text, n->len); r->text = text;`); and a link
+     that an `if` reads and another one sets may have a store to a member of the
+     node that it led to between the two (`if (r->next) r->next->prev = r;`).
+357. **A link that only goes up** (amendments 175 and 256). `n->left =
+     insert(n->left, n, key);` takes the block out of `n->left` and is given
+     `n`, which is right where the callee does not reach `n->left` through its
+     second parameter. Storing that parameter in a member that owns nothing
+     (`made->up = up;`) was such a use, as what has the node afterwards may lead
+     to it. It is none where the function and all that it calls only store that
+     member, copy it to the same member of another object (`r->up = n->up;`) and
+     compare it (`onlyKeepsLink`): nothing goes up. `n->up->left`, and `for (at
+     = n; at->up; at = at->up)`, which copies the link to a local, keep the
+     error.
+358. **A list that is cut after its last node** (amendments 224, 288 and 324).
+     In `while (*at && keeps(*at)) { last = *at; at = &(*at)->next; }` the local
+     `last` has the node whose link `at` points to, in any turn of the loop, so
+     what is released from `*at` on is not `last` (`noteStep`). Two calls said
+     less than they could between the two: one that is given a struct that leads
+     only to numbers and characters (`clear(&s->entries[i]);`) changes nothing
+     of which node is above another, and a function of the file that releases
+     its argument, and does nothing else with it, puts no node below another, as
+     `free` does not.
+359. **A list that is built in a local** (amendments 80 and 91). What a function
+     changes of a parameter was not known once it took the address of a pointer:
+     `struct type *first = NULL, **last = &first; … *last = t; last = &t->next;
+     … return first;` ended every borrow from what its callers gave it. An
+     assignment through a cursor that has `&first` changes that local, which no
+     caller has (`rootsOf` with `place`); and where the address goes only to
+     cursors that are themselves only assigned and dereferenced, `first` is
+     given what is stored through them, and nothing else (`settleCursors`). A
+     cursor that may point into a parameter as well, or one that is given to a
+     function, is as before. Nor is anything of a parameter reached by a variable
+     whose address is given to functions as a `T *WEAVEC_OWNED *`
+     (`arguments(&in, …)`): what they leave there is a block that nothing else
+     owns.
+360. **A number read beside its block.** `join(a->weight, a, b)` was
+     `owner-moved`, and `join(a->weight + b->weight, a, b)` was not. An argument
+     that is a number was read before the call, in any order of evaluation: it
+     says nothing of what the callee does. A pointer into the block
+     (`&a->weight`) stays an error.
+361. **The links in a tagged union** (amendment 257). A node that is released
+     with a link of which nothing is known (`t->next`) is asked when the program
+     runs, where the function dealt with another link of it. That may be a
+     member of a union in the node (`if (t->kind == LIST) type_free(t->item);`),
+     and it may have been given up on some paths alone; `releasesOthers` did not
+     see either.
+362. **A struct that is chosen.** `struct list r = c ? a : b;` was an error, as
+     a struct with owners was only moved from one place. It is read as `if (c) r
+     = a; else r = b;`, which a C function's body then has for good
+     (`givenApart`, in `SafeSpelling.cpp`; amendment 156): `r = first ? next :
+     other ? either(r, next) : both(r, next);` too, a member as the target
+     (`q->found = c ? a : b;`), and `return c ? a : b;`. What was not chosen
+     still owns its blocks: `free(c ? b.ids : a.ids);` releases them. An
+     argument of a call (`f(c ? a : b)`) is still to be one struct.
+363. **Flags that are set at once.** `first = other = 0;` says what both are, as
+     `first = 0; other = 0;` does. The paths that amendment 123 keeps apart knew
+     it of `other` alone (`PathTests::valueOf`).
+364. **The node before, and one that was taken out.** `gone = rest; rest =
+     rest->next; gone->next = NULL; free(gone);` in two blocks, each with a
+     `gone` of its own, made the first the node that the second walk left
+     behind, as it assigns its link (amendment 174): `rest` then owned nothing.
+     An assignment of null links nothing (`assignsLink`). What the locals are
+     given is now walked in the order of the source, and not by address.
 
 ## Measured gates
 

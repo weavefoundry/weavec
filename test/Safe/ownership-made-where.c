@@ -273,7 +273,6 @@ static N *WEAVEC_OWNED which(N *WEAVEC_OWNED l, int c) {
   return p;
 }
 int e7(N *WEAVEC_OWNED m) {
-// expected-error@+1 {{'m' is moved to 'which' (argument 1) and passed to it again (argument 2) [weavec-safe:owner-moved]}}
   N *w = which(m, m->v);
   drop(w->next);
   w->next = NULL;

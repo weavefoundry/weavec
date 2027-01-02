@@ -1435,6 +1435,23 @@ They override the body.
     call in them (`returnApart` in `lib/Frontend/SafeSpelling.cpp`); each
     conversion of the value stays. Tests `test/Safe/returned-conditions.c`,
     `test/Guards/returned-conditions.c`.
+52. **A link that is cleared after its block went elsewhere.** One child of a
+    node takes the node's place, and the node gives it up last:
+
+    ```c T *keep = p->left == n ? p->right : p->left; if (!up) t->root = keep;
+    else if (up->left == p) up->left = keep; else up->right = keep; if (p->left
+    == keep) p->left = NULL; else p->right = NULL; node_free(p); ```
+
+    Which link is cleared is said by a comparison of one of two links of a
+    local's node with another local. Where the statements before it only test
+    and assign, name neither of the node's two links, assign neither local and
+    read nothing through a computed pointer, the rules read the comparison
+    before them (`lib/Frontend/SafeLateClears.cpp`, one more of the blocks that
+    they read in place of the program's). The code that is made keeps the
+    program's order, and so do the comparisons that the compiler adds: a wrong
+    link that is cleared there stops with `owner-leak`. (`p->left` and
+    `up->left` are two links: one node is not below itself.) Tests:
+    `test/Safe/ownership-cleared-late.c`, `test/Guards/cleared-late.c`.
 
 ## Measured gates
 

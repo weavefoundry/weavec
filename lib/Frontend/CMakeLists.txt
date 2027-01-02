@@ -78,8 +78,10 @@ weavec_add_library(
           SafeSwaps.cpp
           SafeHeld.cpp
           SafeHoles.cpp
-          SafeLateValues.cpp
+          SafeLateClears.cpp
+  SafeLateValues.cpp
           SafePairs.cpp
+          SafePredicates.cpp
           SafeLooked.cpp
           SafeTags.cpp
           SafeThreads.cpp

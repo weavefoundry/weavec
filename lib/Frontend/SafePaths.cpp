@@ -198,6 +198,7 @@ const clang::VarDecl *PathTests::flagOf(const clang::Expr &value) const {
              : nullptr;
 }
 
+// NOLINTNEXTLINE(misc-no-recursion): as many assignments as there are.
 std::optional<std::int64_t> PathTests::valueOf(const PathFacts &facts,
                                                const clang::Expr *value) const {
   if (value == nullptr || !value->getType()->isIntegralOrEnumerationType())
@@ -224,6 +225,12 @@ std::optional<std::int64_t> PathTests::valueOf(const PathFacts &facts,
   if (const auto found = facts.choices.find(bare(value));
       found != facts.choices.end())
     return found->second;
+  // (`first = other = false;`, whose 0 or 1 is that of any type.)
+  if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(bare(value));
+      assign != nullptr && assign->getOpcode() == clang::BO_Assign) {
+    const std::optional<std::int64_t> number = valueOf(facts, assign->getRHS());
+    return number == 0 || number == 1 ? number : std::nullopt;
+  }
   clang::Expr::EvalResult result;
   if (!value->EvaluateAsInt(result, ast))
     return std::nullopt;

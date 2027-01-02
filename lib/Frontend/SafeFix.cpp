@@ -2276,6 +2276,11 @@ struct FixPlanner::Impl {
         sources.getFileLoc(target->getBeginLoc());
     clang::SourceLocation end =
         sources.getFileLoc(whole ? target->getEndLoc() : target->getLocation());
+    // (`void (*on)(struct s *s) = start;`, without what it begins with.)
+    if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(target);
+        whole && variable != nullptr)
+      end = sources.getFileLoc(
+          variable->clang::DeclaratorDecl::getSourceRange().getEnd());
     end = clang::Lexer::getLocForEndOfToken(end, 0, sources, ast.getLangOpts());
     const clang::SourceLocation inserted = insertions.front().first;
     // (A parameter is written in each declaration of its function: the note is
@@ -3239,6 +3244,8 @@ struct FixPlanner::Impl {
     /// A function that returns no block stores one there that it got from a
     /// call.
     bool filled = false;
+    /// It is given what a function only finds: `w->focus = next(w->focus);`.
+    bool looks = false;
     /// The functions that return the block they store here, those of them that
     /// got it from a call, and the places it was in before.
     DeclSet<const clang::FunctionDecl *> returned;
@@ -3610,6 +3617,15 @@ struct FixPlanner::Impl {
     return link != nullptr && ownerEnd(slot, *link).has_value();
   }
 
+  /// What the last of `a = b = value` gives.
+  static const clang::Expr *valueOf(const clang::Expr *given) {
+    const auto *assign =
+        llvm::dyn_cast<clang::BinaryOperator>(given->IgnoreParenImpCasts());
+    return assign == nullptr || assign->getOpcode() != clang::BO_Assign
+               ? given
+               : valueOf(assign->getRHS());
+  }
+
   const std::map<Slot, Holder> &holding() {
     if (holders)
       return *holders;
@@ -3710,7 +3726,7 @@ struct FixPlanner::Impl {
                 slot ? llvm::dyn_cast<clang::VarDecl>(slot->first) : nullptr;
             if (slot &&
                 (variable == nullptr || !variable->isLocalVarDeclOrParm()))
-              note(assign->getRHS(), {*slot});
+              note(valueOf(assign->getRHS()), {*slot});
           }
         });
     }
@@ -3846,7 +3862,7 @@ struct FixPlanner::Impl {
                    assign->getType()->isPointerType()) {
           for (const Slot &slot : slotsOf(assign->getLHS(), function))
             stores.push_back(
-                {.to = slot, .at = assign, .value = assign->getRHS()});
+                {.to = slot, .at = assign, .value = valueOf(assign->getRHS())});
         } else if (const auto *list = llvm::dyn_cast<clang::InitListExpr>(at)) {
           // (Amendment 70: `struct list l = {n, n};`.)
           for (const auto &[field, value] : membersGiven(*list))
@@ -3872,6 +3888,8 @@ struct FixPlanner::Impl {
         DeclSet<const clang::VarDecl *> seen;
         made(store.value, seen, [&](const clang::FunctionDecl *callee) {
           resultsIn[callee].insert(store.to);
+          if (onlyFinds(*callee))
+            all[store.to].looks = true;
         });
         // (`for (i = b.last; i; i = i->prev) use(block_of(i));`: that says
         // nothing of the ends.)
@@ -3987,17 +4005,19 @@ struct FixPlanner::Impl {
               exclusive(second->at, first->at, map))
             continue;
           const clang::VarDecl *variable = variableOf(first->value);
-          // One block, stored in both.
+          // One block, stored in both. (`w->root = w->focus = make();`)
           const bool same =
-              variable != nullptr && variable == variableOf(second->value) &&
-              llvm::none_of(values[variable], [&](const clang::Expr *given) {
-                const clang::SourceLocation at = given->getBeginLoc();
-                // (`right = take_min(right, &min); min->right = right;` too.)
-                return !sources.isBeforeInTranslationUnit(
-                           at, first->at->getBeginLoc()) &&
-                       sources.isBeforeInTranslationUnit(
-                           at, second->at->getBeginLoc());
-              });
+              (first->value == second->value &&
+               llvm::isa<clang::CallExpr>(first->value->IgnoreParenCasts())) ||
+              (variable != nullptr && variable == variableOf(second->value) &&
+               llvm::none_of(values[variable], [&](const clang::Expr *given) {
+                 const clang::SourceLocation at = given->getBeginLoc();
+                 // (`right = take_min(right, &min); min->right = right;` too.)
+                 return !sources.isBeforeInTranslationUnit(
+                            at, first->at->getBeginLoc()) &&
+                        sources.isBeforeInTranslationUnit(
+                            at, second->at->getBeginLoc());
+               }));
           // `a->next = b; b->prev = a;`: two ways through one list.
           const auto paired = [&](const Store &one, const Store &two) {
             const std::string base = baseOf(one.at);
@@ -4356,7 +4376,9 @@ struct FixPlanner::Impl {
     const auto rank = [&](const Slot &slot, const Holder &holder) {
       const Owner each{.declaration = slot.first, .depth = slot.second};
       return std::tuple(says(each, OwnedAnnotation), holder.registered,
-                        holder.taken, holder.walked, holder.emptied);
+                        holder.taken, holder.walked, holder.emptied,
+                        // (What another place still owns.)
+                        !holder.looks);
     };
     // A list that is linked both ways: the end that its owner link leads to
     // owns the nodes, whichever end they are taken from.

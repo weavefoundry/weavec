@@ -1095,8 +1095,10 @@ struct Fixer {
       insert(file, std::move(edits));
       changed.insert(file);
     }
-    for (const auto &[key, fix] : fixes)
+    for (const auto &[key, fix] : fixes) {
       applied[key] = fix;
+      appliedIn[key] = round;
+    }
     return changed;
   }
 
@@ -1350,6 +1352,34 @@ struct Fixer {
           std::ignore = takeOut("include@" + std::to_string(each), file);
   }
 
+  /// RFC 0061 amendment 99: an owner was taken out of `files`. What was written
+  /// in their functions may have been for it, as far as its uses go (`keep =
+  /// first ? a : b;` as an `if` that clears each): it is taken out too, and the
+  /// rules ask again for what is right without it. False if they could not be
+  /// run.
+  bool askAgain(const std::set<std::string> &files, unsigned round) {
+    std::vector<std::pair<unsigned, std::string>> again;
+    for (const auto &[key, fix] : applied)
+      if ((fix.aspect == "slot" || fix.aspect == "order") &&
+          llvm::any_of(fix.edits, [&](const FixEdit &edit) {
+            return files.contains(edit.file);
+          }))
+        again.emplace_back(appliedIn[key], key);
+    if (again.empty())
+      return true;
+    // (One may stand inside what another one wrote before.)
+    std::ranges::sort(again, std::greater<>());
+    std::set<std::string> changed;
+    for (const auto &[when, key] : again) {
+      changed.merge(takeOut(key));
+      applied.erase(key);
+    }
+    dropIncludes(changed, round);
+    return save(changed) && rerun(changed);
+  }
+  /// The round in which each fix was written.
+  std::map<std::string, unsigned> appliedIn;
+
   /// RFC 0061 §6: an owner is one link of a chain (what a parameter releases,
   /// its callers hold), so it is judged when nothing is left to write: one
   /// that left an error with no fix is taken out, unless there are more
@@ -1389,6 +1419,8 @@ struct Fixer {
         withdrawn[key] = applied[key].fact;
         applied.erase(key);
         gone.insert(key);
+        if (!askAgain(changed, round))
+          return false;
         continue;
       }
       units = keptUnits;

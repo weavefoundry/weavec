@@ -172,10 +172,9 @@ int a14(void) {
 int a15(int c) {
   char *WEAVEC_OWNED p = strdup("a");
   const char *q = p;
-// expected-error@+1 {{'p' is used after it was moved into 'b' [weavec-safe:owner-moved]}}
   struct box b = c ? (struct box){p, 1} : (struct box){p, 2};
   box_free(&b);
-// expected-error@+1 {{'q' points into what 'p' owned before it was moved into 'b' [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'q' was taken from 'b' before the call to 'box_free', which may release or replace what 'b' owns [weavec-safe:stale-borrow]}}
   return q ? q[0] : 0;
 }
 int a16(void) {

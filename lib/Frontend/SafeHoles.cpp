@@ -493,9 +493,12 @@ private:
       return name.second == Way::Place || name.second == Way::Behind;
     });
     if (at == nullptr && behind == nullptr) {
-      // (`list->tail = node;`, and `node->prev = tail;`.)
+      // (`list->tail = node;`, and `node->prev = tail;`, and, after
+      // `made->next = node->next;`, `made->next->prev = made;`.)
       const auto *member = llvm::dyn_cast<clang::MemberExpr>(strip(target));
-      if (member == nullptr || named(member->getBase()) == nullptr)
+      if (member == nullptr || (named(member->getBase()) == nullptr &&
+                                (linked(member->getBase()) == nullptr ||
+                                 !keepsAway(state, member->getBase()))))
         return Next::Lost;
       state.shown = state.shown || node;
       return Next::Goes;

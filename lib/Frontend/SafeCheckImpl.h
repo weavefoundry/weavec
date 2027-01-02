@@ -162,6 +162,8 @@ private:
   std::vector<Late> late;
   std::vector<Once> once;
   std::vector<Block> blocks;
+  /// The statements that `findLateClears` moved.
+  std::vector<std::pair<clang::SourceRange, clang::SourceRange>> cleared;
   unsigned depth = 0;
 };
 
@@ -170,6 +172,12 @@ private:
 void findLateValues(clang::ASTContext &ast, clang::Stmt *&body,
                     std::vector<BranchHints::Late> &late,
                     std::vector<BranchHints::Block> &blocks);
+/// RFC 0041 amendment 52: the comparisons below `slot` that clear the link
+/// whose block was given away before them, which the rules read before that.
+void findLateClears(
+    clang::ASTContext &ast, clang::Stmt *&slot,
+    std::vector<BranchHints::Block> &blocks,
+    std::vector<std::pair<clang::SourceRange, clang::SourceRange>> &moved);
 
 /// `range` with the parentheses that it has one of: `(a)->n` begins at `a`,
 /// once its parentheses are out of the tree. In a file.
@@ -873,6 +881,12 @@ private:
   };
   void findLast(const Parts &parts, const clang::ASTContext &ast);
   void findFirst(const Parts &parts, const clang::ASTContext &ast);
+  /// Amendment 350: `if (!n->up) { t->root = NULL; free(n); }`, in either
+  /// order, among the statements of `list`, which run where `back` is null.
+  void findAlone(llvm::ArrayRef<const clang::Stmt *> list,
+                 clang::MemberExpr *back, const clang::ASTContext &ast);
+  void findAlone(const clang::Stmt *body, const Parts &parts,
+                 const clang::ASTContext &ast);
   void findBefore(const clang::CompoundStmt &list, const Parts &parts,
                   const clang::ASTContext &ast);
   void findExchange(const clang::IfStmt &test, const Parts &parts,

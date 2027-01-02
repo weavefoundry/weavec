@@ -5840,6 +5840,8 @@ public:
     if (const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(condition);
         unary != nullptr && unary->getOpcode() == clang::UO_LNot)
       return compared(unary->getSubExpr(), record, text, !truth);
+    if (const auto *call = llvm::dyn_cast<clang::CallExpr>(condition))
+      return told(*call, record, text, truth);
     const auto *op = llvm::dyn_cast<clang::BinaryOperator>(condition);
     if (op == nullptr) {
       noteFlag(*condition, record, text, truth);
@@ -5888,6 +5890,44 @@ public:
     return std::nullopt;
   }
 
+  /// RFC 0061 amendment 100: the test that a function of the file is,
+  /// `static bool is_cons(const value *v) { return v->type == CONS; }`, where
+  /// it is asked of the struct spelled `text`.
+  // NOLINTNEXTLINE(misc-no-recursion)
+  std::optional<Guard> told(const clang::CallExpr &call,
+                            const clang::RecordDecl &record,
+                            const std::string &text, bool truth) {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    const auto *body = callee == nullptr
+                           ? nullptr
+                           : llvm::dyn_cast_or_null<clang::CompoundStmt>(
+                                 callee->getBody(callee));
+    const auto *only =
+        body == nullptr || body->size() != 1
+            ? nullptr
+            : llvm::dyn_cast<clang::ReturnStmt>(body->body_front());
+    if (only == nullptr || only->getRetValue() == nullptr || asked > 3)
+      return std::nullopt;
+    for (unsigned i = 0;
+         i < std::min(call.getNumArgs(), callee->getNumParams()); ++i) {
+      const clang::Expr *given = call.getArg(i)->IgnoreParenImpCasts();
+      if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(given);
+          address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+        given = address->getSubExpr();
+      if (printed(*given, ast) != text)
+        continue;
+      ++asked;
+      const auto before = std::exchange(stored, {});
+      auto guard = compared(only->getRetValue(), record,
+                            callee->getParamDecl(i)->getNameAsString(), truth);
+      stored = before;
+      --asked;
+      if (guard && !llvm::is_contained(stored, guard->field))
+        return guard;
+    }
+    return std::nullopt;
+  }
+
   /// Whether `expression` reads an integer field of `record` from a struct
   /// spelled `text`.
   bool fieldOf(const clang::Expr *expression, const clang::RecordDecl &record,
@@ -5921,14 +5961,25 @@ public:
   }
 
 private:
+  /// The statement that `child` is in: of what a local is initialized with, the
+  /// declaration (`for (struct pair *p = v->u.first; p; p = p->next)`).
+  [[nodiscard]] const clang::Stmt *above(const clang::Stmt &child) const {
+    const auto parents = ast.getParents(child);
+    if (parents.empty())
+      return nullptr;
+    const auto *declared = parents[0].get<clang::VarDecl>();
+    if (declared == nullptr || !declared->isLocalVarDecl())
+      return parents[0].get<clang::Stmt>();
+    const auto around = ast.getParents(*declared);
+    return around.empty() ? nullptr : around[0].get<clang::Stmt>();
+  }
+
   std::optional<Guard> around(const clang::MemberExpr &member,
                               const clang::RecordDecl &record,
                               const std::string &text) {
     const clang::Stmt *child = &member;
     for (unsigned depth = 0; depth < 64; ++depth) {
-      const auto parents = ast.getParents(*child);
-      const auto *parent =
-          parents.empty() ? nullptr : parents[0].get<clang::Stmt>();
+      const clang::Stmt *parent = above(*child);
       if (parent == nullptr)
         return theOther();
       if (auto guard = under(*parent, *child, record, text))
@@ -6040,6 +6091,8 @@ private:
   llvm::SmallVector<std::pair<const clang::FieldDecl *, std::uint64_t>, 4>
       excluded;
   llvm::SmallVector<const clang::FieldDecl *, 2> stored;
+  /// How many functions that only test the one that is read is within.
+  unsigned asked = 0;
 
   /// What `parent` tests before `child`, a part of it, runs.
   std::optional<Guard> under(const clang::Stmt &parent,
@@ -6054,6 +6107,11 @@ private:
     } else if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(&parent)) {
       if (loop->getBody() == &child)
         return compared(loop->getCond(), record, text);
+    } else if (const auto *steps = llvm::dyn_cast<clang::ForStmt>(&parent)) {
+      // (`for (; v->type == CONS; v = v->u.cons.cdr)`.)
+      if (steps->getCond() != nullptr &&
+          (steps->getBody() == &child || steps->getInc() == &child))
+        return compared(steps->getCond(), record, text);
     } else if (const auto *choice =
                    llvm::dyn_cast<clang::ConditionalOperator>(&parent)) {
       if (choice->getTrueExpr() == &child)

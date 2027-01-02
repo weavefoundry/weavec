@@ -2,8 +2,6 @@
 // and keys that are made on the frame of what they borrow (RFC 0043
 // amendment 285).
 // RUN: %convert %s
-/* A small in-memory table store with typed columns, indexes and goto cleanup.
- */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdbool.h>

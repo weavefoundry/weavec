@@ -1068,6 +1068,37 @@ written by hand.
     could be used afterwards. What a pointer points to is no holder of its own:
     the address says it. The fix is always written. Test
     `test/Driver/safe-fix-tail-pointer.c`.
+98. **Several places that are given one block at once.** `w->root = w->focus =
+    leaf(v);` was seen as one place that is given a block, and another that is
+    given the value of an assignment. Each place of such a chain is now one that
+    holds what the call made, and of two that hold it, one that is elsewhere
+    given the result of a function that only finds (`w->focus =
+    next_leaf(w->focus);`) is the reference, if nothing else says which owns it.
+    (`valueOf`, `Holder::looks`; tests `test/Driver/safe-fix-chained-owner.c`,
+    `test/Convert/pane-tree.c`.)
+99. **What was written for an owner that is withdrawn.** An owner is judged when
+    nothing is left to write (§6), and by then the rules had asked for more:
+    with `n` of `node_close(w, n)` an owner, for instance, `keep = p->left == n
+    ? p->right : p->left;` had to be an `if` whose arms clear each link. Edits
+    of the aspects `slot` and `order` in the files that an owner was taken out
+    of are taken out with it, the last written first, and the rules say again
+    what they need. (`Fixer::askAgain`; test `test/Convert/pane-tree.c`.)
+100. **A tag that functions test.** `static bool is_cons(const value *v) {
+     return v->type == CONS; }`: the tests that the uses of a union's members
+     are under are looked for in such a function too, whose body is that one
+     `return` (`told` in `Guards`, `lib/Frontend/SafeTypes.cpp`). The condition
+     of a `for` loop says what holds in its body and its step (`for (; v &&
+     is_cons(v); v = v->u.cons.cdr)`), and what a local is initialized with is
+     read where its declaration stands. Tests
+     `test/Convert/cells-by-predicate.c`, `cells-by-macro.c`, `torrent-file.c`.
+101. **A link that is left to who walks the list** (amendment 55). The release
+     function of a tree that leaves a member alone said that the member refers
+     to what the node is in, and `WEAVEC_OWNED` was not written there. In `while
+     (m->types) { t = m->types; m->types = t->next; type_free(t); }`, or with
+     `next = t->next; type_free(t); t = next;`, the nodes are released one after
+     another by that member, and the function leaves it to this loop: nothing is
+     said of it (`leavesThrough`). Tests:
+     `test/Convert/interface-compiler.c`, `word-forest.c`.
 
 ## Measured gates
 

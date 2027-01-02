@@ -1502,6 +1502,7 @@ Replacements::Replacements(const clang::Stmt *body,
       }
   }
   findLast(parts, ast);
+  findAlone(body, parts, ast);
   findFirst(parts, ast);
   for (const clang::CompoundStmt *list : parts.lists)
     findBefore(*list, parts, ast);
@@ -1981,6 +1982,17 @@ void Replacements::findLast(const Parts &parts, const clang::ASTContext &ast) {
           return back;
     return nullptr;
   };
+  // (`keep = p->first == n ? p->second : p->first;` moves either.)
+  const auto movedFrom = [&](const clang::Expr *place) {
+    return llvm::any_of(parts.given, [&](const clang::Expr *value) {
+      bool moved = false;
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      eachArm(const_cast<clang::Expr &>(*value), [&](const clang::Expr &each) {
+        moved = moved || same(&each, place);
+      });
+      return moved;
+    });
+  };
   for (const clang::BinaryOperator *assign : parts.assigns) {
     clang::Expr *place = assign->getLHS()->IgnoreParens();
     if (!ownsPlace(*place, ast) || !givesNull(assign->getRHS(), ast))
@@ -1993,9 +2005,7 @@ void Replacements::findLast(const Parts &parts, const clang::ASTContext &ast) {
         node = before(in->getBase());
     }
     // (`next = n->prev->next; n->prev->next = NULL;`: it was moved.)
-    if (node == nullptr || llvm::any_of(parts.given, [&](const auto *value) {
-          return same(value->IgnoreParenCasts(), place);
-        }))
+    if (node == nullptr || movedFrom(place))
       continue;
     closing.try_emplace(assign, node);
     ends.insert(variableRead(*node->getBase()));
@@ -2050,6 +2060,123 @@ void Replacements::findLast(const Parts &parts, const clang::ASTContext &ast) {
   for (const auto &[one, other] : parts.ways) {
     look(one, other);
     look(other, one);
+  }
+}
+
+void Replacements::findAlone(llvm::ArrayRef<const clang::Stmt *> list,
+                             clang::MemberExpr *back,
+                             const clang::ASTContext &ast) {
+  const clang::VarDecl *node = variableRead(*back->getBase());
+  // The assignments of null that `statement` is; none if it is anything else.
+  const auto clears = [&](const clang::Stmt *statement) {
+    std::vector<const clang::BinaryOperator *> all =
+        assignmentsOf(llvm::ArrayRef(statement));
+    if (all.empty() || !givesNull(all.back()->getRHS(), ast))
+      all.clear();
+    return all;
+  };
+  // (`node_free(n);`, whoever frees it.)
+  const auto releases = [&](const clang::Stmt *statement) {
+    const auto *call = llvm::dyn_cast<clang::CallExpr>(statement);
+    return call != nullptr &&
+           llvm::any_of(call->arguments(), [&](const clang::Expr *argument) {
+             return variableRead(*argument) == node;
+           });
+  };
+  for (std::size_t i = 0; i < list.size(); ++i) {
+    if (!releases(list[i]))
+      continue;
+    std::vector<const clang::BinaryOperator *> stores;
+    for (std::size_t at = i; at > 0 && !clears(list[at - 1]).empty(); --at)
+      llvm::append_range(stores, clears(list[at - 1]));
+    for (std::size_t at = i + 1; at < list.size() && !clears(list[at]).empty();
+         ++at)
+      llvm::append_range(stores, clears(list[at]));
+    for (const clang::BinaryOperator *store : stores) {
+      const clang::Expr &place = *store->getLHS()->IgnoreParens();
+      const auto *member = llvm::dyn_cast<clang::MemberExpr>(&place);
+      if (ownsPlace(place, ast) &&
+          // (Not a link of the node, which is cleared.)
+          (member == nullptr || nodeMember(*member) == nullptr ||
+           variableRead(*nodeMember(*member)->getBase()) != node) &&
+          clang::ASTContext::hasSameUnqualifiedType(
+              place.getType()->getPointeeType(),
+              node->getType()->getPointeeType()))
+        closing.try_emplace(store, back);
+    }
+  }
+}
+
+void Replacements::findAlone(const clang::Stmt *body, const Parts &parts,
+                             const clang::ASTContext &ast) {
+  // `n->up`, or a local that was given that alone.
+  const auto backOf = [&](const clang::Expr *value) -> clang::MemberExpr * {
+    const clang::VarDecl *local = variableRead(*value);
+    const clang::Expr *first = local == nullptr ? value : savedIn(*local);
+    if (first == nullptr ||
+        (local != nullptr && local->hasInit() &&
+         llvm::any_of(parts.assigns, [&](const clang::BinaryOperator *assign) {
+           return variableNamed(*assign->getLHS()->IgnoreParens()) == local;
+         })))
+      return nullptr;
+    const auto *member =
+        llvm::dyn_cast<clang::MemberExpr>(first->IgnoreParenImpCasts());
+    const clang::VarDecl *node =
+        member == nullptr ? nullptr : variableRead(*member->getBase());
+    clang::MemberExpr *back =
+        node == nullptr ? nullptr : parts.backs.lookup(node);
+    return back != nullptr && back->getMemberDecl() == member->getMemberDecl()
+               ? back
+               : nullptr;
+  };
+  // What is null where `condition` is `truth`.
+  const auto nullWhere = [&](const clang::Expr *condition,
+                             bool truth) -> clang::MemberExpr * {
+    condition = condition->IgnoreParenImpCasts();
+    while (const auto *negated =
+               llvm::dyn_cast<clang::UnaryOperator>(condition)) {
+      if (negated->getOpcode() != clang::UO_LNot)
+        return nullptr;
+      truth = !truth;
+      condition = negated->getSubExpr()->IgnoreParenImpCasts();
+    }
+    if (const auto *equality =
+            llvm::dyn_cast<clang::BinaryOperator>(condition)) {
+      if (!equality->isEqualityOp() ||
+          truth != (equality->getOpcode() == clang::BO_EQ))
+        return nullptr;
+      const bool right = givesNull(equality->getRHS(), ast);
+      if (!right && !givesNull(equality->getLHS(), ast))
+        return nullptr;
+      return backOf(right ? equality->getLHS() : equality->getRHS());
+    }
+    return truth ? nullptr : backOf(condition);
+  };
+  const auto statementsOf = [](const clang::Stmt *branch) {
+    const auto *list = llvm::dyn_cast_or_null<clang::CompoundStmt>(branch);
+    return list == nullptr ? llvm::ArrayRef<const clang::Stmt *>()
+                           : llvm::ArrayRef<const clang::Stmt *>(
+                                 list->body_begin(), list->body_end());
+  };
+  forEachStatement(body, [&](const clang::Stmt *each) {
+    const auto *test = llvm::dyn_cast<clang::IfStmt>(each);
+    if (test == nullptr)
+      return;
+    if (clang::MemberExpr *back = nullWhere(test->getCond(), true))
+      findAlone(statementsOf(test->getThen()), back, ast);
+    else if (clang::MemberExpr *other = nullWhere(test->getCond(), false))
+      findAlone(statementsOf(test->getElse()), other, ast);
+  });
+  // `if (n->up) { …; return; } t->root = NULL; free(n);`
+  for (const clang::CompoundStmt *list : parts.lists) {
+    const llvm::ArrayRef<const clang::Stmt *> all = statementsOf(list);
+    for (std::size_t i = 0; i < all.size(); ++i)
+      if (const auto *test = llvm::dyn_cast<clang::IfStmt>(all[i]);
+          test != nullptr && test->getElse() == nullptr)
+        if (const auto then = statementsOf(test->getThen());
+            !then.empty() && llvm::isa<clang::ReturnStmt>(then.back()))
+          if (clang::MemberExpr *back = nullWhere(test->getCond(), false))
+            findAlone(all.drop_front(i + 1), back, ast);
   }
 }
 

@@ -307,6 +307,115 @@ static clang::Expr *convertedAs(const clang::Expr *like,
       cast->getValueKind(), clang::FPOptionsOverride());
 }
 
+/// Whether `type` is a struct, or a union, that holds owners.
+static bool isOwningRecord(clang::QualType type, const clang::ASTContext &ast) {
+  return type->isRecordType() && ownsWithin(type, ast);
+}
+
+/// Another expression for the place `of`, `r` or `p->r`; null where it is not
+/// named so.
+// NOLINTNEXTLINE(misc-no-recursion): as many members as it names.
+static clang::Expr *samePlace(const clang::Expr *of,
+                              const clang::ASTContext &ast) {
+  if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(of))
+    return clang::DeclRefExpr::Create(
+        ast, clang::NestedNameSpecifierLoc(), clang::SourceLocation(),
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+        const_cast<clang::ValueDecl *>(name->getDecl()),
+        /*RefersToEnclosingVariableOrCapture=*/false, name->getLocation(),
+        name->getType(), name->getValueKind());
+  if (const auto *read = llvm::dyn_cast<clang::ImplicitCastExpr>(of)) {
+    clang::Expr *from = read->getCastKind() == clang::CK_LValueToRValue
+                            ? samePlace(read->getSubExpr(), ast)
+                            : nullptr;
+    return from == nullptr
+               ? nullptr
+               : clang::ImplicitCastExpr::Create(
+                     ast, read->getType(), read->getCastKind(), from, nullptr,
+                     read->getValueKind(), clang::FPOptionsOverride());
+  }
+  const auto *member = llvm::dyn_cast<clang::MemberExpr>(of);
+  clang::Expr *base =
+      member == nullptr ? nullptr : samePlace(member->getBase(), ast);
+  return base == nullptr
+             ? nullptr
+             : clang::MemberExpr::Create(
+                   ast, base, member->isArrow(), member->getOperatorLoc(),
+                   clang::NestedNameSpecifierLoc(), clang::SourceLocation(),
+                   member->getMemberDecl(), member->getFoundDecl(),
+                   member->getMemberNameInfo(), nullptr, member->getType(),
+                   member->getValueKind(), member->getObjectKind(),
+                   member->isNonOdrUse());
+}
+
+/// Amendment 362: what gives the place `to` the struct `value`; for `c ? a :
+/// b`, of structs with owners, `if (c) to = a; else to = b;`. Null where `to`
+/// is not one that can be said twice.
+// NOLINTNEXTLINE(misc-no-recursion): as many choices as the value has.
+static clang::Stmt *givenApart(const clang::Expr *to, clang::Expr *value,
+                               clang::SourceLocation at,
+                               const clang::ASTContext &ast) {
+  const auto *choice =
+      llvm::dyn_cast<clang::ConditionalOperator>(value->IgnoreParens());
+  if (choice == nullptr) {
+    clang::Expr *place = samePlace(to, ast);
+    return place == nullptr
+               ? nullptr
+               : clang::BinaryOperator::Create(
+                     ast, place, value, clang::BO_Assign,
+                     to->getType().getUnqualifiedType(), clang::VK_PRValue,
+                     clang::OK_Ordinary, at, clang::FPOptionsOverride());
+  }
+  clang::Stmt *first = givenApart(to, choice->getTrueExpr(), at, ast);
+  clang::Stmt *second = givenApart(to, choice->getFalseExpr(), at, ast);
+  return first == nullptr || second == nullptr
+             ? nullptr
+             : clang::IfStmt::Create(ast, at, clang::IfStatementKind::Ordinary,
+                                     nullptr, nullptr, choice->getCond(), at,
+                                     at, first, choice->getColonLoc(), second);
+}
+
+/// Adds `r = c ? a : b;`, or `struct s r = c ? a : b;`, to `all` with a way for
+/// each (`givenApart`), if `statement` is one.
+static bool choiceApart(clang::Stmt *statement, const clang::ASTContext &ast,
+                        std::vector<clang::Stmt *> &all) {
+  const auto chooses = [&](const clang::Expr *value) {
+    return value != nullptr &&
+           llvm::isa<clang::ConditionalOperator>(value->IgnoreParens()) &&
+           isOwningRecord(value->getType(), ast);
+  };
+  if (auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement)) {
+    if (assign->getOpcode() != clang::BO_Assign || !chooses(assign->getRHS()))
+      return false;
+    clang::Stmt *apart =
+        givenApart(assign->getLHS()->IgnoreParens(), assign->getRHS(),
+                   assign->getOperatorLoc(), ast);
+    if (apart != nullptr)
+      all.push_back(apart);
+    return apart != nullptr;
+  }
+  const auto *declared = llvm::dyn_cast<clang::DeclStmt>(statement);
+  auto *local =
+      declared == nullptr || !declared->isSingleDecl()
+          ? nullptr
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          : const_cast<clang::VarDecl *>(
+                llvm::dyn_cast<clang::VarDecl>(declared->getSingleDecl()));
+  if (local == nullptr || !local->hasLocalStorage() ||
+      local->getType().isConstQualified() || !chooses(local->getInit()))
+    return false;
+  const clang::Expr *name = clang::DeclRefExpr::Create(
+      ast, clang::NestedNameSpecifierLoc(), clang::SourceLocation(), local,
+      /*RefersToEnclosingVariableOrCapture=*/false, local->getLocation(),
+      local->getType(), clang::VK_LValue);
+  clang::Stmt *apart =
+      givenApart(name, local->getInit(), local->getLocation(), ast);
+  local->setInit(nullptr);
+  all.push_back(statement);
+  all.push_back(apart);
+  return true;
+}
+
 /// `return a && f(b);` as `if (!a) return 0; return f(b);`, `return a || f(b);`
 /// and `return a ? f(b) : c;` so too: what the function did with each result
 /// is known then. Null for another statement.
@@ -334,7 +443,8 @@ returnApart(const clang::Stmt *statement, const clang::ASTContext &ast) {
         /*CanOverflow=*/false, clang::FPOptionsOverride());
   };
   if (const auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(chosen)) {
-    if (!choice->isPRValue() || !calls(choice))
+    if (!choice->isPRValue() ||
+        (!calls(choice) && !isOwningRecord(choice->getType(), ast)))
       return {};
     return {
         branch(choice->getCond(),
@@ -383,6 +493,8 @@ static void eachOf(clang::Stmt *statement, const clang::ASTContext &ast,
     eachOf(rest, ast, all);
     return;
   }
+  if (choiceApart(statement, ast, all))
+    return;
   if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(statement);
       both != nullptr && both->getOpcode() == clang::BO_Comma) {
     eachOf(both->getLHS()->IgnoreParens(), ast, all);
@@ -588,6 +700,95 @@ static bool isOnlyDone(const clang::Stmt &parent, const clang::Stmt *child) {
       parent);
 }
 
+/// Whether the place `read`, which an expression reads, may be `target`, which
+/// is assigned.
+static bool mayBeTarget(const clang::Expr *read, const clang::Expr *target) {
+  if (!clang::ASTContext::hasSameUnqualifiedType(
+          read->getType().getCanonicalType(),
+          target->getType().getCanonicalType()))
+    return false;
+  const auto *one = llvm::dyn_cast<clang::MemberExpr>(read);
+  const auto *other = llvm::dyn_cast<clang::MemberExpr>(target);
+  if (one != nullptr && other != nullptr) {
+    const auto *field = llvm::dyn_cast<clang::FieldDecl>(one->getMemberDecl());
+    return field == nullptr || one->getMemberDecl() == other->getMemberDecl() ||
+           field->getParent()->isUnion();
+  }
+  const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(read);
+  const auto *local = name == nullptr
+                          ? nullptr
+                          : llvm::dyn_cast<clang::VarDecl>(name->getDecl());
+  // (Its address is given to nothing that a member could be.)
+  return local == nullptr || !local->hasLocalStorage() || other == nullptr;
+}
+
+/// Whether finding the place `where` reads what may be `target`.
+static bool readsTarget(const clang::Stmt *where, const clang::Expr *target) {
+  if (where == nullptr)
+    return false;
+  const auto *load = llvm::dyn_cast<clang::ImplicitCastExpr>(where);
+  return (load != nullptr && load->getCastKind() == clang::CK_LValueToRValue &&
+          mayBeTarget(load->getSubExpr()->IgnoreParens(), target)) ||
+         llvm::any_of(where->children(), [&](const clang::Stmt *child) {
+           return readsTarget(child, target);
+         });
+}
+
+/// RFC 0043, amendment 349: `w->root = w->focus = make();` as `w->focus =
+/// w->root = make();`, where the first is the owner: what the call made goes to
+/// it, and the other reads it there. Null for anything else.
+static clang::Stmt *ownerFirst(const clang::Stmt *statement,
+                               const clang::ASTContext &ast) {
+  const auto assignOf = [](const clang::Stmt *each) {
+    const auto *assign = llvm::dyn_cast_or_null<clang::BinaryOperator>(each);
+    return assign != nullptr && assign->getOpcode() == clang::BO_Assign &&
+                   assign->getType()->isPointerType()
+               ? assign
+               : nullptr;
+  };
+  const auto *outer = assignOf(statement);
+  const auto *inner =
+      outer == nullptr ? nullptr : assignOf(outer->getRHS()->IgnoreParens());
+  // (`l->head = l->tail = NULL;` gives neither a block.)
+  if (inner == nullptr ||
+      inner->getRHS()->isNullPointerConstant(
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          const_cast<clang::ASTContext &>(ast),
+          clang::Expr::NPC_ValueDependentIsNotNull) !=
+          clang::Expr::NPCK_NotNull)
+    return nullptr;
+  clang::Expr *owner = outer->getLHS()->IgnoreParens();
+  clang::Expr *other = inner->getLHS()->IgnoreParens();
+  const auto owns = [&](const clang::Expr *place) {
+    return hasAnnotation(annotationsOf(place->getType(), ast), OwnedAnnotation);
+  };
+  const auto *global = llvm::dyn_cast<clang::DeclRefExpr>(other);
+  const auto *variable =
+      global == nullptr ? nullptr
+                        : llvm::dyn_cast<clang::VarDecl>(global->getDecl());
+  const bool outlives = llvm::isa<clang::MemberExpr>(other) ||
+                        (variable != nullptr && variable->hasGlobalStorage());
+  if (!llvm::isa<clang::MemberExpr>(owner) || !owns(owner) || owns(other) ||
+      !outlives ||
+      !clang::ASTContext::hasSameUnqualifiedType(
+          owner->getType().getCanonicalType(),
+          other->getType().getCanonicalType()) ||
+      owner->getType().isVolatileQualified() ||
+      other->getType().isVolatileQualified() || owner->HasSideEffects(ast) ||
+      other->HasSideEffects(ast) ||
+      // NOLINTNEXTLINE(readability-suspicious-call-argument): each in the other
+      readsTarget(owner, other) || readsTarget(other, owner))
+    return nullptr;
+  const auto assign = [&](clang::Expr *to, clang::Expr *value,
+                          const clang::BinaryOperator &from) {
+    return clang::BinaryOperator::Create(
+        ast, to, value, clang::BO_Assign, to->getType().getUnqualifiedType(),
+        clang::VK_PRValue, clang::OK_Ordinary, from.getOperatorLoc(),
+        clang::FPOptionsOverride());
+  };
+  return assign(other, assign(owner, inner->getRHS(), *outer), *inner);
+}
+
 /// A conversion that the program writes, and that Clang would make without
 /// being told, as Clang writes that one: `free((void *)p)`.
 static clang::Stmt *asImplicit(clang::Stmt *argument,
@@ -670,6 +871,10 @@ static void dropParentheses(clang::Stmt *statement,
         child = within;
       if (clang::Stmt *step = asStep(child, ast))
         child = step;
+      if (clang::Stmt *swapped = ownerFirst(child, ast)) {
+        joined.push_back(child->getSourceRange());
+        child = swapped;
+      }
     }
     if (call)
       if (clang::Stmt *made = asImplicit(child, ast))
