@@ -569,7 +569,8 @@ the value did (`m.try_emplace(k, std::move(v))` moves `v`), as Rust does.
   called on it is a use, `clear()` included.
 - Where paths join, an object moved on one is moved (RFC 0043 §3).
 - A member moved out of `*this`, or out of a parameter taken by lvalue
-  reference, is assigned again before the function returns, calls
+  reference, is assigned again (but for a smart pointer: amendment 28) before
+  the function returns, calls
   anything that could see the object, or uses it whole. A parameter taken
   by rvalue reference, and `*this` in a destructor or an `&&`-qualified
   member function, may be left moved-from: the caller treats it as moved.
@@ -674,7 +675,8 @@ value:
   member function of a view class, a view member is assigned only from
   the function's parameters, which the caller accounts for by widening,
   and not from a borrow of `*this` or of one of its members: an object
-  that points into itself breaks when it is moved, and is `escape`. A
+  that points into itself breaks when it is moved, and is `escape`
+  (RFC 0053, amendment 59). A
   view is not stored in a global, a `static` or a `thread_local`, and is
   not converted to a base class that is not a view.
 - **Erased.** An object of an erased type (§2) made from a view is a view
@@ -794,6 +796,7 @@ survives every call that does not receive its owner as non-`const`. So:
   read in place as a reference (RFC 0043 §9), and a view is not stored in
   one.
 - **Coroutines**, and the constructs of `not-modeled`, are rejected.
+  (Coroutines are checked since [RFC 0073](0073-coroutines.md).)
 
 ### 11. How it is checked
 
@@ -1368,6 +1371,97 @@ They override the body.
     parameter taken by value (`return &p;`, which Clang's own
     `-Wreturn-stack-address` reports), and a C array whose elements are
     views (`std::array` is followed).
+21. **Additions that move nothing (§6; _Unresolved question_ 1).** The
+    library table says which member functions of a container add elements
+    and neither move nor change one that is there, as the standard does:
+    `adds(...)` (`std::map`, `std::set`, `std::list` and their kin), after
+    which no borrow into the container ends, and `rehashes(...)` (the
+    unordered containers, a `std::deque` at its ends), after which only
+    iterators do. A local is an iterator, for this, unless it is a
+    reference or a pointer to an object that holds no borrow, or a view the
+    table calls `checked`: a struct of iterators ends with them. What
+    replaces an element (`insert_or_assign`) stays a change.
+22. **C's handles (§9).** A `FILE *` that was closed could be used again, or
+    closed twice, and no rule said so. What the library's `fclose`, `pclose`,
+    `closedir`, `freeaddrinfo` and their kin are given (RFC 0043, amendments 165
+    and 166), and a C function's parameter that is declared `WEAVEC_OWNED`, is
+    gone as if it were moved: a later use of the same local or member is
+    `owner-moved`, and so is a member function that returns while the member
+    still points there. Three things are accepted in turn: a smart pointer with
+    a deleter of the program's, made from the call that returns the handle
+    (`std::unique_ptr<std::FILE, Close> file(std::fopen(...))`, with no
+    `WEAVEC_GUARDED`); `release()` as the argument that such a function
+    releases, `std::fclose(file.release())`, which is how a program learns
+    whether what it wrote arrived; and the deleter itself. `fclose(p.get())`,
+    after which `p` closes the file again, is `raw-owner`. A copy of the pointer
+    is not followed, and a file that is never closed is no error. Test
+    `test/Safe/cxx-files.cpp`.
+23. **A shared pointer with no other owner (§8).** A borrow of what a local
+    `std::shared_ptr` points to could be returned, as the object may have other
+    owners: `auto p = std::make_shared<Node>(); return p.get();` was accepted,
+    and returned a pointer to a released block. It ends with the local now, as
+    with a `std::unique_ptr`, unless the function shows another owner: the local
+    was copied from one, or is given to something that may keep a copy. Test
+    `test/Safe/cxx-shared-local.cpp`.
+24. **A facet that a locale owns (§8).** `std::locale(base, new Comma)` is how
+    the standard gives a locale a facet of the program's: the locale counts it
+    and deletes it, and takes no owner in place of the pointer. `raw-owner`
+    rejected it with nothing to write in its place. The table says it of the
+    constructor (`function std::locale::locale : adopts;`). A facet that holds a
+    view, a pointer or a callable stays an error, as a locale's type does not
+    show what it borrows. Test `test/Guards/locale-facet.cpp`.
+25. **What a handler knows (§10).** A handler of a `try` block was reached, for
+    the rules, from calls that Clang's CFG gives an edge to it, and from no
+    constructor, no destructor and no suspension of a coroutine. `try {
+    std::string s; view = s; Order order(names); } catch (...) { use(view); }`
+    was accepted where the constructor was what threw. Each of them that may
+    throw reaches the handlers now, with what had ended and what had moved by
+    then, and with the locals of the block gone. A `noexcept` function, a
+    destructor that is not `noexcept(false)`, and a library function that the
+    table says does not throw reach none. Test `test/Safe/cxx-try-handlers.cpp`.
+26. **One spelling for a borrow of the object (§11).** `WEAVEC_LIFETIMEBOUND`
+    was Clang's GNU spelling, which stands after a parameter's name and nowhere
+    else, and a member function had to say `[[clang::lifetimebound]]` of its
+    object. In C++ the macro is that spelling now: `std::string_view name()
+    const WEAVEC_LIFETIMEBOUND;`, and the errors that ask for it say so.
+27. **Reorders** (amendment 21). `list.sort()` and `list.reverse()` link the
+    nodes in another order: a reference and an iterator to an element are good
+    after them, as after `adds(...)`, and they were ended. The table's
+    `reorders(...)` says so of `std::list` and `std::forward_list`. Test:
+    `test/Safe/cxx-plain-references.cpp`.
+28. **A moved smart pointer is null** (amends §5). The standard says so of
+    `std::unique_ptr`, `std::shared_ptr` and `std::weak_ptr`: a member or what a
+    reference names may be left moved when the function returns, may be used by
+    a function of the same object, and may be seen by others while a coroutine
+    waits (`out = std::move(in);`, `return std::move(root_);`). Reading one
+    through `*` is checked as any null pointer is. The function that moved it
+    still does not use it before it is assigned, which would be a mistake. A
+    string, a container or an optional that was moved has a value that is not
+    said, and has to be assigned. The table's class clause `empties` names the
+    three. Tests: `test/Safe/cxx-moved-smart-pointers.cpp`,
+    `cxx-coroutine-kept.cpp`.
+29. **A reset is of the object, and a moved reference still names it** (corrects
+    §5). `text->clear()`, with `text` a pointer, was read as an assignment of
+    the pointer: a pointer into an element that had ended (`std::string *text =
+    &rows[0]; rows.clear(); text->clear();`) could be used so. A member function
+    that the table's `resets` names is a use of the pointer, and makes good what
+    it points to. The other way round, `out.push_back(std::move(line));
+    line.clear();` with a reference parameter `line` was a `stale-borrow` at the
+    next use of `line`, though the note of the error asks for just that: a
+    reference names the object, which is there after a move, and what of it is
+    moved is known by the name. Its members may be assigned one by one too, as
+    those of a local are (RFC 0053, amendment 192). Tests:
+    `test/Safe/cxx-reset-through-pointers.cpp`, `cxx-moved-references.cpp`.
+30. **Comparisons that C++20 rewrites.** `a != b` calls `a == b`, `1 == k` calls
+    `k == 1`, and `a < b` the `<=>` of the two. Clang's tree has both forms, and
+    a walk over the code that is written sees the operands alone. The rules that
+    are decided by a dataflow saw the call; those that walk a function did not:
+    an `operator==` that keeps its argument was accepted for `i == k` and
+    rejected for `k == i`, and a call of the library was not among the trusted
+    ones (RFC 0045 §5), so that `type == element.type` read the shadow for both
+    texts. Every walk over the program's code visits the call that runs
+    (`CodeVisitor`, `lib/Frontend/CodeVisitor.h`). Test:
+    `test/Safe/cxx-rewritten-operators.cpp`.
 
 ## Measured gates
 

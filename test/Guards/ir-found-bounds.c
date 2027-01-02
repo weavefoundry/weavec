@@ -75,6 +75,22 @@ WEAVEC_SAFE __attribute__((noinline)) int known(size_t i) {
 // CHECK: ret i32
 WEAVEC_SAFE __attribute__((noinline)) int handed(const int *p, size_t i) { return two(p, i, 0); }
 
+// One of two pointers that arrived has arrived: nothing is asked where it is
+// returned (amendment 54). One that was stepped is checked.
+struct buffer { char *own; char *lent; size_t offset; int lends; };
+// CHECK-LABEL: define {{.*}}ptr @chosen.weavec.safe(
+// CHECK-NOT: __weavec_rt_bound
+// CHECK: ret ptr
+WEAVEC_SAFE __attribute__((noinline)) char *chosen(const struct buffer *b WEAVEC_LIFETIMEBOUND) {
+  return b->lends ? b->lent : b->own;
+}
+// CHECK-LABEL: define {{.*}}ptr @moved.weavec.safe(
+// CHECK: __weavec_rt_bound
+// CHECK: __weavec_rt_{{found|convert}}_fail
+WEAVEC_SAFE __attribute__((noinline)) char *moved(const struct buffer *b WEAVEC_LIFETIMEBOUND) {
+  return b->lends ? b->own + b->offset : b->own;
+}
+
 // The entry, which code that is not safe calls, holds nothing.
 // CHECK-LABEL: define {{.*}}i32 @two(ptr {{.*}}, i64 {{.*}}, i64 {{.*}})
 // CHECK: call {{.*}}i32 @two.weavec.safe(ptr {{.*}}, i64 {{.*}}, i64 {{.*}}, ptr {{.*}}@__weavec.held.none

@@ -1041,6 +1041,151 @@ building it and from what the gates found. They override the body.
     rule is by name, so a type in a namespace whose name a local type
     shares is not typed either (`test/Guards/typed-local-types.c`,
     `.cpp`).
+20. **Storage said as bytes (§7).** Before C++20, libstdc++'s
+    `std::variant` of a class with a destructor keeps its alternatives in
+    aligned bytes, in which the structural test of storage that changes type
+    found no alternative: `name = std::get_if<std::string>(&value)` was
+    accepted in a member, and a later number in `value` was then read as a
+    string's pointer. A member of the union that is a library template's
+    object of bytes holds what the template's arguments name. Test
+    `test/Safe/cxx-switching-bytes.cpp`.
+21. **A string's size and capacity (§7).** `hot = &counts[word]` with a
+    `std::unordered_map<std::string, std::size_t>` was `escape`: in
+    libstdc++, the union in a string's bytes has the capacity, a
+    `std::size_t`, beside the short characters. No function of a string gives
+    a pointer to its capacity, so a `std::size_t *` that safe code holds does
+    not point there. It points to the mapped value, which is a `std::size_t`
+    from when its node is made until the node is erased; an erased node that
+    a kept pointer refers to is zeroed and not reused (RFC 0058). In a
+    string, only its characters are in storage that changes type. A mapped
+    `std::variant`, or a union of the program that a string is a member of,
+    is as before. Test `test/Safe/cxx-switching-parts.cpp`.
+22. **A pointer in a struct (§7).** `t = Text{std::get_if<std::string>(&v)}`
+    and `all.push_back(Text{&*found})` keep a pointer into storage that
+    changes type as `t = std::get_if<std::string>(&v)` does, and were
+    accepted: a number stored in the variant later was read as the string's
+    pointer. What the pointers of the stored struct can point to is asked as
+    a plain pointer's pointee is. Test
+    `test/Safe/cxx-switching-structs.cpp`.
+23. **`strdup` and `strndup` are typed (§2).** Clang infers no type for a call
+    that names no size, so each copy of a string came from the shared arena
+    and went back through the quarantine: three of four releases of a
+    key-value store. Their rows now say that their blocks are of `char`
+    (`typed(strdup_typed, 8)`), and the runtime copies the string into a block
+    of the unit's pool of `char`, which is the one that its
+    `malloc(length + 1)` takes from. `asprintf`, `getline` and `wcsdup` stay
+    untyped. Tests `test/Guards/ir-pools-strings.c`, `rt_test`
+    `typed-strings`.
+24. **An array of rows is allocated as any array is (§2).** `double (*rows)[W] =
+    malloc(H * sizeof *rows)` and `malloc(sizeof(double[H][W]))` were
+    `pointer-cast`: the size named `double`, by the first sentence of §2, and
+    the pointer an array of them. Both sides are now read by the element of the
+    arrays they name. The block's bound is what was asked for, an index in a row
+    is compared with the row, and one of the row with the block. Tests
+    `test/Safe/rows-allocated.c`, `test/Guards/rows-allocated.c`.
+25. **Before the vectorizer, and through references.** Guards whose accesses lie
+    inside their object at every execution were removed at the end of the
+    pipeline only, where they had already kept loops scalar. In a loop they go
+    before the vectorizer now, by the same rule (RFC 0035 §6.1) and with verify
+    mode's monitor as it was. The object may be the one that a reference
+    parameter of a fast C++ unit refers to, whose size is its type's (up to
+    4,096 bytes), and a pointer that a loop steps is measured from where the
+    loop began. `std::mismatch` over two pages of 4,096 bytes went from 0.38 s
+    to 0.020 s (`clang++`: 0.011 s).
+26. **A cast to `void *` names no type.** `(void *)malloc(n)` in a function that
+    returns `void *` had been recorded as a block of `char`, and the caller's
+    conversion to its own type stopped as a `bad-cast`. The block has no type
+    until the caller says one, as for `return malloc(n);`.
+27. **References that a library function returns.** §4 says that a reference
+    from a function that is not trusted is guarded where it is passed on. It was
+    not built: `use(*v.end())` gave `use` a reference that it believed. RFC 0074
+    §3 builds it, and §4 there asks the runtime about the nodes of lists, maps
+    and sets, whose ends no guard sees.
+28. **References that a library function gives.** §4 says it of every function
+    whose code has guards, and it was built for the calls of functions that the
+    library's shared object defines alone. `std::sort` with a comparison that is
+    no order (`<=`), `std::for_each` of a range that is one too long and
+    `std::iter_swap` of an end gave the program's lambda, or another function of
+    the library, a reference that both believed, and a fast build read and wrote
+    past the block. RFC 0074 §3 builds it: what a function of the library that
+    is not trusted gives as a reference is guarded at the call.
+29. **Elements that a library does not ask for** (§6). What rests on the
+    library's hardening rests on what it checks, and libstdc++ checks no
+    `std::list` (`front`, `back`, `pop_front`, `pop_back` of an empty one read
+    and release what the object's own links lead to) and no `std::vector<bool>`
+    (`operator[]`, `front`, `back`, `pop_back`). The table names them
+    (`nonempty(…)`, `indexes`), and safe code asks where it calls one, in every
+    mode, before the call: whether a list's first link leads to itself, and
+    whether a bit's index is less than the number of bits. The compiler reads
+    from the class's layout how the object is made, and asks nothing of one that
+    it does not know (libc++ checks both itself). The report is
+    `library-assertion`. A checked view that the library makes of an iterator and a count that safe
+    code gave it (`std::views::counted`) is checked where it is made, as one
+    that safe code makes is (RFC 0050 §2.3). (Tests
+    `test/Guards/elements-needed.cpp`, `unittests/Core/LibrarySpecTest.cpp`.)
+30. **Members that no library's hardening checks** (§6). A function of the
+    library is trusted because its checks are made, and some have none, in
+    libstdc++ and in libc++: the number of a bucket (`m.begin(n)`,
+    `m.bucket_size(n)`), and which elements of a `std::valarray` a slice, a mask
+    or a list of indexes names (`v[std::slice(0, 4, 2)]`). A fast build read and
+    wrote past the end there. The table names the containers' functions
+    (`unchecked(…)`: their forms that take an argument) and the classes
+    (`unhardened`), and a function that is one, is a member of one, or takes or
+    returns one is not trusted: it keeps its guards. (Test
+    `test/Guards/library-unchecked.cpp`.)
+31. **Arrays that a smart pointer owns, and older libraries** (§6). The library
+    compares the index of `std::unique_ptr<T[]>` and `std::shared_ptr<T[]>` with
+    nothing, since it has no count, so a fast build read `p[n]` past the end.
+    The table names the member function that gives the array (`elements(get)`):
+    safe code indexes `p.get()`, whose bound the runtime finds as for any
+    pointer (RFC 0056), once before a loop; that of `std::shared_ptr<T[4]>` is
+    in its type. `std::make_shared` of a `T[]` puts its counts in the block of
+    the elements, before or after them, where the run of objects that the
+    runtime finds does not end: a safe function that calls it is rejected
+    (`not-modeled`; the table's `counts`), and makes the array with
+    `std::make_unique`. The checks of amendment 29 also read the
+    `std::vector<bool>` and the `std::valarray` of libc++ before its version 20,
+    which checked neither, and what safe code asks before a call is believed in
+    safe code only, not where the library makes the same call. (Tests
+    `test/Guards/references-made.cpp`, `elements-needed.cpp`,
+    `library-unchecked.cpp`, `test/Safe/cxx-shared-arrays.cpp`.)
+32. **Containers of borrows** (§5). The library's functions were not trusted for
+    a container, a pair or a smart pointer whose elements hold a borrow
+    (`std::vector<std::string_view>`, a vector of structs with a view in them,
+    `std::map<std::string, Node *>`), nor where a parameter is such an element
+    (`v.push_back(p)`), since a view and a pointer among the parameters are not.
+    What §5 is about is what the library reads *through* what it is given, and a
+    container stores and compares its elements and follows nothing in them. So:
+
+    - A class of the library that holds values (the table's `values`) is trusted
+      whatever its elements are.
+    - A parameter that is an element, a pair of them, a list of them in braces
+      or an object of the class itself is stored or compared, and is no
+      obstacle; nor are references to values of one class that is no member's
+      (`std::swap(a, b)`, `a == b`, `std::get<0>(pair)`). A template's parameter
+      may be made into a value of another type, as a string is from a pointer,
+      and is an element only where the types are the same, each in its place.
+    - An object of a class of the program is no obstacle if the library can only
+      copy it. It is one if the class is an iterator or a range (`operator*`,
+      `operator->`, `begin`, `data`) or a callable, or is converted to a
+      pointer, whatever its members are; a class of plain pointers was taken to
+      be none before.
+
+    A vector of structs with two views that grows five times took 178 ns, and
+    takes 95 (`clang++`: 55). Test: `test/Guards/ir-containers-of-views.cpp`.
+33. **Texts inside what the library is given** (§5).
+    `names.emplace_back(record.name)`, where `record.name` is a `char[4]` with
+    no zero in it, made a string of what follows the record in a fast build, and
+    so did `std::make_unique<std::string>(buffer)`, `name = buffer` of an
+    optional string, `m.emplace(buffer, 1)`, and a `const char *` inside a pair,
+    a tuple or an optional that is converted to one with a string. An array was
+    no obstacle, and nobody looked into the pairs. Characters that the library
+    may make a string of, since the class that the function is a member of (or
+    makes, or is given) holds strings, are a text now, which is checked where
+    safe code gives it as RFC 0050's are (its amendment 13); a literal costs
+    nothing. Inside a pair, or for a class that is converted to a pointer, the
+    function keeps its guards. So does a function that is given characters which
+    it may make something else of. Test: `test/Guards/library-texts.cpp`.
 
 ## Measured gates
 

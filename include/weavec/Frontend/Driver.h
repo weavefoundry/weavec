@@ -70,9 +70,12 @@ struct DriverOptions {
   std::vector<std::string> contracts;
   /// `-fweavec-ledger=<path>` (RFC 0035 §9).
   std::string ledger;
-  /// RFC 0049 §5: `-fweavec-fix-wants=<file>`, which `--weavec-fix` passes
+  /// RFC 0049 §5: `-fweavec-fix-wants=<file>`, which `weavec fix` passes
   /// (not documented): the declarations other units want facts about.
   std::string fixWants;
+  /// RFC 0059 §4: `-fweavec-check`, which `weavec check` passes (not
+  /// documented): what the compile would print goes to its ledger instead.
+  bool check = false;
   /// `-f[no-]weavec-summary`; unset means on exactly when a ledger is
   /// written.
   std::optional<bool> summary;
@@ -122,14 +125,6 @@ int runDriver(llvm::ArrayRef<const char *> commandLine, void *mainAddress);
 /// Runs a `-cc1` command line (`argv` excludes `-cc1`): Clang's compiler
 /// proper with WeaveC's guard passes and unsafe-region collector.
 int runCc1(llvm::ArrayRef<const char *> argv, const char *argv0);
-
-/// RFC 0049 §6: `weavec-cc --weavec-fix [options] <ledger>...` or
-/// `weavec-cc --weavec-fix [options] --` followed by a compile command.
-/// RFC 0056 §8: with `bounds` (`certain` or `likely`),
-/// `--weavec-fix-bounds`: the declarations proposed for the bounds that are
-/// found, to that level, and no error's fix.
-int runFixer(llvm::ArrayRef<const char *> operands, const char *argv0,
-             void *mainAddress, llvm::StringRef bounds = "");
 
 /// RFC 0040 §4.2: `weavec-cc --weavec-symbolize [<log>...]`, the runtime's
 /// symbolizer (no operand) or a saved report's rewriter.

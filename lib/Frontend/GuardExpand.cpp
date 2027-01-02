@@ -27,6 +27,7 @@
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/CaptureTracking.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
@@ -138,25 +139,54 @@ static std::optional<Access> accessOf(llvm::CallInst &call,
 // Removing guards (section 6)
 //===----------------------------------------------------------------------===//
 
+/// What `access` is an access of: its pointer less a constant offset, and the
+/// object that it points into.
+static void locate(Access &access, const llvm::DataLayout &layout) {
+  llvm::APInt offset(layout.getIndexTypeSizeInBits(access.pointer->getType()),
+                     0);
+  access.base = access.pointer->stripAndAccumulateConstantOffsets(
+      layout, offset, /*AllowNonInbounds=*/true);
+  if (offset.getSignificantBits() <= 63)
+    access.offset = offset.getSExtValue();
+  else
+    access.base = nullptr;
+  access.object = llvm::getUnderlyingObject(access.pointer, 0);
+}
+
 /// Rule 6.1: the access lies inside its object at every execution, and a
 /// local's scope holds it.
-static bool inBounds(const Access &access, llvm::ScalarEvolution &evolution,
+static bool inBounds(const ModuleContext &module,
+                     const llvm::Function &function, const Access &access,
+                     llvm::ScalarEvolution &evolution,
                      const llvm::DataLayout &layout, Scopes &scopes) {
   if (access.object == nullptr || access.kind == Access::Kind::String)
     return false;
-  if (const auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(access.object);
+  // (A pointer that a loop steps points into what it started from.)
+  llvm::Value *whole = access.object;
+  if (llvm::isa<llvm::PHINode>(whole) &&
+      evolution.isSCEVable(access.pointer->getType()))
+    if (const auto *start = llvm::dyn_cast<llvm::SCEVUnknown>(
+            evolution.getPointerBase(evolution.getSCEV(access.pointer))))
+      whole = llvm::getUnderlyingObject(start->getValue(), 0);
+  if (const auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(whole);
       alloca != nullptr && scopes.mayBeOutOfScope(*alloca, *access.marker))
     return false;
-  const std::optional<std::uint64_t> size = exactSize(access.object, layout);
+  std::optional<std::uint64_t> size = exactSize(whole, layout);
+  // A constant offset from the object itself.
+  if (size && access.base == whole && access.length == nullptr)
+    return insideAt(whole, access.offset, access.width, layout);
+  // (RFC 0045 amendment 25: what a reference refers to in a fast unit, too:
+  // `std::mismatch` over a `const std::array<std::byte, 4096> &`.)
+  if (!size)
+    if (const std::uint64_t believed = believedObject(module, function, whole);
+        believed != 0)
+      size = believed;
   if (!size)
     return false;
-  // A constant offset from the object itself.
-  if (access.base == access.object && access.length == nullptr)
-    return insideAt(access.object, access.offset, access.width, layout);
   if (!evolution.isSCEVable(access.pointer->getType()))
     return false;
   const llvm::SCEV *pointer = evolution.getSCEV(access.pointer);
-  const llvm::SCEV *object = evolution.getSCEV(access.object);
+  const llvm::SCEV *object = evolution.getSCEV(whole);
   const llvm::SCEV *offset = evolution.getMinusSCEV(pointer, object);
   if (llvm::isa<llvm::SCEVCouldNotCompute>(offset) ||
       !offset->getType()->isIntegerTy())
@@ -185,6 +215,35 @@ static bool inBounds(const Access &access, llvm::ScalarEvolution &evolution,
          evolution.isKnownPredicateAt(llvm::ICmpInst::ICMP_SLE, end,
                                       evolution.getConstant(type, *size),
                                       access.marker);
+}
+
+bool dropBounded(ModuleContext &module, llvm::Function &function,
+                 llvm::FunctionAnalysisManager &analyses) {
+  const auto &loops = analyses.getResult<llvm::LoopAnalysis>(function);
+  if (loops.empty())
+    return false;
+  std::vector<Access> accesses;
+  for (llvm::BasicBlock &block : function)
+    if (loops.getLoopFor(&block) != nullptr)
+      for (llvm::Instruction &instruction : block)
+        if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction))
+          if (const std::optional<llvm::StringRef> marker =
+                  ModuleContext::markerOf(*call);
+              marker && *marker == MarkerGuard)
+            if (std::optional<Access> access = accessOf(*call, *marker))
+              accesses.push_back(*access);
+  auto &evolution = analyses.getResult<llvm::ScalarEvolutionAnalysis>(function);
+  Scopes scopes;
+  llvm::erase_if(accesses, [&](Access &access) {
+    locate(access, module.layout);
+    return !inBounds(module, function, access, evolution, module.layout,
+                     scopes);
+  });
+  for (const Access &access : accesses) {
+    module.copy(access.row, false, "in-bounds");
+    access.marker->eraseFromParent();
+  }
+  return !accesses.empty();
 }
 
 /// The runtime's wrappers of the library table's rows that release or
@@ -269,6 +328,9 @@ static void removeDominated(llvm::Function &function,
       if (other == candidate || !available.test(other))
         continue;
       const Access &guard = accesses[candidates[other]];
+      // (What a released block passes says nothing of an access.)
+      if (guard.believed && !guard.pruned && !access.believed)
+        continue;
       if (guard.offset <= access.offset &&
           access.offset + static_cast<std::int64_t>(access.width) <=
               guard.offset + static_cast<std::int64_t>(guard.width))
@@ -378,8 +440,22 @@ static bool plainCall(const ModuleContext &module, const llvm::CallBase &call) {
   if (callee == nullptr || !shadowless(module) || !module.options.safe->cxx)
     return false;
   const FastCode code = fastCodeOf(module, *callee);
-  return code == FastCode::Safe || code == FastCode::Trusted ||
-         callee->getName().ends_with(".weavec.safe");
+  if (code == FastCode::Safe || code == FastCode::Trusted ||
+      callee->getName().ends_with(".weavec.safe"))
+    return true;
+  // RFC 0050, amendment 13: what the standard library's shared object
+  // defines has no guards, and a release ends a block that is no local.
+  if (!callee->isDeclarationForLinker())
+    return false;
+  if (namesStandardLibrary(callee->getName()) ||
+      callee->getName() == "__weavec_rt_give")
+    return true;
+  const std::optional<core::LibraryMatch> match =
+      libraryRow(module, libraryName(callee->getName()), call.arg_size());
+  return match && match->entry != nullptr && match->alias == nullptr &&
+         llvm::any_of(match->entry->params, [](const core::LibraryParam &each) {
+           return each.effect == core::LibraryParam::Effect::Release;
+         });
 }
 
 /// RFC 0057 §5.1: whether `use` is an argument of `call` for a pointer
@@ -405,10 +481,78 @@ static bool lentByContract(const ModuleContext &module,
          param->effect == core::LibraryParam::Effect::Borrow;
 }
 
+/// Whether an object of `type` has an array in it, or a union, of which the
+/// type shows one member only (a `std::string` keeps a short text in one).
+static bool holdsArray(llvm::Type *type) {
+  if (type->isArrayTy())
+    return type->getArrayNumElements() > 1 ||
+           holdsArray(type->getArrayElementType());
+  const auto *structure = llvm::dyn_cast<llvm::StructType>(type);
+  return structure != nullptr &&
+         ((structure->hasName() &&
+           structure->getName().starts_with("union.")) ||
+          llvm::any_of(structure->elements(), holdsArray));
+}
+
+/// RFC 0056 §4, amendment 59: whether a safe function may ask for the bound of
+/// an array in `alloca`, an object of a fast unit's safe function: one is
+/// given the object's address, or a pointer that may be into it (`s.c_str()`,
+/// a view of it). The object's record answers; for one of a library class and
+/// for a temporary, which have none, the local's frame has to.
+static bool boundAsked(const ModuleContext &module,
+                       const llvm::AllocaInst &alloca) {
+  // (The bounds that a call is given are the compiler's own array.)
+  if (module.options.safe == nullptr || !module.options.safe->foundBounds ||
+      alloca.hasMetadata(HeldMetadata) ||
+      !holdsArray(alloca.getAllocatedType()))
+    return false;
+  bool asked = false;
+  llvm::SmallVector<const llvm::Value *, 8> work{&alloca};
+  llvm::SmallPtrSet<const llvm::Value *, 16> seen{&alloca};
+  const auto follow = [&](const llvm::Value *value) {
+    const llvm::Type *type = value->getType();
+    // (Arm passes a view as an array of two integers.)
+    if ((type->isPointerTy() || type->isAggregateType()) &&
+        seen.insert(value).second)
+      work.push_back(value);
+  };
+  while (!work.empty()) {
+    const llvm::Value *value = work.pop_back_val();
+    for (const llvm::Use &use : value->uses()) {
+      const auto *user = llvm::cast<llvm::Instruction>(use.getUser());
+      if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user)) {
+        if (store->getValueOperand() == value)
+          follow(llvm::getUnderlyingObject(store->getPointerOperand(), 0));
+      } else if (const auto *copy =
+                     llvm::dyn_cast<llvm::MemTransferInst>(user)) {
+        follow(llvm::getUnderlyingObject(copy->getRawDest(), 0));
+      } else if (const auto *call = llvm::dyn_cast<llvm::CallBase>(user)) {
+        if (ModuleContext::markerOf(*call) || call->isCallee(&use))
+          continue;
+        if (const llvm::Function *callee = call->getCalledFunction()) {
+          if (callee->getName() == PushName)
+            return false;
+          asked |= fastCodeOf(module, *callee) == FastCode::Safe ||
+                   callee->getName().ends_with(".weavec.safe");
+        }
+        follow(call);
+      } else {
+        follow(user);
+      }
+    }
+  }
+  return asked;
+}
+
 static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
                     bool typed, bool plain) {
   llvm::SmallVector<const llvm::Value *, 8> work{&alloca};
   llvm::SmallPtrSet<const llvm::Value *, 16> seen{&alloca};
+  // RFC 0050, amendment 13: an object that points into itself (a
+  // `std::string` with its text inside it) keeps its address where only
+  // what loads it from the object can find it.
+  bool pointsIntoItself = false;
+  llvm::SmallVector<const llvm::Value *, 8> loaded;
   while (!work.empty()) {
     const llvm::Value *value = work.pop_back_val();
     for (const llvm::Use &use : value->uses()) {
@@ -420,11 +564,22 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
           work.push_back(user);
         continue;
       }
-      if (llvm::isa<llvm::LoadInst, llvm::ICmpInst>(user))
+      if (llvm::isa<llvm::ICmpInst>(user))
         continue;
+      if (llvm::isa<llvm::LoadInst>(user)) {
+        if (plain && user->getType()->isPointerTy() && seen.insert(user).second)
+          (pointsIntoItself ? work : loaded).push_back(user);
+        continue;
+      }
       if (const auto *store = llvm::dyn_cast<llvm::StoreInst>(user)) {
-        if (store->getValueOperand() == value)
+        if (store->getValueOperand() != value)
+          continue;
+        if (!plain ||
+            llvm::getUnderlyingObject(store->getPointerOperand(), 0) != &alloca)
           return true;
+        pointsIntoItself = true;
+        work.append(loaded.begin(), loaded.end());
+        loaded.clear();
         continue;
       }
       if (const auto *rmw = llvm::dyn_cast<llvm::AtomicRMWInst>(user)) {
@@ -439,7 +594,12 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
         continue;
       }
       if (const auto *call = llvm::dyn_cast<llvm::CallBase>(user)) {
-        if (ModuleContext::markerOf(*call))
+        // (RFC 0054 §1.2: a record's local is in the frame it would be in. In
+        // C++ the library is given a text by its shadow.)
+        if (ModuleContext::markerOf(*call) || passesHeld(*call, use) ||
+            ((typed || (plain && !holdsArray(alloca.getAllocatedType()))) &&
+             call->getCalledFunction() != nullptr &&
+             call->getCalledFunction()->getName() == PushName))
           continue;
         // RFC 0042 §8: a typed function's local passed to a typed body is
         // borrowed by code that compares its accesses with its bounds.
@@ -467,7 +627,7 @@ static bool escapes(const ModuleContext &module, const llvm::AllocaInst &alloca,
       return true;
     }
   }
-  return false;
+  return plain && boundAsked(module, alloca);
 }
 
 //===----------------------------------------------------------------------===//
@@ -798,6 +958,9 @@ static void loadRootShadows(FunctionContext &context,
     Access &access = accesses[i];
     if (access.state != Access::State::Guard || access.pruned)
       continue;
+    // (Unreachable code has no place in the tree, and needs none.)
+    if (!dominators.isReachableFromEntry(access.marker->getParent()))
+      continue;
     const bool string = access.kind == Access::Kind::String;
     llvm::Value *root =
         string
@@ -853,15 +1016,53 @@ static void loadRootShadows(FunctionContext &context,
   }
 }
 
+/// A pointer that the caller passed: a parameter, or a part of one that came
+/// in registers as numbers (AArch64 passes a `std::span` as an array of two).
+static bool passed(const llvm::Value *value) {
+  if (const auto *cast = llvm::dyn_cast<llvm::IntToPtrInst>(value))
+    value = cast->getOperand(0);
+  if (const auto *part = llvm::dyn_cast<llvm::ExtractValueInst>(value))
+    value = part->getAggregateOperand();
+  return llvm::isa<llvm::Argument>(value);
+}
+
+/// Whether the two operands of a copy can never overlap: one is in a local of
+/// the function whose address nothing keeps, or that a parameter cannot be
+/// (`memcpy(&value, bytes, sizeof value)`), and the other is not in it.
+static bool neverOverlap(const llvm::CallInst &marker) {
+  llvm::SmallVector<const llvm::Value *, 4> first;
+  llvm::SmallVector<const llvm::Value *, 4> second;
+  llvm::getUnderlyingObjects(marker.getArgOperand(0), first);
+  llvm::getUnderlyingObjects(marker.getArgOperand(1), second);
+  const auto apart = [](llvm::ArrayRef<const llvm::Value *> locals,
+                        llvm::ArrayRef<const llvm::Value *> others) {
+    return llvm::all_of(locals, [&](const llvm::Value *local) {
+      if (!llvm::isa<llvm::AllocaInst>(local))
+        return false;
+      const bool kept =
+          llvm::PointerMayBeCaptured(local, /*ReturnCaptures=*/false);
+      return llvm::all_of(others, [&](const llvm::Value *other) {
+        return other != local &&
+               (passed(other) || llvm::isIdentifiedObject(other) ||
+                (!kept && llvm::isa<llvm::LoadInst>(other)));
+      });
+    });
+  };
+  return apart(first, second) || apart(second, first);
+}
+
 /// A copy's disjointness (section 2.5): operands that overlap, unless they
 /// are the same, call the runtime.
 static void expandDisjoint(ModuleContext &module, llvm::CallInst &marker) {
-  // The same operand, or two distinct objects, never overlap.
+  // The same operand, or two distinct objects, never overlap; nor does what is
+  // written with a constant (amendment 18).
   const llvm::Value *first = llvm::getUnderlyingObject(marker.getArgOperand(0));
   const llvm::Value *second =
       llvm::getUnderlyingObject(marker.getArgOperand(1));
+  const auto *constant = llvm::dyn_cast<llvm::GlobalVariable>(second);
   if (marker.getArgOperand(0)->stripPointerCasts() ==
           marker.getArgOperand(1)->stripPointerCasts() ||
+      (constant != nullptr && constant->isConstant()) ||
       (first != second && llvm::isIdentifiedObject(first) &&
        llvm::isIdentifiedObject(second))) {
     marker.eraseFromParent();
@@ -927,20 +1128,35 @@ static void resiteInlinedCalls(ModuleContext &module,
 /// `__builtin_verbose_trap`, a trap whose debug location is inlined at an
 /// artificial function named `__clang_trap_msg$<category>$<message>`: the
 /// runtime reports the message, at the trap's site, before the trap.
+/// Returns the name after its prefix; empty for any other instruction.
+static llvm::StringRef trapMessage(const llvm::Instruction &instruction) {
+  const auto *trap = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+  if (trap == nullptr || trap->getIntrinsicID() != llvm::Intrinsic::trap ||
+      !trap->getDebugLoc())
+    return {};
+  const llvm::DISubprogram *scope =
+      trap->getDebugLoc()->getScope()->getSubprogram();
+  llvm::StringRef name = scope != nullptr ? scope->getName() : "";
+  return name.consume_front("__clang_trap_msg$") ? name : llvm::StringRef();
+}
+
+void keepLibraryTraps(llvm::Function &function) {
+  for (llvm::BasicBlock &block : function)
+    for (llvm::Instruction &instruction : block)
+      if (!trapMessage(instruction).empty())
+        llvm::cast<llvm::CallInst>(instruction)
+            .addFnAttr(llvm::Attribute::NoMerge);
+}
+
 static void reportLibraryTraps(ModuleContext &module,
                                llvm::Function &function) {
   llvm::SmallVector<std::pair<llvm::IntrinsicInst *, llvm::StringRef>, 2> traps;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block) {
-      auto *trap = llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
-      if (trap == nullptr || trap->getIntrinsicID() != llvm::Intrinsic::trap ||
-          !trap->getDebugLoc())
+      const llvm::StringRef name = trapMessage(instruction);
+      if (name.empty())
         continue;
-      const llvm::DISubprogram *scope =
-          trap->getDebugLoc()->getScope()->getSubprogram();
-      llvm::StringRef name = scope != nullptr ? scope->getName() : "";
-      if (!name.consume_front("__clang_trap_msg$"))
-        continue;
+      auto *trap = llvm::cast<llvm::IntrinsicInst>(&instruction);
       // libc++'s message starts with the header's `<file>:<line>: ` (the
       // report names the caller) and ends in a newline.
       llvm::StringRef message = name.split('$').second.rtrim();
@@ -1034,7 +1250,7 @@ void expandGuards(ModuleContext &module, llvm::Function &function,
   const std::size_t blocks = function.size();
   guardLibraryCalls(module, function, /*late=*/true);
   // RFC 0058 §3: the marks of a function no earlier pass made them in.
-  markReferences(module, function);
+  markReferences(module, function, /*aliases=*/nullptr);
   if (function.size() != blocks)
     analyses.invalidate(function, llvm::PreservedAnalyses::none());
   std::vector<Access> accesses;
@@ -1050,6 +1266,13 @@ void expandGuards(ModuleContext &module, llvm::Function &function,
             accesses.push_back(*access);
         }
 
+  llvm::erase_if(disjoint, [](llvm::CallInst *marker) {
+    if (!neverOverlap(*marker))
+      return false;
+    marker->eraseFromParent();
+    return true;
+  });
+
   const auto &dominators =
       analyses.getResult<llvm::DominatorTreeAnalysis>(function);
   auto &evolution = analyses.getResult<llvm::ScalarEvolutionAnalysis>(function);
@@ -1058,16 +1281,9 @@ void expandGuards(ModuleContext &module, llvm::Function &function,
   for (Access &access : accesses) {
     if (access.kind == Access::Kind::String)
       continue;
-    llvm::APInt offset(layout.getIndexTypeSizeInBits(access.pointer->getType()),
-                       0);
-    access.base = access.pointer->stripAndAccumulateConstantOffsets(
-        layout, offset, /*AllowNonInbounds=*/true);
-    if (offset.getSignificantBits() <= 63)
-      access.offset = offset.getSExtValue();
-    else
-      access.base = nullptr;
-    access.object = llvm::getUnderlyingObject(access.pointer, 0);
-    if (access.pruned || inBounds(access, evolution, layout, scopes))
+    locate(access, layout);
+    if (access.pruned ||
+        inBounds(module, function, access, evolution, layout, scopes))
       access.state = Access::State::InBounds;
     // Section 2.4: a base known not to be null needs no test.
     if (access.nullBase != nullptr &&

@@ -1223,6 +1223,190 @@ building it and from what the gates found. They override the body.
     `ir-strings.c`; `rt_test`'s `placed-slots` and `pool-pairs` are
     `pool-keeps-many` and `string-entry` (the pair benchmark is not a
     test); `cxx-bounds.cpp` gained no case.
+18. **What is not kept (§4).** A view made from a pointer
+    (`std::span(argv, argc)`) keeps nothing: the flow follows what it points
+    to. A container keeps a pointer it stores, not a pointer to the elements
+    it copies (`std::vector<char *>(argv, argv + argc)`). A function's
+    address outlives everything, and what `main` is given too.
+19. **The process's arguments are not a frame (§7, issue 95).** The escape
+    check took every address between the main thread's stack's ends, and
+    glibc gives a top rounded up to a page: the strings of `argv` and of the
+    environment, which the kernel puts above the first frame, were below it
+    or not by their length and by where the stack began, so `o->input =
+    argv[2]` stopped in some runs. The runtime's constructor notes where the
+    arrays begin, and the check ends there.
+20. **An address an accessor returns (§4).** `at = &cells[1]` of a
+    `std::array` member, `at = text.data()`, `at = &*maybe` and `at =
+    begin()`, a function of the program that returns one, kept an address in
+    the object's own bytes with no error, and the object was not placed: a
+    copy of it, or a caller's vector, read a dead frame in the default mode
+    (the checked mode stops). A pointer or reference that a call returns is
+    now an address in the object or the argument that holds one of its type
+    in its own bytes: read from the class (its members, bases, arrays and
+    unions; for a library class that says its storage as bytes, or erases
+    it, from its arguments), but for a class with an allocator only from its
+    unions, as a short string's characters are. Of a function of the program
+    with a body, from what it returns; of the C library's, from the table's
+    `ptr:of`. A pointer into a block an object owns stays a reference
+    (RFC 0058). What a local container of pointers, or a local struct,
+    stores is followed (RFC 0052 §7, RFC 0053), and kept nowhere.
+21. **An address in a struct (§4).** `v.push_back(Number{&n})`, `u =
+    Number{&n_}`, `list = {&n_}` and a local struct whose member was assigned
+    keep the address as `v.push_back(&n)` does. The flow (RFC 0052 §7)
+    follows what such a value borrows, and where it is stored outside the
+    function, a borrow of the own bytes of a parameter that does not say
+    `WEAVEC_ESCAPES`, or of `this`, is the same error with the same fix; a
+    caller is then told of its local. Tests `test/Safe/cxx-kept-inside.cpp`,
+    `test/Guards/kept-inside.cpp`.
+22. **Kept in a struct, from what is not seen (§4).** Amendment 21 found an
+    address in the object by the member it is in, and so missed `number =
+    Number{&cell(1)}` where `int &cell(int)` is declared and has no body
+    here, or is given another object (`Number{&pick(grid)}`). As amendment 20
+    does for a plain pointer, the class is now asked whether an object of it
+    holds, in its own bytes, what a pointer of the stored struct can point
+    to. A lambda's stores are asked too, by what it stores in: what it
+    captured by reference, and what its caller gives it, the flow follows at
+    each call (RFC 0053, amendments 23 and 39); a struct with the address of
+    what a parameter refers to, stored through `this` or through a pointer
+    the lambda captured, is `escape`, as the address itself was. Tests
+    `test/Safe/cxx-kept-inside-parts.cpp`, `cxx-kept-inside-lambdas.cpp`.
+23. **Reference members have no annotation (§2.1).** Amendment 1 gave every
+    reference member of a fast unit's classes RFC 0042's field annotation.
+    Clang puts the annotation of a reference member at the object it refers to,
+    not at the member, so it was read as what is true of that object's first
+    pointer. If the object has virtual functions, that is its vtable pointer,
+    which was then bounded by the size of the class: every virtual call through
+    a reference member, but of the first virtual function, stopped with
+    `pointer-out-of-bounds`. Reference members are no longer annotated. What
+    they refer to is believed by the type tag, as amendment 1 says of any
+    loaded pointer. Test `test/Guards/virtual-through-reference.cpp`.
+24. **What a local container of pointers holds (§4).** `vars[name] = p` kept
+    the address of what `p` refers to, and no error said so: the rule read an
+    assignment to a member, an element of an array, `*q` and a variable, and not
+    to what a call returns. A caller's local then stayed in a plain frame, and
+    the map pointed to it when the frame was gone. Every assignment of a pointer
+    is one of these now, whatever its left side is (`vars[name]`, `v.back()`,
+    `*it`, `c ? a : b`).
+    A container that is a local of the function is the other half. To put
+    `&root` into one was an error, though nothing outlives the call, and an
+    agent met it in every walk with a stack of its own; to make one from
+    `{&root}` was none, and what was read out of it could then be stored in a
+    member unseen. What a local container of the library is given (by an
+    initializer, an assignment, a member function that is not `const`, or a call
+    that may change it) is now collected over the whole function, lambdas
+    included, and a pointer read out of the container, by a subscript, an
+    iterator, a loop or a structured binding, comes from all of those whose type
+    it could have. So `stack.push_back(&root)` is accepted, and
+    `last_ = stack.back()` is the error it would be for `&root`. A container
+    that leaves the function whole is the flow's, as before (amendment 21). In a
+    container of callables, of shared owners or of polymorphic objects nothing
+    is accepted that was not, nor of what a lambda in the function is given, nor
+    where the constructor of an element says that it keeps the pointer. Tests `test/Safe/cxx-kept-containers.cpp`,
+    `test/Guards/kept-subscript.cpp`.
+25. **What the standard library keeps out of sight (§4).** `os.rdbuf(&buffer)`,
+    `is.tie(&os)`, `std::ostream out(&buffer)`, `std::osyncstream out(os)`,
+    `std::locale(other, &facet)`, `buffer.pubsetbuf(bytes, n)` and
+    `std::pmr::set_default_resource(&pool)` keep an address where no type says
+    so: a stream made for a local buffer could be returned, and the program
+    could print through `std::cout` to a buffer whose frame was gone. The table
+    says it (`function std::basic_ios::rdbuf : keeps;`), and such a function is
+    one that says WEAVEC_ESCAPES: a local that it is given lives in typed
+    memory, where what is left of it is zero, and a parameter needs the
+    annotation. So the usual `auto *old = std::cout.rdbuf(text.rdbuf()); ...;
+    std::cout.rdbuf(old);` needs nothing. A constructor is lenient with a
+    parameter of the function around it, as `std::osyncstream(out) << line`
+    needs. The pointers are marked (RFC 0058) where the function is one that
+    WeaveC did not compile. Tests `test/Safe/cxx-kept-by-library.cpp`,
+    `test/Guards/kept-by-library.cpp`.
+26. **What is looked for is not kept (§4).** `handles.erase(p)`, with a
+    `std::map<const void *, T>`, was "kept by 'erase'", and so were
+    `handles.find(p)` and `std::remove(v.begin(), v.end(), p)`; the fix that was
+    written, `WEAVEC_ESCAPES`, moved the same wrong claim to each caller. A
+    member function of a container keeps no pointer that it is given if it has a
+    `const` twin (`find`, `lower_bound`) or returns a count (`erase`, `count`).
+    Of an algorithm the table says so (`compares`): `std::remove`, `std::erase`
+    and their like keep nothing of what a reference to `const` names.
+    `std::replace` compares one value and stores the other, and is as it was.
+    Test `test/Safe/cxx-searched.cpp`.
+27. **Elements of arrays in objects (§2.1).** The type tag of an access to an
+    element of an array (`plain_.rows[1]`, `m_[i][j]`) names the element's type
+    and no member, so that each such access in a fast C++ unit kept its guard,
+    and one at an index that is no constant kept the guard with colors, beside
+    Clang's comparison of the index. Such an access is believed as a member's
+    is, if its address is made by steps of Clang's own types from an object that
+    is believed (`this`, a reference, a pointer that the function did not
+    compute), and each index that is no constant was compared with its array's
+    length on every way there. Where the end of the object lies beyond what the
+    fault of a null pointer covers (4 KiB), the object's address is compared
+    with null in place of the guard, and the guard runs only if it is. Kernels
+    in ms (plain Clang, before, now): a 16 by 16 matrix 5.6, 30.9, 5.2; one of
+    64 by 64 17.3, 50.0, 16.6; a ring buffer of 256 numbers 8.6, 14.9, 8.0.
+    Tests `test/Guards/ir-member-arrays.cpp`, `member-array-null.cpp`.
+28. **`std::move` keeps nothing (§4).** A parameter of an aliased class taken by
+    value and moved into what keeps it (`indexes_.push_back(std::move(index))`)
+    was "kept by 'move'". The casts of the library (`std::move`, `std::forward`,
+    `std::as_const`) keep nothing; what is given their result may. Test
+    `test/Safe/cxx-made-from-members.cpp`.
+29. **`memcpy` and `memset` that a header defines.** With glibc's fortification
+    these are functions in `<string.h>` with bodies, and a call of one in a loop
+    of safe code was inlined with a guard that read the shadow for each
+    iteration, though the same call of the builtin is compared with the bounds
+    the function holds. A safe function's call of the library's own `memcpy`,
+    `memmove` and `memset` is now the operation itself, with the comparisons in
+    front of it and the fortified limit among them. The limits that stop an
+    access are the same. Test `test/Guards/ir-header-copies.c`.
+30. **Iterators at an element.** D6 kept the guards of an access through an
+    iterator that a variable holds. RFC 0074 §5 leaves them out where the
+    function compared the iterator with the end of its container and nothing
+    since can have moved it past that.
+31. **References are made to objects** (D3). A reference parameter, `this` and
+    what a function returns by reference are believed to be an object of their
+    type, and what made the reference was not asked: Clang's check of an index
+    into an array allows the one past the end where only an address is taken
+    (`read(local[4])`), and a pointer that is dereferenced only to make a
+    reference (`read(*(p + n))`) had no access to guard. The holder then read
+    the bytes after the array as an object. In a fast unit of Safe C++ the
+    checker marks the place where a reference is made to `a[i]`, `*p` or a
+    member of one: an argument, the object of a member function's call, a
+    capture, a member's or a variable's initializer, an element of a braced
+    list, a `return`. The mark is a guard of the whole object: a comparison with
+    the bound where the function holds one, a look at the shadow where it does
+    not, and nothing where it holds the object already (a reference it was
+    given, a pointer to one object, an index that is a constant inside the
+    array, the element of a range-based `for`). A null pointer is reported there
+    as `null-dereference`, no longer at the first access. (Test
+    `test/Guards/references-made.cpp`.)
+32. **References that a local holds.** A pointer that is loaded from the
+    function's own local is the function's value, which may be a position, and
+    its accesses keep their guards (§2.1). A *reference* that a local struct,
+    tuple or lambda holds is not: it was made to an object, and compared there
+    (amendment 31). Clang says how the object is aligned where it loads a
+    reference, and where it loads no pointer, so that the two are told apart
+    without the source. The same holds of what a function of the library returns
+    that only loads one, `std::get` of a tuple of references, which structured
+    bindings call (in declarations that the source does not show) and
+    `std::apply` calls for the parameters of its lambda. A range-based `for`
+    over the components of an entity, `for (auto [position, velocity] : view)`,
+    took 6 times as long as with plain Clang and takes the same time now. Tests:
+    `test/Guards/ir-held-references.cpp`, `held-references.cpp`.
+33. **Addresses found through a view.** What keeps the address of a part of a
+    parameter has to say so (§4), and a local whose address is kept is placed.
+    The origin of the address was followed through references, members and the
+    library's accessors, and not through a structured binding (`const auto
+    &[low, high] = pair; out.push_back(&low);`), a view (`for (const Item &item
+    : items | std::views::reverse) out.push_back(&item);`, `std::span`,
+    `std::reference_wrapper`, their iterators), an algorithm of `std::ranges`
+    (an object whose call operator is the function), or the result of a lambda
+    that returns a reference to what it captured. Each leads back to what it was
+    made from. Test: `test/Safe/cxx-kept-through-views.cpp`.
+34. **References that a trusted function returned, as pointers** (§2.1). `Cell
+    *at(unsigned i) { return &cells_[i]; }` read the shadow for what it returns,
+    and so did a local that is given such an address in a loop (`best =
+    &cells_[i];`): the reference that `operator[]` returned was believed for an
+    access and not for the pointer that is made of it. It is the same object. A
+    frame of a UI library that looks up each of its cells in this way took 4.0
+    ns for a cell, and takes 2.1 (`clang++`: 1.4). Test:
+    `test/Guards/ir-containers-of-views.cpp`.
 
 ## Measured gates
 

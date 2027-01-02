@@ -15,4 +15,7 @@ add_custom_command(
   POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E create_symlink weavec-cc
           "$<TARGET_FILE_DIR:weavec-cc>/weavec-c++"
+  # RFC 0059 §1: `weavec`, the command, too.
+  COMMAND ${CMAKE_COMMAND} -E create_symlink weavec-cc
+          "$<TARGET_FILE_DIR:weavec-cc>/weavec"
   VERBATIM)

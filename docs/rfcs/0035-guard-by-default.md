@@ -940,6 +940,63 @@ override the body.
     lookup already found. A report's location skips the frames inlined
     from functions declared `artificial`, as glibc's fortified wrappers
     are, and names their call site (§5.3).
+15. **Structures passed by value (§2).** (2026-12-28) Where a platform
+    passes a large structure in memory (`byval`, x86-64), the call itself
+    reads the caller's object: `total(*order)`, with an `order` that was
+    freed, copied the released block onto the stack, and no load, store or
+    `memcpy` of the program showed it. No mode reported it, in guarded or in
+    safe code. Before anything reads the function's accesses, `copyPassed`
+    (`GuardInsert.cpp`) copies each such argument that is not a whole local
+    or global into a local of the caller, so that the read is an access like
+    any other: guarded, compared with a bound, listed in the ledger and
+    removed by the same rules. The optimizer passes the original object
+    again where nothing changes it in between, so that the copy costs
+    nothing then. A call that has to be the last (`musttail`) keeps its
+    argument and has the copy before it. The function that is called reads
+    its own copy, whose size is its type's, with no guard. A platform that
+    passes a pointer to a copy (arm64) makes that copy as an access already.
+    Test: `test/Guards/passed-by-value.c`.
+16. **Vector instructions (§2.1).** (2026-12-28) Most functions of
+    `<immintrin.h>` and `<arm_neon.h>` are plain loads and stores to LLVM,
+    which have their guards. The rest are intrinsics of the target, which
+    had none: `_mm256_maskload_epi32`, `_mm256_i32gather_epi32`,
+    `_mm_maskmoveu_si128`, `_mm_lddqu_si128`, `vld3q_u8`, `vst2q_lane_s32`,
+    `vld1q_u8_x4`. `vectorAccesses` (`GuardVectors.cpp`) says what each
+    accesses by its arguments: the bytes of its vectors for Arm's structure
+    loads and stores, or one element of each for a lane and for one that is
+    replicated; each lane that the mask selects for x86's masked loads and
+    stores, gathers and scatters; and of a scalable vector, what lies
+    between the first and the last lane that the predicate selects. A lane
+    that is not selected is accessed nowhere, and may lie outside every
+    object, as the last ones do where a loop ends with a masked load
+    (`MarkerLane`: a safe function compared it with the bound, and stopped).
+    In a safe function, the headers' functions around these instructions are
+    inlined first, so that an access through one is compared with the bound
+    that the function holds. The gathers and scatters of scalable vectors
+    and their loads that stop at the first fault have no guard, and neither
+    has the memory that inline assembly names. Tests:
+    `test/Guards/vector-instructions.c`, `ir-vector-instructions.c`.
+17. **Long ranges in one block (§2.3).** (2026-12-28) A range of 1024 bytes
+    or more that lies inside one live block of the heap is answered by the
+    block's record, without a look at its shadow: a parser that passes the
+    rest of its buffer to a function for each token read that whole
+    remainder's shadow each time, and took a time that was quadratic in the
+    input. The shadow is read as before once the program has poisoned bytes
+    itself (`__asan_poison_memory_region`, the containers' annotations), and
+    for globals and locals. Test: `rt_test` `long-ranges`.
+18. **Literals (§2.5, §6).** (2027-01-01) The length of a string literal that
+    a function measures is known when the program is compiled, also where it is
+    measured in a function that was inlined (`std::string_view("")`); the
+    range of a constant length in a named object is removed by rule 6.1 as
+    early as a guard is; and a copy from a constant overlaps nothing that can
+    be written. In `verify` mode each is checked as before. Test:
+    `test/Guards/ir-containers-of-views.cpp`.
+19. **Poisoned bytes, by block (§2.3).** Amendment 17 looked a long range up in
+    the heap only while the program had poisoned nothing. In a C++ program that
+    is never so: the standard library's containers annotate their unused
+    capacity, and a parser that makes a view of the rest of its input at each
+    step took quadratic time in the checked mode. It is now remembered by region
+    of the heap, and by huge block, whether anything was poisoned there.
 
 ### Measured gates
 

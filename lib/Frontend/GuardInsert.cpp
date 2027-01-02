@@ -19,13 +19,18 @@
 
 #include "GuardPassImpl.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Operator.h"
 
 namespace weavec::frontend::guard {
 
 namespace {
+
+/// On a copy that `copyPassed` made, whose destination is apart from all.
+constexpr llvm::StringLiteral PassedMetadata = "weavec.passed.copy";
 
 /// One access before the optimizer.
 struct Found {
@@ -52,6 +57,13 @@ static void collect(llvm::Instruction &instruction,
   auto add = [&](llvm::Value *pointer, llvm::Type *type, llvm::Align alignment,
                  bool write, llvm::StringRef operation) {
     if (pointer->getType()->getPointerAddressSpace() != 0)
+      return;
+    // (The runtime's own, RFC 0062 §4, through the intrinsic that gives a
+    // thread's copy.)
+    if (const auto *global = llvm::dyn_cast<llvm::GlobalVariable>(
+            llvm::getUnderlyingObject(pointer));
+        global != nullptr &&
+        (global->getName() == HeldName || global->getName() == LeadsName))
       return;
     const llvm::TypeSize size = layout.getTypeStoreSize(type);
     if (size.isScalable() || size.getFixedValue() == 0)
@@ -118,7 +130,8 @@ static void collect(llvm::Instruction &instruction,
     // aggregate assignment, which carries !tbaa.struct, copies whole
     // objects, which C lets overlap only exactly.)
     if (llvm::isa<llvm::MemCpyInst>(transfer) &&
-        !transfer->hasMetadata(llvm::LLVMContext::MD_tbaa_struct))
+        !transfer->hasMetadata(llvm::LLVMContext::MD_tbaa_struct) &&
+        !transfer->hasMetadata(PassedMetadata))
       out.push_back(Found{.instruction = &instruction,
                           .pointer = transfer->getRawDest(),
                           .length = transfer->getLength(),
@@ -190,17 +203,28 @@ static void collect(llvm::Instruction &instruction,
   default:
     break;
   }
+  std::vector<VectorAccess> vectors;
+  vectorAccesses(*llvm::cast<llvm::IntrinsicInst>(&instruction), layout,
+                 vectors);
+  for (const VectorAccess &access : vectors) {
+    const auto *constant = llvm::dyn_cast<llvm::ConstantInt>(access.length);
+    if (constant != nullptr && constant->isZero())
+      continue;
+    out.push_back(Found{.instruction = &instruction,
+                        .pointer = access.pointer,
+                        .width = constant ? constant->getZExtValue() : 0,
+                        .length = constant ? nullptr : access.length,
+                        .write = access.write,
+                        .operation = access.enabled ? "lane" : "vector",
+                        .enabled = access.enabled});
+  }
 }
 
-/// Whether `pointer` names a stack or global object, at a constant offset,
-/// with `width` bytes inside it; the object, or null.
-static const llvm::Value *namedObject(const llvm::Value *pointer,
-                                      std::uint64_t width,
-                                      const llvm::DataLayout &layout) {
+const llvm::Value *namedObject(const llvm::Value *pointer, std::uint64_t width,
+                               const llvm::DataLayout &layout) {
   llvm::APInt offset(layout.getIndexTypeSizeInBits(pointer->getType()), 0);
-  const llvm::Value *base = pointer->stripAndAccumulateConstantOffsets(
-      layout, offset, /*AllowNonInbounds=*/true);
-  if (offset.getSignificantBits() <= 63 &&
+  const llvm::Value *base = strippedBase(pointer, width, offset, layout);
+  if (base != nullptr && offset.getSignificantBits() <= 63 &&
       insideAt(base, offset.getSExtValue(), width, layout))
     return base;
   return nullptr;
@@ -224,19 +248,69 @@ static llvm::Value *nullBaseOf(llvm::Value *pointer,
   return base;
 }
 
+void copyPassed(ModuleContext &module, llvm::Function &function) {
+  std::vector<llvm::CallBase *> calls;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && call->hasByValArgument())
+      calls.push_back(call);
+  // (A local of a call is not read once the call is made, so that the next
+  // call has it too.)
+  llvm::DenseMap<std::pair<unsigned, llvm::Type *>, llvm::AllocaInst *> locals;
+  for (llvm::CallBase *call : calls) {
+    unsigned copied = 0;
+    for (unsigned index = 0; index < call->arg_size(); ++index) {
+      if (!call->isByValArgument(index))
+        continue;
+      llvm::Type *type = call->getParamByValType(index);
+      llvm::Value *from = call->getArgOperand(index);
+      const llvm::TypeSize size = module.layout.getTypeAllocSize(type);
+      if (size.isScalable() || size.isZero() ||
+          from->getType()->getPointerAddressSpace() != 0 ||
+          namedObject(from, size.getFixedValue(), module.layout) != nullptr)
+        continue;
+      const llvm::Align align =
+          std::max(call->getParamAlign(index).valueOrOne(),
+                   module.layout.getPrefTypeAlign(type));
+      llvm::AllocaInst *&local = locals[{copied++, type}];
+      if (local == nullptr) {
+        llvm::IRBuilder<> entry(
+            &*function.getEntryBlock().getFirstInsertionPt());
+        local = entry.CreateAlloca(type, nullptr, "weavec.passed");
+        local->setAlignment(align);
+      }
+      local->setAlignment(std::max(local->getAlign(), align));
+      llvm::IRBuilder<> builder(call);
+      llvm::CallInst *copy = builder.CreateMemCpy(
+          local, local->getAlign(), from, call->getParamAlign(index),
+          size.getFixedValue());
+      copy->setMetadata(PassedMetadata, llvm::MDNode::get(module.context, {}));
+      // (Nothing may stand between a call that must be the last and what it is
+      // given.)
+      if (!call->isMustTailCall())
+        call->setArgOperand(index, local);
+    }
+  }
+}
+
 void insertGuards(ModuleContext &module, llvm::Function &function) {
   // RFC 0036 §1: the unit was parsed with AddressSanitizer's language
   // options for its macros; nothing else of ASan's applies, and the
   // attribute would keep the optimizer from its usual work.
   function.removeFnAttr(llvm::Attribute::SanitizeAddress);
   const FastCode code = fastCodeOf(module, function);
+  askNodes(module, function);
+  askElements(module, function);
+  guardPassedOn(module, function);
   std::vector<Found> found;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block)
       collect(instruction, module.layout, found);
   for (const Found &access : found) {
     if (access.source != nullptr) {
-      if (!module.isUnsafe(access.instruction->getDebugLoc()))
+      // (A trusted function of the library copies between what is apart.)
+      if (!module.isUnsafe(access.instruction->getDebugLoc()) &&
+          (code != FastCode::Trusted || module.verify()))
         module.insertDisjoint(access.instruction, access.pointer, access.source,
                               access.length);
       continue;
@@ -283,7 +357,8 @@ void insertGuards(ModuleContext &module, llvm::Function &function) {
     const unsigned row =
         module.row(function, location, access.operation, access.width,
                    LedgerRow::Outcome::Guarded, ranged ? "range" : "access");
-    const unsigned flags = access.write ? MarkerWrite : 0;
+    const unsigned flags = (access.write ? MarkerWrite : 0) |
+                           (access.enabled != nullptr ? MarkerLane : 0);
     if (access.length != nullptr)
       module.insertRange(access.instruction, access.pointer, access.length,
                          flags, row);
@@ -294,6 +369,7 @@ void insertGuards(ModuleContext &module, llvm::Function &function) {
   }
   guardLibraryCalls(module, function, /*late=*/false);
   guardMadeViews(module, function);
+  guardTexts(module, function);
   dropUnsafeBoundsChecks(module, function);
   addScopes(module, function);
 }
@@ -344,24 +420,59 @@ void dropScopes(llvm::Function &function, bool orphansOnly) {
     call->eraseFromParent();
 }
 
+/// Amendment 18: the length of the string literal (or another constant array
+/// with a zero in it) that `marker` measures, if no bound ends it before.
+static std::optional<std::uint64_t>
+literalLength(const llvm::CallInst &marker) {
+  const auto *bound =
+      llvm::dyn_cast<llvm::ConstantInt>(marker.getArgOperand(1));
+  llvm::StringRef text;
+  if (bound == nullptr || !marker.getType()->isIntegerTy(64) ||
+      !llvm::getConstantStringInfo(marker.getArgOperand(0), text,
+                                   /*TrimAtNul=*/false))
+    return std::nullopt;
+  const std::size_t length = text.find('\0');
+  if (length == llvm::StringRef::npos || bound->getValue().ule(length))
+    return std::nullopt;
+  return length;
+}
+
 void pruneGuards(ModuleContext &module, llvm::Function &function) {
   // The barriers of the allocas SROA promoted; those of the lifetime
   // markers inlining brought.
   dropScopes(function, /*orphansOnly=*/true);
   addScopes(module, function);
   std::vector<llvm::CallInst *> markers;
+  std::vector<llvm::CallInst *> strings;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block)
       if (auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
-          call && (ModuleContext::markerOf(*call) == MarkerGuard))
-        markers.push_back(call);
+          call != nullptr) {
+        const std::optional<llvm::StringRef> marker =
+            ModuleContext::markerOf(*call);
+        if (marker == MarkerGuard || marker == MarkerRange)
+          markers.push_back(call);
+        else if (marker == MarkerString)
+          strings.push_back(call);
+      }
+  // (First, since a length is what a copy's range is made of.)
+  for (llvm::CallInst *call : strings) {
+    const auto *row = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(3));
+    const std::optional<std::uint64_t> length = literalLength(*call);
+    if (row == nullptr || !length.has_value() || module.verify())
+      continue;
+    module.copy(static_cast<unsigned>(row->getZExtValue()), false, "in-bounds");
+    call->replaceAllUsesWith(llvm::ConstantInt::get(module.i64, *length));
+    call->eraseFromParent();
+  }
   Scopes scopes;
   for (llvm::CallInst *call : markers) {
     const auto *width =
         llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(1));
     const auto *flags =
         llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(2));
-    const auto *row = llvm::dyn_cast<llvm::ConstantInt>(call->getArgOperand(4));
+    const auto *row = llvm::dyn_cast<llvm::ConstantInt>(
+        call->getArgOperand(call->arg_size() - 1));
     if (width == nullptr || flags == nullptr || row == nullptr)
       continue;
     const llvm::Value *object = namedObject(

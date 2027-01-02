@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <weavec.h>
 
@@ -50,4 +51,18 @@ void library(std::string &name) {
   const std::size_t n = name.size();
   if (n != 0)
     *p = 'w';
+}
+
+// A `std::string_view` of a string the function does not own writes nothing,
+// and is no writable borrow; a `std::span` of its characters is.
+void sink(std::string_view text);
+void viewed(const std::vector<std::string> &names, std::string &title) {
+  std::string_view first = names[0];
+  sink(first);
+  sink(first);
+  const std::string_view whole = title;
+  sink(whole);
+  sink(whole);
+  title += "x";
+  sink(whole); // expected-error {{'whole' points into 'title', which 'operator+=' may have changed [weavec-safe:stale-borrow]}}
 }

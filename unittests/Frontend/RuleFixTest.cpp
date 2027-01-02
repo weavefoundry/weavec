@@ -45,7 +45,8 @@ TEST(RuleFixTest, ErrorsRoundTrip) {
   fix.edits.push_back({.file = "/src/slice.h",
                        .offset = 412,
                        .text = "WEAVEC_COUNTED_BY(size_) ",
-                       .needsInclude = true});
+                       .needsInclude = true,
+                       .header = "weavec/cell.h"});
   error.fixes.push_back(fix);
   error.fixes.push_back({.level = "choice",
                          .declaration = "/src/slice.h|Slice",
@@ -80,6 +81,7 @@ TEST(RuleFixTest, ErrorsRoundTrip) {
   EXPECT_EQ(back.fixes[0].edits[0].offset, 412U);
   EXPECT_EQ(back.fixes[0].edits[0].text, "WEAVEC_COUNTED_BY(size_) ");
   EXPECT_TRUE(back.fixes[0].edits[0].needsInclude);
+  EXPECT_EQ(back.fixes[0].edits[0].header, "weavec/cell.h");
   EXPECT_EQ(back.fixes[1].level, "choice");
   EXPECT_TRUE(back.fixes[1].edits.empty());
 }

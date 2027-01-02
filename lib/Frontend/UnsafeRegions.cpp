@@ -8,6 +8,8 @@
 
 #include "weavec/Frontend/UnsafeRegions.h"
 
+#include "CodeVisitor.h"
+
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
@@ -84,7 +86,7 @@ private:
   std::shared_ptr<bool> seen;
 };
 
-class UnsafeVisitor final : public clang::RecursiveASTVisitor<UnsafeVisitor> {
+class UnsafeVisitor final : public CodeVisitor<UnsafeVisitor> {
 public:
   UnsafeVisitor(const clang::SourceManager &sources, std::string directory,
                 UnsafeRegions &out)

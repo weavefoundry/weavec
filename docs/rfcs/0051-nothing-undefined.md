@@ -1427,8 +1427,9 @@ building it and from what the gates found. They override the body.
       clauses of the library table say which calls zero and which reorder
       (`fills(t)`, every byte the call writes into its first written
       argument is `t`: `memset`'s `fills(a1)`, `memset_s`'s `fills(a2)`,
-      `bzero`'s and `explicit_bzero`'s `fills(0)`; `permutes`, `qsort`'s
-      and `qsort_r`'s), so that no argument is taken for a fill value by
+      `bzero`'s and `explicit_bzero`'s `fills(0)`; `permutes(a2)`,
+      `qsort`'s and `qsort_r`'s, with the elements' size since RFC 0054
+      amendment 23), so that no argument is taken for a fill value by
       its place. What a library writes as its own object, of a constant
       size (`strtod`'s end, `localtime_r`'s `tm`) or none (a `FILE`), is
       accepted; pointers of the library's making written into an array the
@@ -1439,6 +1440,130 @@ building it and from what the gates found. They override the body.
       a safe function that takes a `void *` and writes bytes behind it is
       not seen from its caller; that conversion is the next design's
       (`test/Safe/cxx-pointer-bytes.cpp`).
+19. **An access through a null pointer (J.2 items 18 and 39; issue 111).**
+    The list said that one stops, with `null-dereference` or a fault, and in
+    a fast unit nothing but the fault does: the access has no guard. But
+    where LLVM can tell that the pointer is null, once a callee is inlined,
+    it takes the access to be unreachable or its value to be undefined, and
+    the program went on with whatever a register held. Every function of a
+    unit compiled with `-fweavec-safe`, and a safe function of any other,
+    now has LLVM's `null_pointer_is_valid`, and nothing says there that a
+    parameter, a result or a loaded pointer is not null (`nonnull`,
+    `!nonnull`; `defineNull`, GuardDefine.cpp), so the access is made and
+    the lowest page faults. A reference keeps `dereferenceable`, which the
+    believed accesses of RFC 0045 read. Clang's option for the same
+    (`-fno-delete-null-pointer-checks`) is not used, as it takes
+    `dereferenceable` from `this`. Test: `test/Guards/null-safe.c`.
+
+20. **A type's hash (§5.1) is WeaveC's own**: the kind, the size and
+    alignment, each base, each member (name, offset, width, type and
+    annotations) and each member function that is written (name, signature,
+    qualifiers, `virtual`, `static`, deleted). Clang's ODR hash also covers
+    the bodies of inline member functions, which this section says are not
+    compared, and it is not stable: a body that uses `->` on a smart pointer
+    is hashed with an index of the types the unit used `->` on before, so
+    two units that read one header disagreed.
+
+21. **`lifetimebound` is part of a function's entry (§5.1).** The record
+    printed it and did not hash it. A unit whose declaration leaves it out
+    keeps a local it passes in its own frame, and reads it through the result
+    after the local's scope (`test/Driver/definitions-lifetime.c`).
+22. **`-Wformat-nonliteral` is an error too (§4.4).** `-Wformat-security`
+    says only that a format with *no* arguments is no literal, so
+    `strcpy(format, "%s\n"); printf(format, 42);` was accepted and read
+    address 42. In safe code a format is a literal, a choice between
+    literals, or a parameter its function's `format` attribute names, whose
+    callers are compared instead. (Of a function's own parameter Clang says it
+    as `-Wmissing-format-attribute`, which RFC 0041 amendment 29 reports as
+    the rule `variadic`, with the attribute to write.)
+23. **C's `bool` is spelled in one way in a record (§5.1).** Clang prints it
+    `_Bool` in C until the unit has made it consider a diagnostic, and then
+    as `<stdbool.h>` has it, so two units with one header disagreed on each
+    function with a `bool`. The record writes `bool` always. The error names
+    a function whose result has an annotation, and shows annotations as they
+    are written (`test/Driver/definitions-bool.c`).
+24. **A handler that only sets a flag (§4.3).** The rule told a program to let
+    its handler only set a `volatile sig_atomic_t`, and then to register it in
+    a function that is not checked. It is accepted now: a function the file
+    defines, whose body only assigns constants or its own argument to a global
+    `volatile sig_atomic_t` or an atomic of an integer, given to `signal`, or
+    to `sigaction` in a local `struct sigaction` that is given nothing else.
+    Not for the signals of a fault (`SIGFPE`, `SIGILL`, `SIGSEGV`, `SIGBUS`,
+    `SIGABRT`, `SIGTRAP`), whose handlers do not return. Tests
+    `test/Safe/signal-flag.c`, `signal-handler.cpp`.
+25. **Warnings that are errors stay errors (§4.4).** `-w`, which many build
+    systems pass for code that is not their own, silenced Clang's warnings
+    that §4.4 makes errors, so that `printf("%s", 5L)` compiled in a safe
+    unit; so did `#pragma clang diagnostic ignored "-Wformat"`. `-w` now
+    silences every other warning. A pragma keeps its meaning, since what it is
+    around may be a function that is not checked; in a safe function, a call
+    with a format string, or an assignment, that stands where a pragma
+    silences `-Wformat`, `-Wformat-nonliteral` or `-Wunsequenced` is
+    `assumed`. (`-Wreturn-type` and `-Winvalid-noreturn` need none: what they
+    warn of stops the program.) Test `test/Safe/silenced.c`.
+26. **What a handler may do (§4.3).** Amendment 24 took a handler whose
+    body only assigns a flag. Agents write others: a test of the number, a
+    second Ctrl-C that ends the program, a byte to a pipe, `waitpid` until no
+    child is left. Each was one error, whose note told the program to write
+    what it had, and the way out was an exempt function. A handler is now read
+    as code that may use only what is whole between any two instructions: its
+    parameters and locals of a type with no code, `volatile sig_atomic_t` and
+    lock-free atomics (read and written), `errno`, what the system passed it
+    through a pointer, constants, calls of the file's functions that do no
+    more, and of the library's that POSIX lets a handler call. The table lists
+    those (`function write : signal-safe;`). Every statement is allowed; that
+    memory is safe is for the rules that check the handler as any function.
+    The note names the first part that is more, and its line.
+    A read of a `volatile sig_atomic_t` in a handler is undefined in C and
+    defined here, as one load. A number that is no constant is accepted too:
+    if it is a fault's, a handler that returns runs the instruction that
+    faulted again, and the program goes no further. A constant such as
+    `SIGSEGV` stays an error, as it is surely a mistake.
+    `lib/Frontend/SafeHandlers.cpp`; test `test/Safe/signal-body.c`.
+27. **A function that nothing declares (item C23 J.2 on calls).** C17 and older
+    have calls of functions with no prototype, whose arguments nothing compares
+    with what the function reads. Where Clang has a warning only (`-std=gnu89`,
+    `-Wno-implicit-function-declaration`), a safe function's call of one is an
+    error of `variadic`. A function declared with `()` already was one of
+    `-Wdeprecated-non-prototype`. A builtin needs no declaration. Test
+    `test/Safe/undeclared-calls.c`.
+28. **One header, two languages (§5.1).** A function that a C file and a C++
+    file share and that takes a `double (*)(void)` was a `definition-mismatch`
+    whose two notes said the same: C prints the type with `void`, and C++
+    without. A record is written in one way for both. `wchar_t`, `char8_t`,
+    `char16_t` and `char32_t`, which are types of their own in C++, are written
+    as the integers that they are in C. Test
+    `test/Driver/definitions-languages.c`.
+29. **A read of what nothing assigned.** (2026-12-27) §2.3 makes an
+    uninitialized local zero, so that the read is defined; it is still a
+    mistake, and Rust says so when it compiles. A safe unit said nothing without
+    `-Wall`. Clang's group `-Wuninitialized` (with `-Wsometimes-uninitialized`,
+    and members that a constructor reads too early) is an error in a safe unit
+    now, as the groups of §4.4 are. It reports only a read that every path, or
+    one side of a branch, reaches with nothing assigned: in about 800 files of C
+    and C++ (the trials' programs, the idioms, `test/Convert/`) it said nothing
+    of code that is right. `-Wconditional-uninitialized`, which guesses, stays
+    off. Tests `test/Safe/uninitialized.c`, `uninitialized.cpp`.
+30. **Zeros that a local holds.** (2026-12-28) A structure that is made in a
+    local has its padding filled with zeros (RFC 0035, amendment 1), and the
+    optimizer keeps that padding as small locals which it copies from. Where the
+    destination is one of many pointers, as the stack pointer of an interpreter
+    is, it does not see that the copy only stores zeros: each instruction of the
+    interpreter then stored a few bytes and read them back as one word, which a
+    processor does slowly. `dropZeroLocals` (`GuardDefine.cpp`) makes a local
+    that is only ever filled with zeros and read what it is, a constant. A
+    virtual machine in safe C ran its calls in 0.75 s for 0.82 s. Test:
+    `test/Guards/ir-zero-padding.c`.
+31. **Nothing after what is unreachable.** Where LLVM proves that nothing goes
+    on after an instruction, the code it makes ends there, and a program that
+    gets there after all runs into whatever function comes next. A safe function
+    has no undefined behavior that would let it, and the code that WeaveC adds
+    must have none; but a mistake in either was then a jump into other code (a
+    comparison that the compiler had added read a local outside its scope: RFC
+    0043, amendment 321). `weavec-cc` now asks for a trap in each such place, in
+    every unit that it guards (LLVM's `-trap-unreachable`, with
+    `-no-trap-after-noreturn`), as Clang does on Darwin. It costs two bytes at
+    the end of a block that never runs. Test `test/Driver/trap-unreachable.c`.
 
 ## Measured gates
 

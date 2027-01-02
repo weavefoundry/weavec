@@ -62,4 +62,8 @@ void forge(struct node *n, const unsigned char *WEAVEC_COUNTED_BY(16) bytes) {
   copy(n, bytes, c);
   memcpy(n, n, sizeof *n);
 }
-void release(struct node *n) { each(n, free); }
+// (What releases takes an owner: RFC 0043 amendment 23.)
+void release(struct node *WEAVEC_OWNED n) {
+  void (*f)(void *WEAVEC_OWNED) = free;
+  f(n);
+}

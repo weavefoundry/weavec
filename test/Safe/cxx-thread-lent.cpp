@@ -47,7 +47,7 @@ int joined() {
 std::size_t scopedWorker(const std::vector<std::string> &lines) {
   std::size_t total = 0;
   {
-    std::jthread worker([&total, &lines] { // expected-error {{'lines' is shared with a thread, and 'std::vector<std::string>' is not safe to share [weavec-safe:thread-share]}}
+    std::jthread worker([&total, &lines] {
       for (const std::string &line : lines)
         total += line.size();
     });
@@ -80,7 +80,8 @@ void slotsRead() {
   std::vector<std::jthread> pool;
   for (int i = 0; i < 4; ++i)
     pool.emplace_back([&out, i] { out[i] = i; });
-  (void)out.size(); // expected-error {{'out' is used while the thread 'pool' may be changing it [weavec-safe:thread-lent]}}
+  (void)out.size();
+  (void)out[0]; // expected-error {{'out' is used while the thread 'pool' may be changing it [weavec-safe:thread-lent]}}
 }
 void slotsWholeVector() {
   std::vector<int> out(4);

@@ -31,6 +31,9 @@ WEAVEC_SAFE const char *skip(const char *p WEAVEC_LIFETIMEBOUND) {
 WEAVEC_SAFE void copy(char *to, const char *from, size_t n) {
   memcpy(to, from, n);            // expected-error {{'to' points to one object, and 'memcpy' may access more than its 1 byte through it [weavec-safe:call-args]}} expected-error {{'from' points to one object, and 'memcpy' may access more than its 1 byte through it [weavec-safe:call-args]}}
 }
+WEAVEC_SAFE void clear(void *p, size_t n) {
+  memset(p, 0, n);                // expected-error {{'memset' accesses bytes through 'p', and nothing says how many it has [weavec-safe:call-args]}}
+}
 
 WEAVEC_SAFE int sum(const int *WEAVEC_COUNTED_BY(n) values, size_t n);
 WEAVEC_SAFE int some(const int *p, size_t n) {

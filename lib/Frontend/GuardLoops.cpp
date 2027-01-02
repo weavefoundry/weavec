@@ -313,8 +313,6 @@ static void versionLoop(ModuleContext &module, llvm::Loop &loop,
                         llvm::ArrayRef<Ranged> ranges, const llvm::SCEV *count,
                         LoopAnalyses &analyses) {
   llvm::BasicBlock *check = loop.getLoopPreheader();
-  llvm::BasicBlock *exit = loop.getExitBlock();
-  llvm::Function &function = *check->getParent();
   // Every expansion comes first, while the loop is the only one: the
   // expander keeps LCSSA form, and would reach into a copy not yet linked.
   // A short trip runs the guarded loop without the ranges' cost; a longer
@@ -332,38 +330,10 @@ static void versionLoop(ModuleContext &module, llvm::Loop &loop,
                        &analyses.loops, nullptr, "weavec.ranges");
   llvm::Value *ok = rangesAddressable(module, ranges, analyses.evolution, count,
                                       test->getTerminator());
-  llvm::BasicBlock *preheader =
-      llvm::SplitBlock(test, test->getTerminator(), &analyses.dominators,
-                       &analyses.loops, nullptr, "weavec.ranged");
   llvm::ValueToValueMapTy map;
   llvm::SmallVector<llvm::BasicBlock *, 16> blocks;
-  const llvm::Loop *guarded = llvm::cloneLoopWithPreheader(
-      preheader, test, &loop, map, ".guarded", &analyses.loops,
-      &analyses.dominators, blocks);
-  llvm::remapInstructionsInBlocks(blocks, map);
-  llvm::BasicBlock *guardedPreheader = guarded->getLoopPreheader();
-  auto branch = [](llvm::BasicBlock *block, llvm::Value *condition,
-                   llvm::BasicBlock *taken, llvm::BasicBlock *other) {
-    llvm::Instruction *old = block->getTerminator();
-    llvm::IRBuilder<>(old).CreateCondBr(condition, taken, other);
-    old->eraseFromParent();
-  };
-  branch(test, ok, preheader, guardedPreheader);
-  branch(check, enough, test, guardedPreheader);
-  analyses.dominators.recalculate(function);
-  // The exit's phis take each value from either loop.
-  for (llvm::PHINode &phi : exit->phis()) {
-    const unsigned incoming = phi.getNumIncomingValues();
-    for (unsigned at = 0; at < incoming; ++at) {
-      const llvm::BasicBlock *from = phi.getIncomingBlock(at);
-      if (!loop.contains(from))
-        continue;
-      llvm::Value *value = phi.getIncomingValue(at);
-      if (llvm::Value *copy = map.lookup(value))
-        value = copy;
-      phi.addIncoming(value, llvm::cast<llvm::BasicBlock>(map[from]));
-    }
-  }
+  copyLoop(loop, enough, test, ok, map, blocks, analyses.dominators,
+           analyses.loops);
   // The copy's guards stay where they are; the original's ranged ones go.
   for (llvm::BasicBlock *block : blocks)
     for (llvm::Instruction &instruction : *block)
@@ -407,6 +377,8 @@ bool versionLoops(ModuleContext &module, llvm::Function &function,
       changed = true;
       continue;
     }
+    changed |= liftComparisons(module, *loop, analyses.dominators,
+                               analyses.loops, analyses.evolution);
     if (!versionable(*loop, analyses.evolution))
       continue;
     const llvm::SCEV *count = analyses.evolution.getTruncateOrZeroExtend(

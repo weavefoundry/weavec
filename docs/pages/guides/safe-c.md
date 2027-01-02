@@ -59,7 +59,7 @@ session.c:17:27: error: 's' is used after it was moved to 'close_session' [weave
 session.c:16:3: note: moved here; use it before this, or keep what you need from it in a local first
    16 |   close_session(s);
       |   ^
-session.c:17:27: note: 'weavec-cc --weavec-explain owner-moved' explains this rule
+session.c:17:27: note: 'weavec explain owner-moved' explains this rule
    17 |   printf("%d requests\n", s->requests);
       |                           ^
 1 error generated.
@@ -91,30 +91,21 @@ weavec-cc -fsyntax-only -fweavec-safe session.c
 
 **[Types](/guides/safe-c/variants/).** A union says which of its members is stored. A `void *` that becomes a struct is checked against what is really there.
 
+<!-- since 0.26.0 -->
+
+**[Threads](/guides/safe-c/threads/).** What a thread is given is its own, or is safe to share. Data beside a lock is used while the lock is held.
+
+<!-- /since -->
+
 **[Undefined behavior](/reference/undefined/).** Arithmetic wraps. Dividing by zero, or running off the end of a function that returns a value, stops the program. Nothing is left for the optimizer to assume.
 
 Each rule has [its own page](/reference/rules/), with an example that is rejected and one that is accepted. The compiler prints the same page:
 
 ```sh
-weavec-cc --weavec-explain owner-leak
+weavec explain owner-leak
 ```
 
-The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, the error says how to write it so that it passes. The exceptions are mistakes in the compiler, [listed below](#correct-code-that-is-rejected-today).
-
-## Correct code that is rejected today
-
-These are mistakes in the compiler, each with a way around it:
-
-| What is rejected                                                                                                                  | Until it is fixed                                      |
-| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| The loop that frees what each struct in an array owns ([issue 94](https://github.com/weavefoundry/weavec/issues/94))              | An array of pointers to the structs                    |
-| A destructor that tests for null only around the fields ([issue 97](https://github.com/weavefoundry/weavec/issues/97))            | `if (!it) return;` at its top                          |
-| Two cases of a `switch` that build different members of a union ([issue 113](https://github.com/weavefoundry/weavec/issues/113))  | Set the tag in each case, before the member            |
-| An owner inside a struct that is a union's member ([issue 114](https://github.com/weavefoundry/weavec/issues/114))                | Make the member a `WEAVEC_OWNED` pointer to the struct |
-| An owner in the initializer of a tagged union ([issue 115](https://github.com/weavefoundry/weavec/issues/115))                    | Initialize the tag alone, then assign the member       |
-| `printf("%p", (void *)p)`, where `p` points to something `const` ([issue 116](https://github.com/weavefoundry/weavec/issues/116)) | `(const void *)p`                                      |
-
-One mistake goes the other way. After a call to a `WEAVEC_DROPS` function, the compiler can miss that an owner was [moved out of a struct](https://github.com/weavefoundry/weavec/issues/112). The program then stops with `double-free` when it runs.
+The rules look at one function at a time and never try to prove your algorithm right. If one rejects code you believe is correct, the error says how to write it so that it passes. If it does not, that is a mistake in the compiler: please [report it](https://github.com/weavefoundry/weavec/issues).
 
 ## When code cannot be safe
 

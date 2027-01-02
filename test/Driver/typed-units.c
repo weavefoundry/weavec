@@ -14,10 +14,10 @@
 // RUN: not %weavec_cc %t/caller.o %t/guarded.o -o %t/lying 2>&1 | FileCheck %s --check-prefix=LINK
 // RUN: %weavec_cc -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
 // RUN: FileCheck %s --check-prefix=LEDGER < %t/ledger/caller.o.ledger.json
-// RUN: %weavec_cc --weavec-audit %t/ledger | FileCheck %s --check-prefix=AUDIT
-// RUN: %weavec_cc --weavec-audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
+// RUN: %weavec audit %t/ledger | FileCheck %s --check-prefix=AUDIT
+// RUN: %weavec audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
 // RUN: mkdir -p %t/twice && cp %t/ledger/caller.o.ledger.json %t/twice/a.o.ledger.json && cp %t/ledger/caller.o.ledger.json %t/twice/b.o.ledger.json
-// RUN: %weavec_cc --weavec-audit %t/twice | FileCheck %s --check-prefix=TWICE
+// RUN: %weavec audit %t/twice | FileCheck %s --check-prefix=TWICE
 // RUN: not %weavec_cc -fsyntax-only -fweavec-typed %s 2>&1 | FileCheck %s --check-prefix=TYPED
 #include <weavec.h>
 #include <stdlib.h>
@@ -60,7 +60,7 @@ int viewed(const struct view *w) { return total(w->of); }
 // RFC 0055 §2 (D2): a fast unit tests no reference (O4 is the checked
 // build's).
 // LEDGER-NOT: "reason": "reference"
-// LEDGER: "version": 18
+// LEDGER: "version": 19
 
 // RFC 0057 §9: the callee's ledger is not among these, so the audit cannot
 // say the program is closed.

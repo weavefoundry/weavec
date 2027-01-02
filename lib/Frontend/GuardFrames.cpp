@@ -498,6 +498,11 @@ void unpoisonBeforeNoReturn(FunctionContext &context) {
       if (const llvm::Function *callee = call->getCalledFunction()) {
         if (ModuleContext::isRuntimeName(callee->getName()))
           continue;
+        // Amendment 22: a function of this module does it before the call that
+        // leaves; one of C++ defined elsewhere throws or exits.
+        if (!callee->isDeclaration() ||
+            (callee->getName().starts_with("_Z") && !call->doesNotThrow()))
+          continue;
         const std::optional<core::LibraryMatch> match =
             spec.lookup(libraryName(callee->getName()), call->arg_size());
         if (match && match->entry != nullptr &&

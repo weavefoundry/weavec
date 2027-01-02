@@ -42,6 +42,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -54,7 +55,10 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #else
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <linux/futex.h>
 #endif
 
@@ -300,8 +304,11 @@ static void startWorkers(void) {
 #if !defined(__APPLE__)
       workerThreads[workerCount] = 0;
 #endif
+      /* (What the C library allocates for the thread is no leak.) */
+      weavecRtStaying(1);
       ok = ok && pthread_create(&thread, &attributes, markWorker,
                                 (void *)(uintptr_t)workerCount) == 0;
+      weavecRtStaying(0);
       (void)pthread_attr_destroy(&attributes);
     }
     if (!ok) {
@@ -848,22 +855,495 @@ static long futex(int *address, int op, int value,
   return syscall(SYS_futex, address, op, value, timeout, NULL, 0);
 }
 
+/*===-- Waits that a stop interrupts ---------------------------------------===*/
+
+/* RFC 0036, amendment 11: SA_RESTART restarts read, but poll, epoll_wait,
+ * nanosleep, a recv with a timeout and the like fail with EINTR when a handler
+ * runs, in a program that handles no signal. So the handler goes on with the
+ * wait itself and gives its result. What the thread waits in, and with which
+ * arguments, the sweeper reads in /proc before it stops the thread. */
+typedef struct WaitCall {
+  long number;
+  uintptr_t arguments[6];
+  uintptr_t sp;
+  uintptr_t pc;
+} WaitCall;
+
+static WaitCall stoppedCalls[MaxThreads];
+
+/* What `interrupted` leaves in place of -EINTR: no system call returns it. */
+enum { WaitAgain = -512, SignalBytes = 8 };
+
+#if defined(__x86_64__) || defined(__aarch64__)
+
+/* One system call, at a place that a nested handler knows. */
+long weavecRtWaitCall(long number, const uintptr_t *arguments);
+extern const char weavecRtWaitReturn[];
+__asm__(".text\n"
+        ".hidden weavecRtWaitCall\n"
+        ".hidden weavecRtWaitReturn\n"
+        ".globl weavecRtWaitCall\n"
+        ".globl weavecRtWaitReturn\n"
+        ".type weavecRtWaitCall, %function\n"
+        ".p2align 4\n"
+        "weavecRtWaitCall:\n"
+        ".cfi_startproc\n"
+#if defined(__x86_64__)
+        "movq %rdi, %rax\n"
+        "movq %rsi, %r11\n"
+        "movq (%r11), %rdi\n"
+        "movq 8(%r11), %rsi\n"
+        "movq 16(%r11), %rdx\n"
+        "movq 24(%r11), %r10\n"
+        "movq 32(%r11), %r8\n"
+        "movq 40(%r11), %r9\n"
+        "syscall\n"
+#else
+        "mov x8, x0\n"
+        "mov x9, x1\n"
+        "ldp x0, x1, [x9]\n"
+        "ldp x2, x3, [x9, #16]\n"
+        "ldp x4, x5, [x9, #32]\n"
+        "svc #0\n"
+#endif
+        "weavecRtWaitReturn:\n"
+        "ret\n"
+        ".cfi_endproc\n"
+        ".size weavecRtWaitCall, .-weavecRtWaitCall\n");
+
+static long waitCall(long number, uintptr_t a, uintptr_t b, uintptr_t c,
+                     uintptr_t d, uintptr_t e, uintptr_t f) {
+  const uintptr_t arguments[6] = {a, b, c, d, e, f};
+  return weavecRtWaitCall(number, arguments);
+}
+
+static struct timespec timespecOf(uint64_t length) {
+  struct timespec time;
+  time.tv_sec = (time_t)(length / 1000000000ULL);
+  time.tv_nsec = (long)(length % 1000000000ULL);
+  return time;
+}
+
+static uint64_t lengthOf(const struct timespec *time) {
+  return time->tv_sec < 0
+             ? 0
+             : (uint64_t)time->tv_sec * 1000000000ULL + (uint64_t)time->tv_nsec;
+}
+
+/* What is left until `deadline`; NULL for a wait with none. */
+static uintptr_t remaining(const uint64_t *deadline, struct timespec *time) {
+  uint64_t now;
+  if (deadline == NULL)
+    return 0;
+  now = nanoseconds();
+  *time = timespecOf(*deadline > now ? *deadline - now : 0);
+  return (uintptr_t)time;
+}
+
+/* ppoll until `deadline`, the thread's signals (`mask`) unblocked meanwhile. */
+static long pollAgain(uintptr_t fds, uintptr_t count, const uint64_t *deadline,
+                      uintptr_t mask) {
+  long result;
+  do {
+    struct timespec time;
+    result = waitCall(SYS_ppoll, fds, count, remaining(deadline, &time), mask,
+                      SignalBytes, 0);
+  } while (result == WaitAgain);
+  return result;
+}
+
+/* The same call again. */
+static long callAgain(const WaitCall *call) {
+  long result;
+  do
+    result = weavecRtWaitCall(call->number, call->arguments);
+  while (result == WaitAgain);
+  return result;
+}
+
+/* A sleep of `length` more, whose rest goes to `rest` if a signal of the
+ * program ends it. */
+static long sleepAgain(uint64_t length, struct timespec *rest, uintptr_t mask) {
+  const uint64_t deadline = nanoseconds() + length;
+  const long result = pollAgain(0, 0, &deadline, mask);
+  if (result == -EINTR && rest != NULL)
+    (void)remaining(&deadline, rest);
+  return result;
+}
+
+/* A call on a socket with a timeout: until it is ready, then the call. Any
+ * other call on a file restarts by itself. */
+static long socketAgain(const WaitCall *call, int writes, uintptr_t mask) {
+  struct timeval limit = {0, 0};
+  socklen_t length = sizeof limit;
+  struct pollfd fd = {(int)call->arguments[0],
+                      (short)(writes ? POLLOUT : POLLIN), 0};
+  uint64_t deadline;
+  long result;
+  if (syscall(SYS_getsockopt, fd.fd, SOL_SOCKET,
+              writes ? SO_SNDTIMEO : SO_RCVTIMEO, &limit, &length) != 0 ||
+      (limit.tv_sec == 0 && limit.tv_usec == 0))
+    return -EINTR;
+  deadline = nanoseconds() + (uint64_t)limit.tv_sec * 1000000000ULL +
+             (uint64_t)limit.tv_usec * 1000ULL;
+  result = pollAgain((uintptr_t)&fd, 1, &deadline, mask);
+  if (result < 0)
+    return result;
+  return result == 0 ? -EAGAIN : callAgain(call);
+}
+
+/* Goes on with `call`, a wait that the stop interrupted, for a thread whose
+ * mask is `mask`. -EINTR leaves it interrupted. */
+static long waitOn(WaitCall *call, uint64_t mask) {
+  uintptr_t *const arguments = call->arguments;
+  const uintptr_t own = (uintptr_t)&mask;
+  switch (call->number) {
+#ifdef SYS_poll
+  case SYS_poll: {
+    const int limit = (int)arguments[2];
+    const uint64_t deadline =
+        nanoseconds() + (uint64_t)(limit > 0 ? limit : 0) * 1000000ULL;
+    return pollAgain(arguments[0], arguments[1], limit < 0 ? NULL : &deadline,
+                     own);
+  }
+#endif
+  case SYS_ppoll: /* (The kernel stored in the timeout what is left of it.) */
+    if (arguments[3] == 0) {
+      arguments[3] = own;
+      arguments[4] = SignalBytes;
+    }
+    return callAgain(call);
+#ifdef SYS_select
+  case SYS_select: /* (As above, and in microseconds.) */
+#endif
+  case SYS_pselect6: {
+    struct {
+      uintptr_t set;
+      size_t size;
+    } given = {own, SignalBytes};
+    struct timeval *const kept =
+        call->number == SYS_pselect6 ? NULL : (struct timeval *)arguments[4];
+    struct timespec time;
+    long result;
+    if (call->number == SYS_pselect6) {
+      if (arguments[5] != 0 && *(const uintptr_t *)arguments[5] != 0)
+        return callAgain(call);
+    } else if (kept != NULL) {
+      time.tv_sec = kept->tv_sec;
+      time.tv_nsec = kept->tv_usec * 1000;
+      arguments[4] = (uintptr_t)&time;
+    }
+    arguments[5] = (uintptr_t)&given;
+    call->number = SYS_pselect6;
+    result = callAgain(call);
+    if (kept != NULL) {
+      kept->tv_sec = time.tv_sec;
+      kept->tv_usec = time.tv_nsec / 1000;
+    }
+    return result;
+  }
+#ifdef SYS_epoll_wait
+  case SYS_epoll_wait:
+    arguments[4] = 0;
+    __attribute__((fallthrough));
+#endif
+  case SYS_epoll_pwait: {
+    const int limit = (int)arguments[3];
+    const uint64_t deadline =
+        nanoseconds() + (uint64_t)(limit > 0 ? limit : 0) * 1000000ULL;
+    long result;
+    if (arguments[4] == 0) {
+      arguments[4] = own;
+      arguments[5] = SignalBytes;
+    }
+    do {
+      const uint64_t now = nanoseconds();
+      if (limit > 0)
+        arguments[3] = deadline > now ? (deadline - now + 999999U) / 1000000U
+                                      : 0;
+      result = waitCall(SYS_epoll_pwait, arguments[0], arguments[1],
+                        arguments[2], arguments[3], arguments[4], arguments[5]);
+    } while (result == WaitAgain);
+    return result;
+  }
+#ifdef SYS_epoll_pwait2
+  case SYS_epoll_pwait2: {
+    const struct timespec *const limit = (const struct timespec *)arguments[3];
+    const uint64_t deadline =
+        nanoseconds() + (limit != NULL ? lengthOf(limit) : 0);
+    long result;
+    if (arguments[4] == 0) {
+      arguments[4] = own;
+      arguments[5] = SignalBytes;
+    }
+    do {
+      struct timespec time;
+      result = waitCall(SYS_epoll_pwait2, arguments[0], arguments[1],
+                        arguments[2],
+                        remaining(limit != NULL ? &deadline : NULL, &time),
+                        arguments[4], arguments[5]);
+    } while (result == WaitAgain);
+    return result;
+  }
+#endif
+  case SYS_nanosleep: /* (The kernel stored what is left, where asked to.) */
+    return sleepAgain(
+        lengthOf((const struct timespec *)arguments[arguments[1] != 0 ? 1 : 0]),
+        (struct timespec *)arguments[1], own);
+  case SYS_clock_nanosleep: {
+    const struct timespec *const asked = (const struct timespec *)arguments[2];
+    if ((arguments[1] & TIMER_ABSTIME) != 0) {
+      struct timespec now;
+      uint64_t from;
+      if (syscall(SYS_clock_gettime, arguments[0], &now) != 0)
+        return -EINTR;
+      from = lengthOf(&now);
+      return sleepAgain(lengthOf(asked) > from ? lengthOf(asked) - from : 0,
+                        NULL, own);
+    }
+    return sleepAgain(
+        lengthOf((const struct timespec *)arguments[arguments[3] != 0 ? 3 : 2]),
+        (struct timespec *)arguments[3], own);
+  }
+#ifdef SYS_pause
+  case SYS_pause:
+#endif
+  case SYS_rt_sigsuspend: {
+    long result;
+    do
+      result = waitCall(SYS_rt_sigsuspend,
+                        call->number == SYS_rt_sigsuspend ? arguments[0] : own,
+                        SignalBytes, 0, 0, 0, 0);
+    while (result == WaitAgain);
+    return result;
+  }
+  case SYS_read:
+  case SYS_readv:
+  case SYS_recvfrom:
+  case SYS_recvmsg:
+#ifdef SYS_accept
+  case SYS_accept:
+#endif
+  case SYS_accept4:
+    return socketAgain(call, 0, own);
+  case SYS_write:
+  case SYS_writev:
+  case SYS_sendto:
+  case SYS_sendmsg:
+  case SYS_connect:
+    return socketAgain(call, 1, own);
+  case SYS_futex: /* (sem_timedwait: until a time, not for one.) */
+    if (((int)arguments[1] & FUTEX_CMD_MASK) != FUTEX_WAIT_BITSET)
+      return -EINTR;
+    break;
+  case SYS_rt_sigtimedwait:
+  case SYS_semtimedop:
+#ifdef SYS_semop
+  case SYS_semop:
+#endif
+  case SYS_msgrcv:
+  case SYS_msgsnd:
+    break;
+  default:
+    return -EINTR;
+  }
+  /* These take no mask: a signal that is there already ends the wait, as it
+   * would have. */
+  {
+    const int bounded = call->number == SYS_rt_sigtimedwait ? 2
+                        : call->number == SYS_semtimedop    ? 3
+                                                            : -1;
+    const struct timespec *const limit =
+        bounded < 0 ? NULL : (const struct timespec *)arguments[bounded];
+    const uint64_t deadline =
+        nanoseconds() + (limit != NULL ? lengthOf(limit) : 0);
+    uint64_t pending = 0;
+    long result;
+    (void)syscall(SYS_rt_sigpending, &pending, sizeof pending);
+    if ((pending & ~mask) != 0)
+      return -EINTR;
+    (void)syscall(SYS_rt_sigprocmask, SIG_SETMASK, &mask, NULL, sizeof mask);
+    do {
+      struct timespec time;
+      if (limit != NULL)
+        arguments[bounded] = remaining(&deadline, &time);
+      result = weavecRtWaitCall(call->number, arguments);
+    } while (result == WaitAgain);
+    return result;
+  }
+}
+
+/* The registers of the interrupted code that a system call uses. */
+#if defined(__x86_64__)
+#define WEAVEC_RT_WAIT_PC(uc) ((uc)->uc_mcontext.gregs[REG_RIP])
+#define WEAVEC_RT_WAIT_SP(uc) ((uc)->uc_mcontext.gregs[REG_RSP])
+#define WEAVEC_RT_WAIT_RESULT(uc) ((uc)->uc_mcontext.gregs[REG_RAX])
+typedef greg_t WaitRegister;
+#else
+#define WEAVEC_RT_WAIT_PC(uc) ((uc)->uc_mcontext.pc)
+#define WEAVEC_RT_WAIT_SP(uc) ((uc)->uc_mcontext.sp)
+#define WEAVEC_RT_WAIT_RESULT(uc) ((uc)->uc_mcontext.regs[0])
+typedef unsigned long long WaitRegister;
+#endif
+
+#if defined(__aarch64__)
+/* The first argument of the call at `code`, whose register has the result now:
+ * glibc keeps it in a register that calls preserve while it asks how the thread
+ * may be canceled, and moves it just before the call. Zero if it is not there:
+ * no wait has a first argument that is zero, but by its own choice. */
+static int firstArgument(const ucontext_t *uc, const uint32_t *code,
+                         uintptr_t *value) {
+  uint32_t written = 0; /* (Those that the instructions passed assign.) */
+  int i;
+  for (i = 1; i <= 8; ++i) {
+    const uint32_t each = code[-i];
+    const unsigned into = each & 31U;
+    /* Other arguments, loaded: ldp xA, xB, [xN, #n], and ldr xA, [xN, #n]. */
+    if ((each & 0xffc00000U) == 0xa9400000U ||
+        (each & 0xffc00000U) == 0xf9400000U) {
+      const unsigned second =
+          (each & 0xffc00000U) == 0xa9400000U ? each >> 10 & 31U : into;
+      if (into == 0 || into > 8 || second == 0 || second > 8)
+        return 0;
+      written |= 1U << into | 1U << second;
+      continue;
+    }
+    if (into != 0) {
+      /* Only a move or an address into the registers of other arguments. */
+      if (into > 8 || ((each & 0x1c000000U) != 0x10000000U &&
+                       (each & 0x0e000000U) != 0x0a000000U))
+        return 0;
+      written |= 1U << into;
+      continue;
+    }
+    if ((each & 0xffe0ffffU) == 0xaa0003e0U) { /* mov x0, xN */
+      const unsigned from = each >> 16 & 31U;
+      if (from > 28 || (from < 19 && (from == 0 || (written >> from & 1U) != 0)))
+        return 0;
+      *value = (uintptr_t)uc->uc_mcontext.regs[from];
+      return 1;
+    }
+    if ((each & 0xffe0001fU) == 0xd2800000U) { /* mov x0, #n */
+      *value = each >> 5 & 0xffffU;
+      return 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+#endif
+
+/* Goes on with the wait that the handler interrupted, if it did one; `call` is
+ * what the sweeper saw the thread wait in. */
+static void goOn(ucontext_t *uc, WaitCall *call) {
+  const uintptr_t pc = (uintptr_t)WEAVEC_RT_WAIT_PC(uc);
+  uint64_t mask;
+  if ((long)WEAVEC_RT_WAIT_RESULT(uc) != -EINTR)
+    return;
+  /* (In a wait that an earlier stop goes on with: that handler sees to it.) */
+  if (pc == (uintptr_t)weavecRtWaitReturn) {
+    WEAVEC_RT_WAIT_RESULT(uc) = (WaitRegister)WaitAgain;
+    return;
+  }
+  if (call->pc != pc || call->sp != (uintptr_t)WEAVEC_RT_WAIT_SP(uc)) {
+#if defined(__x86_64__)
+    /* It began to wait after the sweeper looked: only the number is gone from
+     * the registers, and it is in the instruction before: mov $7, %eax, or
+     * xor %eax, %eax, for read. */
+    const unsigned char *const code = (const unsigned char *)pc;
+    int number = SYS_read;
+    if (code[-1] != 0x05 || code[-2] != 0x0f)
+      return;
+    if (code[-7] == 0xb8)
+      memcpy(&number, code - 6, sizeof number);
+    else if (code[-3] != 0xc0 || (code[-4] != 0x31 && code[-4] != 0x33))
+      return;
+    call->number = number;
+    call->arguments[0] = (uintptr_t)uc->uc_mcontext.gregs[REG_RDI];
+    call->arguments[1] = (uintptr_t)uc->uc_mcontext.gregs[REG_RSI];
+    call->arguments[2] = (uintptr_t)uc->uc_mcontext.gregs[REG_RDX];
+    call->arguments[3] = (uintptr_t)uc->uc_mcontext.gregs[REG_R10];
+    call->arguments[4] = (uintptr_t)uc->uc_mcontext.gregs[REG_R8];
+    call->arguments[5] = (uintptr_t)uc->uc_mcontext.gregs[REG_R9];
+#else
+    /* The same, and only the first argument is gone from the registers. */
+    const uint32_t *const code = (const uint32_t *)pc;
+    int i;
+    if (code[-1] != 0xd4000001U || /* svc #0 */
+        !firstArgument(uc, code - 1, &call->arguments[0]))
+      return;
+    call->number = (long)uc->uc_mcontext.regs[8];
+    for (i = 1; i < 6; ++i)
+      call->arguments[i] = (uintptr_t)uc->uc_mcontext.regs[i];
+#endif
+  }
+  memcpy(&mask, &uc->uc_sigmask, sizeof mask);
+  mask &= ~((uint64_t)1 << (__atomic_load_n(&stopSignal, __ATOMIC_RELAXED) - 1));
+  WEAVEC_RT_WAIT_RESULT(uc) = (WaitRegister)waitOn(call, mask);
+}
+
+/* What `/proc/self/task/<task>/syscall` says that the thread waits in:
+ * "7 0x7f.. 0x1 0x64 0x0 0x0 0x0 0x7ffd.. 0x7f..", or "running". */
+static void noteCall(pid_t task, WaitCall *call) {
+  char text[256];
+  char path[64];
+  char *at = text;
+  uintptr_t values[8];
+  long got;
+  int i;
+  const int fd = (snprintf(path, sizeof path, "/proc/self/task/%d/syscall",
+                           (int)task),
+                  open(path, O_RDONLY | O_CLOEXEC));
+  call->pc = 0;
+  if (fd < 0)
+    return;
+  got = (long)read(fd, text, sizeof text - 1);
+  (void)close(fd);
+  if (got <= 0 || text[0] < '0' || text[0] > '9')
+    return;
+  text[got] = 0;
+  call->number = strtol(at, &at, 10);
+  for (i = 0; i < 8; ++i)
+    values[i] = (uintptr_t)strtoull(at, &at, 16);
+  memcpy(call->arguments, values, sizeof call->arguments);
+  call->sp = values[6];
+  call->pc = values[7];
+}
+
+#else
+static void goOn(ucontext_t *uc, WaitCall *call) {
+  (void)uc;
+  (void)call;
+}
+static void noteCall(pid_t task, WaitCall *call) {
+  (void)task;
+  (void)call;
+}
+#endif
+
 static void stopHandler(int signal, siginfo_t *info, void *context) {
   const int saved = errno;
   const pid_t self = (pid_t)syscall(SYS_gettid);
   const int generation = __atomic_load_n(&stopGeneration, __ATOMIC_ACQUIRE);
   volatile uintptr_t here = 0;
+  WaitCall call;
   unsigned i;
   (void)signal;
   (void)info;
-  if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-    return;
-  __builtin_unwind_init();
   for (i = 0; i < stopTargets && stopped[i] != self; ++i)
     ;
+  /* (Read before the answer: the next stop writes it again.) */
+  if (i < stopTargets)
+    call = stoppedCalls[i];
+  else
+    call.pc = 0;
   /* Only the threads asked count: not the sweeper, nor one sent it by kill. */
-  if (i == stopTargets)
+  if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || i == stopTargets) {
+    goOn((ucontext_t *)context, &call);
+    errno = saved;
     return;
+  }
+  __builtin_unwind_init();
   stoppedSp[i] = (uintptr_t)&here;
 #if defined(__x86_64__)
   stoppedInterruptedSp[i] =
@@ -871,13 +1351,12 @@ static void stopHandler(int signal, siginfo_t *info, void *context) {
 #elif defined(__aarch64__)
   stoppedInterruptedSp[i] =
       (uintptr_t)((const ucontext_t *)context)->uc_mcontext.sp;
-#else
-  (void)context;
 #endif
   __atomic_add_fetch(&stoppedCount, 1, __ATOMIC_RELEASE);
   (void)futex(&stoppedCount, FUTEX_WAKE_PRIVATE, 1, NULL);
   while (__atomic_load_n(&stopGeneration, __ATOMIC_ACQUIRE) == generation)
     (void)futex(&stopGeneration, FUTEX_WAIT_PRIVATE, generation, NULL);
+  goOn((ucontext_t *)context, &call);
   errno = saved;
 }
 
@@ -1014,6 +1493,7 @@ static int stopThreads(void) {
   __atomic_store_n(&stoppedCount, 0, __ATOMIC_RELEASE);
   __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
   for (i = 0; i < stopTargets; ++i) {
+    noteCall(stopped[i], &stoppedCalls[i]);
     if (syscall(SYS_tgkill, process, stopped[i], stopSignal) == 0)
       ++sent;
     else
@@ -1395,6 +1875,71 @@ void weavecRtSweep(void) {
   if (marked)
     weavecRtReportWatched();
   weavecRtSweepUnlock();
+}
+
+/* Clears the dead stack below its caller, so that nothing a frame of the
+ * check does not write holds an old pointer. */
+__attribute__((noinline)) static void clearDeadStack(void) {
+  volatile uintptr_t dead[1024];
+  size_t i;
+  for (i = 0; i < sizeof dead / sizeof dead[0]; ++i)
+    dead[i] = 0;
+}
+
+/* RFC 0065: the same roots, and a mark that follows them through the live
+ * blocks. */
+__attribute__((noinline)) static int findLeaks(void) {
+  sigset_t every;
+  sigset_t saved;
+  int checked = 0;
+  volatile uintptr_t here = 0;
+  __builtin_unwind_init();
+  if (weavecRtAllocatorNested())
+    return -1;
+  weavecRtFlushThread();
+  weavecRtSweepLock();
+  if (!mapWorld()) {
+    weavecRtSweepUnlock();
+    return -1;
+  }
+  sigfillset(&every);
+  (void)pthread_sigmask(SIG_BLOCK, &every, &saved);
+  lockImages();
+  weavecRtLockAll();
+  world->stackCount = 0;
+  world->registerCount = 0;
+  world->tsdCount = 0;
+  if (stopThreads() && weavecRtLeaksBegin()) {
+    unsigned i;
+    world->stacks[world->stackCount] = (uintptr_t)&here;
+    ++world->stackCount;
+    sortInternal();
+    for (i = 0; i < world->registerCount; ++i)
+      weavecRtMarkWords((uintptr_t)world->registers[i],
+                        (uintptr_t)(world->registers[i] + Registers));
+    checked = scanMappings() && !threadsChanged();
+    weavecRtLeaksEnd(checked);
+  }
+  resumeThreads();
+  weavecRtUnlockAll();
+  unlockImages();
+  (void)pthread_sigmask(SIG_SETMASK, &saved, NULL);
+  if (checked) {
+    size_t count;
+    const struct weavecRtLeak *found = weavecRtLeaksFound(&count);
+    if (count != 0)
+      weavecRtReportLeaks(found, count);
+    checked = count != 0;
+  } else {
+    checked = -1;
+  }
+  weavecRtSweepUnlock();
+  return checked;
+}
+
+int weavecRtFindLeaks(void) {
+  clearDeadStack();
+  return findLeaks();
 }
 
 void weavecRtLastSweep(struct weavecRtSweepCounts *out) { *out = lastCounts; }

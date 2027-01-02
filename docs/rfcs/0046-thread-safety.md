@@ -397,7 +397,7 @@ entry    ::= 'function' NAME { '::' NAME } ':' 'spawns' ';'
 | --- | --- |
 | `std::thread`, `std::jthread` | `thread, joins(join), detaches(detach)`, beside `erased` |
 | `std::async` | `function std::async : spawns;` |
-| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex` | `lock` |
+| `std::mutex`, `std::timed_mutex`, `std::shared_mutex`, `std::shared_timed_mutex`, `std::recursive_mutex`, `std::recursive_timed_mutex` (amendment 25) | `lock` |
 | `std::lock_guard`, `std::scoped_lock`, `std::unique_lock` | `guard`, and `resets(unlock, release)` for the last |
 | `std::shared_lock` | `guard(shared), resets(unlock, release)` |
 | `std::atomic`, `std::atomic_flag`, `std::condition_variable`, `std::condition_variable_any`, `std::once_flag`, `std::stop_source`, `std::stop_token`, `std::latch`, `std::barrier`, `std::counting_semaphore` | `shareable` |
@@ -764,7 +764,7 @@ A call of a function the table marks `unshared` is `thread-share` in a
 safe C++ function, with the reentrant form in the note (`localtime_r`,
 `strtok_r`, `<random>`).
 
-Coroutines stay rejected (RFC 0044).
+Coroutines stay rejected (RFC 0044; since RFC 0073 they are not sendable).
 
 ### 10. Safe C
 
@@ -1073,7 +1073,8 @@ and `scripts/run-cases.py` need no new kind.
   lifetime bounds every borrow; `static` items that must be `Sync`. §2,
   §3, §5 and §6 are each one of these in C++'s spelling. What does not
   carry over is exclusivity as a property of every reference, which is
-  why a parameter cannot be lent here.
+  why a parameter could not be lent here (amendment 56 lends it where
+  types keep the others apart).
 - **Clang's thread safety analysis** (Hutchins, Ballman and Sutherland,
   2014) and Abseil's annotated `Mutex`: capabilities, `guarded_by`,
   scoped lockables. It got right that lock discipline is checkable per
@@ -1122,7 +1123,7 @@ and `scripts/run-cases.py` need no new kind.
 4. **Loans through views.** A `std::span` over half of a vector lends
    the whole vector. Is a split that gives two disjoint spans (a guarded
    helper the rules trust, as Rust's `split_at_mut` is `unsafe` inside)
-   needed in this RFC for parallel loops, or can it wait?
+   needed in this RFC for parallel loops, or can it wait? (Amendment 57.)
 5. **Erased values that leave a locked member.** A task popped from one
    pool's queue and submitted to another is a local `std::function`,
    which §8 does not let cross. Does the flow need to remember that a
@@ -1302,6 +1303,652 @@ building it and from what the gates found. They override the body.
     object with no other handle. `unsetenv`, `putenv`, `gethostbyaddr` and
     `getservbyname` are `unshared` like their siblings; a C function the
     table has no row for is not judged, as in RFC 0044.
+20. **What is stored under a lock is checked wherever it is stored (§8).**
+    The rule looked at a call on the locked member itself with an erased
+    argument, and missed `entries_.push_back(Entry{1, std::move(f)})`,
+    `named_[key] = f`, an assignment through a reference, an iterator or a
+    member of the member, `std::swap`, a constructor's initializer, and a
+    `std::shared_ptr<int>` put in a `std::any`. A member a lock guards whose
+    type is sendable but for what it erases (a struct, a container, a
+    `std::any`) now holds only values _made from what may be sent_, however
+    the store reaches it: a `WEAVEC_SENDS` parameter, a lambda whose
+    captures are sendable copies, what a lock already guards, parts that
+    are each one of these, and a local or parameter that on every path
+    holds only such (a second assignment is seen, also at a `WEAVEC_SENDS`
+    argument and a thread start). A predicate that is called with the
+    elements is not stored; the body of one that takes an element it can
+    change is checked as the function's own code. A callable of a template
+    that is called with the member itself (`f(tasks_)`) is refused if its
+    captures could not be sent, and so is an argument beside the member of
+    a function of the program that may change it. What such a function
+    makes itself and stores through its parameter is not followed.
+21. **`WEAVEC_SENDS` on a value that holds a callable (§8).** The parameter
+    may be of any type that hides what it holds and is sendable otherwise
+    (`Entry WEAVEC_SENDS entry`), not only of an erased class.
+22. **A thread member that is given no `this` (§7).** The conditions on the
+    class of a thread or future member (declared last, not copied, shareable)
+    hold where what the thread runs reaches `*this`: a capture of `this` or
+    of a member by reference, `this` or a reference to a member as an
+    argument. `done_ = std::async(std::launch::async, [port] { … })` asks
+    nothing of the class.
+23. **A `const` global of views (§4).** One whose value is made when the
+    program starts was refused if it held a view (`const std::vector<Case>`
+    of a struct with two `std::string_view`s), and the note said to make it
+    `const`. It is immutable if everything it reaches is but for views that
+    only read, and its initializer makes them only from literals and other
+    globals: it names no local, no `thread_local`, makes no view of a
+    temporary (a conversion, a constructor or a braced member given one it
+    does not copy), and calls only functions and constructors whose bodies
+    the unit has and that do the same. For one that is not, the note names
+    the member (a view, a `mutable` one) and what to do with it.
+24. **Access through `std::get` (§2, D4).** What `std::get(v)` or
+    `std::get_if(&v)` returns is read through a `const` path if what is done
+    with it only reads. The rule looked at the parameter alone, which is not
+    `const` for an object behind a `std::unique_ptr`. `std::get_if` ends no
+    borrow, as `std::get` does not.
+25. **Recursive locks (§6).** `std::recursive_mutex` and
+    `std::recursive_timed_mutex` are locks (`lock, reenters` in the table).
+    A thread that holds one can lock it again, where a second lock of a
+    `std::mutex` never returns: a callback of the program, called under the
+    lock, may change the members it guards through another
+    `std::shared_ptr` to the object. So a call that runs the program's code
+    ends the borrows into what a recursive lock guards, as it does those into
+    a global (RFC 0053 §7). Copy what is needed before the call, loop by
+    index, or use a `std::mutex`.
+26. **What a thread leaves behind (§4, §5).** A `thread_local` ends with its
+    thread, and what the thread stored in a local lent to it, or returned to
+    a `std::future`, is read afterwards. So a borrow of one is stored only in
+    a local of the function: not in a member, a parameter or a variable a
+    lambda captured. A function returns one only as a reference or a pointer
+    that is not `const`, to the whole object, of a type that is not safe to
+    share, and only if it takes no reference or view and is no member
+    function (`std::mt19937 &engine()`). That type is the mark its callers
+    read: no global but a `thread_local` can be of it (`thread-share`), so
+    what such a call returns is followed as a `thread_local` too, and a
+    thread does not return it. A view, a `const` reference or a struct of one
+    says nothing of the kind, and is an error (`escape`): return a copy.
+
+    The initializer of a global, of a static member and of a member is
+    checked as code (the rules on expressions, the dataflow and the lambdas
+    in it), and what a `thread_local` or a member points into when it is made
+    does not end before it. A `const` global of views was held to
+    `frozenViews` already.
+27. **Classes derived from what a pointer names (§2).** A
+    `std::shared_ptr<const Shape>` may own an object of a class derived from
+    `Shape`, whose `const` functions fill a `mutable` cache. So what a
+    pointer, a reference or a smart pointer to a class with virtual
+    functions names is frozen, shareable or sendable if the class is and
+    every class the unit derives from it is; a `final` class is judged
+    alone, as an object held by value is. The error names the derived class.
+    The other choices were to ask that the class be `final`, which rejects
+    every interface, and to judge the class alone, which is a data race. A
+    unit sees only the classes its own files and headers declare: one
+    derived in another source file, whose object crosses to a unit that
+    starts threads as a pointer to the base, is not found. A comparison at
+    the link (RFC 0051 §5) could find it, and is future work.
+28. **A lock taken twice (§6).** `lock-held` rejects a guard on a lock a
+    guard of the function already holds, and a call, on the object whose
+    lock is held, of a member function that takes the lock itself or
+    through others it calls on `*this`, where the file has their bodies:
+    the thread would wait for itself (amendment 25's recursive locks do not
+    count). The note for a member used without a
+    lock now names the other fix, the guard taken by reference; following
+    it to the letter in a helper made that deadlock.
+29. **Lambdas a local names (§6).** One runs with the guards held at every
+    place it is called or passed to be called; each mention of the local
+    must be one of those (a copy, a capture, an object made from it, a
+    thread start is not), or its body holds none.
+30. **Lambdas written under a guard (§6)** inherited it wherever they went
+    afterwards: a `std::function` made of one, or a class that keeps one,
+    ran it once the lock was released, and a thread was given one. Such a
+    lambda, if it uses what a lock guards, now holds a borrow taken under
+    the guard, which what keeps the lambda holds too (`stale-borrow`,
+    `escape`), and which does not cross to a thread (`thread-share`).
+    Nor does a reference to a locked member.
+31. **Two members under one guard (§6).** A borrow of a locked member points
+    into the guard too, so that the end of the lock ends it; a change of one
+    member ended the borrows into the others that way.
+32. **`const` paths (§2, D4).** What an owner reached through a `const` path
+    points to may be written if it is shareable: a `const
+    std::unique_ptr<Store>` whose `Store` locks its members. A
+    `std::future<T>` and a `std::shared_future<T>` are frozen if `T` is: a
+    `const` one is waited for, or read.
+33. **Guards that lock later (§5).** `std::unique_lock lock(m,
+    std::defer_lock)` was `not-modeled`. The table marks the tag `deferred`:
+    the guard is known and holds nothing until its `lock()`, or a
+    `std::lock` (the row clause `locks`) it is given to with others, and
+    what was taken under it ends where it is released, as before. The tags
+    whose guard may or may not hold the lock (`std::try_to_lock`,
+    `std::adopt_lock`) and a guard made from another stay `not-modeled`.
+    Test `test/Safe/cxx-defer-lock.cpp`.
+34. **The fix for a callable another thread runs (§8).** The error on a
+    `std::function` stored in a class that locks its members named
+    `WEAVEC_SENDS` and wrote nothing. Where what is stored is the function's
+    own parameter, taken by value, `weavec fix` writes it on every
+    declaration: certain, since the parameter is stored whatever callers
+    give. Test `test/Safe/fix-sends.cpp`.
+35. **Tables of callables (§2, §4).** A `const` table of commands was
+    `thread-share`, as a `std::function` may hold anything. It is frozen when
+    each callable is written in the global's own initializer as a function, or
+    as a lambda that is not `mutable` and whose captures are frozen: no other
+    code gives it one, and calls of these on several threads change nothing
+    the table holds. A functor of the program, a callable from elsewhere (a
+    parameter, another function's result) and a table that a constructor of
+    the program fills are not read. What a body changes is checked where it is
+    written. Test `test/Safe/cxx-callable-tables.cpp`.
+36. **The future of a task a smart pointer owns (amendment 8).**
+    `task->get_future()` holds what the task captured, as `task.get_future()`
+    does, and no place in the pointer: a function may return the future of a
+    task it made with `std::make_unique`. Test `test/Safe/cxx-futures.cpp`.
+37. **Guards that may hold their lock (§5, amendment 33).** A guard made with
+    `std::try_to_lock` or with a time to wait, and `try_lock()`,
+    `try_lock_for()` and `try_lock_until()`, were `not-modeled`. Such a guard
+    holds nothing until a branch says that it does: on the way a condition is
+    true, or its negation false, for `if (lock)`, `lock.owns_lock()` and the
+    three functions themselves, also as an operand of `&&`, `||` and `?:` and
+    in a loop's condition. A use elsewhere is `lock-held`, whose note names the
+    guard and the test. The table marks the tags and the times `deferred`, and
+    the functions `holds(…)`. Only the condition itself counts: a `bool` that
+    keeps the answer does not, since the guard may be released before it is
+    looked at. `std::adopt_lock` and a guard made from another stay
+    `not-modeled`. (`test/Safe/cxx-try-lock.cpp`)
+38. **What a shareable class is asked (§6).** Whether a class that locks its
+    members is shareable depended on what else the unit did with them: the
+    pairs of a `std::map` member, which nothing had made yet, were an unknown
+    type, and `e->run()` through a `std::shared_ptr` was `owner-path`. A
+    library template that has not been made, and whose members each have the
+    type of an argument, or that is an owner, is judged by its arguments. A
+    class that derives from `std::enable_shared_from_this` was asked to be
+    sendable as that base's argument, which a class with a callable in a locked
+    member is not; it is asked for itself alone.
+    (`test/Safe/cxx-shared-members.cpp`)
+39. **Copies of references are sent (§8).** `[s]` of a `const std::string &s`
+    copies the string, and the closure handed to a `WEAVEC_SENDS` parameter was
+    said to hold a borrow. What is asked is the type of the copy. The notes help
+    with what is left: a member that only constructors set needs no lock when it
+    is `const` (`ThreadPool *const pool_`), and a shared object with a reference
+    member, which is a borrow, may keep a pointer instead.
+    (`test/Safe/cxx-sent-copies.cpp`)
+40. **An object that locks its members, through a `const` path (§2, D4).**
+    Amendment 32 let `const std::unique_ptr<Slot[]> slots_` be written through
+    where a `Slot` locks its members, and RFC 0044's `owner-path` still
+    rejected `slots_[i].set(std::move(text))` in a `const` member function when
+    what the slot guards is an owner. That rule keeps the borrows that a caller
+    took by a `const` accessor, and none points past the lock into a class that
+    locks its members (§6), so it does not ask about one, as it already did not
+    where the object is reached through a `std::shared_ptr`. Only a call of the
+    object's own member functions is meant; the pointer to it, and what stands
+    beside it, are the holder's. Test: `test/Safe/cxx-locked-const.cpp`.
+41. **Containers of what may be shared (§2).** A `mutable
+    std::vector<std::atomic<int>>` behind a `std::shared_ptr<const Run>` was
+    told to be `const`, a `std::atomic`, or to be shared through the very
+    `std::shared_ptr<const Run>` it was. It is rightly not shareable: a `const`
+    function may clear the vector. The note says so, and names what is
+    accepted, a `const std::unique_ptr<std::atomic<int>[]>`. A `mutable` member
+    of an object that is shared as `const` is called that, and the note no
+    longer asks for the `const` that is there. A `std::array` has nothing but
+    its elements, so it is shareable if they are, as a built-in array is. Test:
+    `test/Safe/cxx-thread-elements.cpp`.
+42. **What the table says of a call (§10, §9).** A `const` member function may
+    give a pointer it reads from a member to a parameter that the table says is
+    only read (`std::ferror(file_.get())`); one that is written is an error as
+    before. And a function that is not for a program with threads may name its
+    own replacement, `unshared(std::locale::global)` of `setlocale`, where the
+    note named the reentrant form of another function.
+43. **What only a program with one thread may call (§10).** `setlocale`,
+    `setenv`, `unsetenv` and `putenv` change what other functions of the C
+    library read, and nothing takes their place: the note for `setlocale` named
+    `std::locale::global`, which calls it, and for the others a WEAVEC_GUARDED
+    function. Nearly every program that calls one does so before it starts a
+    thread. Their rows say `alone`, and safe code may call them, in C++ and in C:
+    the program asks first whether another thread runs, whoever started it, and
+    stops with `use-while-shared` if one does ("'setenv' is called while another
+    thread runs"). The runtime counts the threads that `pthread_create` makes,
+    on Darwin by its introspection hook; the workers that Darwin makes for
+    itself do not count. In C++ a function with state of its own that names no
+    replacement (`getpwent`, `crypt`) is asked about too, where it was an error.
+    Rust reached the same place from the other side: `std::env::set_var` became
+    `unsafe`, for this reason. `dlerror` and `strsignal` keep their state for
+    each thread, and `nl_langinfo` reads what only `setlocale` changes: they are
+    not `unshared` any more. The note for `strerror` names
+    `std::generic_category`, whose `message` returns a `std::string`. Test
+    `test/Guards/called-alone.cpp`.
+44. **A pointer that the library stores as one to `const` (D4).** In
+    `for (const auto &kid : node.kids) stack.emplace_back(kid.get(), depth + 1)`
+    the pointer is only read, when `stack` is a
+    `std::vector<std::pair<const Node *, int>>`: `emplace_back` takes the
+    `Node *` as it comes, which looked like a use that may write. A member
+    function or a constructor of a library class now reads such a pointer if
+    every pointer to that class among the class's template arguments is to
+    `const`, and all of them are scalars, pointers or classes of the library.
+    Test `test/Safe/cxx-const-path.cpp`.
+45. **A comparison of pointers of two types reads.** `tag.get() == handle`,
+    where `handle` is a `void *`, converts the first operand, and the conversion
+    had counted as a use that could change the object, so that an immutable
+    object behind a `shared_ptr` was said to be changed.
+46. **The member that is the reason.** The note of `thread-share` and
+    `thread-send` named the member of the class that is shared, though that may
+    have a lock of its own, and the reason be a raw pointer in what the lock
+    guards. It names the member that is the reason, and the class that it is in
+    (`'catalog_' of 'Database' points to 'Storage', ...`). Test
+    `test/Safe/cxx-thread-inner-member.cpp`.
+47. **A locked object behind an owner (§5).** `store->put(1)`, where `store` is
+    a local `std::unique_ptr<Store>` that threads were given by reference and
+    `Store` is a locked class, was `thread-lent`: the call is not to a `const`
+    function, and the local was taken to change. It is only read; what it owns
+    is shareable. So is what a container's element or a member of a local owns,
+    also in the thread's own lambda. Resetting, assigning or lending the owner
+    itself still changes it. Test `test/Safe/cxx-thread-owned.cpp`.
+48. **Constant tables that own what they hold (§4).** (2026-12-27) `static const
+    std::map<std::string_view, Content> kinds = {{"code", Code{}}};` was
+    `thread-share` when `Content` owns a string, for a `std::string_view` may
+    view one: each half of a pair is now read against the argument that it is
+    made from. And a table of lambdas that capture nothing was one if a lambda
+    calls a function of another file: what its body does is no matter to the
+    table if no caller gets a view from it. Test
+    `test/Safe/cxx-constant-tables.cpp`.
+49. **Classes that other files derive (§2, §3).** (2026-12-27) An object behind
+    a `std::shared_ptr<Handler>`, a `std::unique_ptr<Task>` or a reference to a
+    class that can be derived from may be of a derived class, and a file sees
+    only its own. A derived class with an unguarded member, defined in another
+    file, crossed with no error. Each unit now records the classes whose fitness
+    its answers rested on (`P`: which class, whether sent, shared or read as
+    `const`, and where), and of its own classes those that are not fit (`Q`: the
+    class, each class of the program it is derived from, and the member that is
+    the cause). The link compares them, and `weavec check` does: `thread-share`
+    or `thread-send`, at the place that rests on it, with a note at the member.
+    A file is noted only where an object crosses: a question that a rule asks
+    for another reason notes nothing. A class of a unit that is not safe is
+    recorded by nothing, and is Z-A1's trust, as is one in a library that is
+    loaded later.
+    Test `test/Driver/threads-derived.cpp`.
+50. **A list and its iterators under one lock (§6).** (2026-12-27) A cache by
+    order of use has a `std::list` and a map of iterators into it beside one
+    `std::mutex`. The map was not sendable, since an iterator leads to what it
+    does not own, so the class was not shareable. The iterators of a list or a
+    tree of the library that is itself a member the lock guards now count as
+    part of what the lock guards, in a member that keeps no other borrow. Three
+    rules keep that true. An iterator stored in such a member comes from the
+    list beside it, under the lock (`thread-share`, or `escape` for a
+    parameter's). One that is read from such a member under a guard ends with
+    the guard, as a reference into the member does. And the list keeps its
+    elements while such a member exists: moving, exchanging or splicing them
+    into another list, and giving the list to a function that may, is
+    `lock-held`, for the other list has another lock or none. Iterators of a
+    `std::vector` are not taken: they end when it grows.
+    Test `test/Safe/cxx-locked-positions.cpp`.
+51. **What is the cause (notes).** (2026-12-27) The note of a type that is not
+    safe to share named the member of the class that was shared, and told a
+    class with a lock to have one. It now follows the type to the member that is
+    the cause, through pointers and to a derived class, and says what is wrong
+    with it: "'handlers_' leads to 'Handler', from which 'Lambda' is derived,
+    and two threads may call 'f_' of 'Lambda' at once". A function that takes a
+    lock is not told to share a `weavec::cell`, which is for one thread, but to
+    put the value and its mutex in one class. In a constant table (amendment 48)
+    a `std::function` made from a lambda that captures nothing leaves nothing
+    that threads could change, whatever its parameters are.
+    Tests `test/Safe/cxx-thread-reasons.cpp`, `cxx-constant-lambdas.cpp`.
+52. **What a task captured.** A `std::packaged_task` or a `std::function` that a
+    pool's template makes from a lambda it was given was refused with advice
+    about the task. The note now names the lambda's capture that may not be
+    sent, and a member that is a container of callables is named as one, `const`
+    or not. A capture that is a `std::shared_ptr` to a class that is safe to
+    share is sent as the pointer is (amendment 50), whatever the lambda is given
+    to. Test: `test/Safe/cxx-thread-reasons.cpp`.
+53. **Reads that could change.** (2026-12-28) A `const` use of a member under a
+    shared lock is an error if the member leads to an object of a derived class
+    that is not safe to share, because a `const` owner of the base gives access
+    that is not `const` (amendment 49). The error said that the member "is
+    changed under a shared lock". It now says what is read, which derived class
+    it could change, and what helps: to own a `const` base, a lock in the
+    derived class, or an exclusive guard. The note for a thread member in a
+    class with no lock, whose size a function asks for, says to keep the answer
+    in a `const` member. And a cast to a derived class is looked through where
+    the rules ask whether an object is only read: `static_cast<Derived
+    &>(*all[0]).name.size()` is a read, and a change after such a cast is one.
+    Tests `test/Safe/cxx-const-owner-casts.cpp`, `cxx-shared-lock-reads.cpp`.
+54. **What is copied out of a `const` object.** `std::pair(a->n, a->id)`, where
+    `a` is a `const std::unique_ptr<Node> &`, takes the numbers by `U &&`, a
+    reference through which they could be written, and was `owner-path`; so was
+    `std::tie(a->n, a->id) < std::tie(b->n, b->id)`, how two objects are
+    compared. What the library makes of what it is given (a constructor, a
+    function that `makes`, a member function that `takes`) holds a copy, unless
+    a type in it is a reference, a callable or a class of the program whose
+    constructor takes one that is not to `const`. A tuple of references that is
+    only compared changes nothing. Test `test/Safe/cxx-copied-from-const.cpp`.
+55. **A lock behind an owner.** §6 lets a locked member be reached through
+    `this` or a variable, and nothing else, so that `std::lock_guard
+    l(core_->mutex); core_->made++;`, with `core_` a `std::shared_ptr<Core>`,
+    was `lock-held` at every use: how most concurrent classes in C++ are
+    written. `o` may now be a path: from `this` or a variable, by members and by
+    what a class that is `nullable` in the table holds (`std::unique_ptr`,
+    `std::shared_ptr`, `std::optional`). A plain pointer on the way must be
+    `const`. A guard and a use are of one object if their paths are the same.
+    Three things follow. A guard made through an owner is a borrow of what the
+    owner has (`declareGuard`): an assignment, a `reset`, a `swap`, a move or a
+    call that changes the owner ends it, nothing it guarded may be used from
+    there on, and its own end, which would unlock a mutex that may be gone, is
+    `stale-borrow`. A lambda inherits a guard with that borrow, unless it holds
+    a copy of the owner that may be older. And what is reached through a locked
+    member is not "reached through a `std::shared_ptr`" (RFC 0047 §5.2): who
+    holds the lock changes it, by a reference or in a loop too. A `Core &c =
+    *core_;` needs no path, but gained the last of these as well. Two owners may
+    have one object whose `std::recursive_mutex` a thread locks twice: a second
+    guard by another path ends the borrows taken under the first (amendment 25
+    says it of calls). A lambda that captures a `std::shared_ptr` by copy, and
+    changes what it owns, now ends the borrows into that. Test
+    `test/Safe/cxx-lock-owners.cpp`.
+56. **What the caller has is lent too.** §5 lends locals alone, because only a
+    function's own locals can be kept off. So `double sum(const
+    std::vector<double> &values)` could not start the threads that it waits for,
+    which is what `std::thread::scope` is for in Rust and how most parallel C++
+    is written; the way out was to copy the data. A function has what a
+    reference, a pointer or a view parameter names, and `*this`, until it
+    returns: its caller waits. A thread object that is a local (or a temporary)
+    ends before that, by §5's own rules, and so may be lent them. Everything
+    else (a thread object in a member, one that is returned or given away, a
+    coroutine, a lambda) stays `thread-share`.
+
+    A function cannot see which of its parameters are one object. X-A2 takes
+    them for apart because `call-alias` holds callers to it, but that rule lets
+    a caller pass a number beside the object it is in, or two spans of numbers
+    (no block can end, so nothing dangles). It could be a race. So while
+    something of the caller's is lent, a use of another parameter, of `*this` or
+    of a borrow of either is `thread-lent` where one side writes and their types
+    may meet in a way that `call-alias` allows (`mayMeet`: what is written, or
+    read, can be in the other, and holds no container). A callable that the
+    function was given may change anything, and is not called. Of `*this`, a
+    lambda lends the members it names; if it uses `this` otherwise (a call of a
+    member function), all of the object, and only to read it. That a
+    `thread_local` which a caller passes is not changed by a function that this
+    one calls is X-A2, as it is without threads.
+
+    A container of `std::future`s holds what its elements hold, as one of
+    threads does (`holdsRun`); it was "kept where the rules stop following it".
+    A result that `share()` was called on is lent until the end of the function,
+    since a copy may wait elsewhere.
+
+    What is lent is the object and what it owns, and no more. A
+    `std::shared_ptr` inside it leads to what others may change, so what a
+    thread uses of a lent object may hold none whose object is not safe to share
+    (`sharesUnsent`), and none that its type hides: a callable's captures, a
+    derived class's members. A view, a pointer or a callable that the thread's
+    lambda captured by reference lends what it leads to; a callable must be one
+    that may be sent. A loop that starts threads and is run again while they
+    live has lent the same elements twice. A `std::jthread &` names a thread
+    and is not its holder, so that its end ends no loan. Tests
+    `test/Safe/cxx-thread-parameters.cpp`, `cxx-thread-lent.cpp`.
+57. **Threads may each have a part of one array.** Question 4 of *Unresolved
+    questions* was left open, and only `v[i]` of a loop's own `i` was known to
+    be one thread's (amendment 4). To cut an array in two, or in blocks, is the
+    first thing that a parallel program does, and Rust has `split_at_mut` and
+    `chunks_mut` for it. Two views of one array are now known to share no
+    element where this can be read from how they were made
+    (`lib/Frontend/SafeParts.cpp`):
+
+    - `v.first(n)` and `v.subspan(n)`, or `subspan(n, m)`, with one `n`: the
+      same constant, or the same local that nothing changes;
+    - `v.subspan(i * size, size)` in different turns of a loop that counts `i`
+      by one, `size` being what no turn changes, where the length is `size`,
+      the least of it and what is left, or what is left in the last turn alone.
+      The product is one of 64 bits: one of 32 bits comes back to an offset;
+    - the parts that `<weavec/parts.h>` makes: `weavec::split_at(v, n)`,
+      `weavec::chunks(v, size)` in a range-based `for`, and
+      `weavec::chunk(v, i, size)` by its index.
+
+    The header is plain C++20, returns `std::span`s, and is in the library table
+    by three clauses (`halves`, `parts`, `part`); `heads` and `tails` name the
+    two member functions of `std::span`, and `least` is `std::min`. A part that
+    is cut again is within the first one. A thread that has a part lends that
+    part: another part of the same cut may go to another thread or be used by
+    the function, and the whole array may not, except to cut it (`chunk` reads
+    no element) and to ask for its size.
+
+    Nothing is trusted of elements that lead elsewhere: two spans in an array of
+    spans may be of one array, so parts of such an array are lent as the whole
+    is. What these forms do not say stays `thread-lent`: iterators
+    (`v.begin() + half`), a `rest = rest.subspan(n)` that is cut in a loop, and
+    numbers such as `begin` and `end` with `out[k]` in the thread. The error's
+    note names `weavec::chunk` and `weavec::split_at`. An iterator that steps
+    out of its part into the next one is still in the array, and the rules do
+    not see it. An `i * size` of 64 bits comes back to an offset only after more
+    turns than a program can run.
+
+    Of an array that is lent, or of a member that is an array, a `const` member
+    function of the object reads the members that its body names, and those it
+    calls (`membersRead`). Tests `test/Safe/cxx-thread-array-parts.cpp`,
+    `test/Guards/array-parts.cpp`,
+    `LibrarySpecTest.ClassRowsNameThreadsAndLocks`.
+58. **A local with a lock, while no thread has it.** `struct { std::mutex mutex;
+    std::map<...> total; } shared;` needs no lock before the first thread is
+    given it, nor after the last one was joined: `return
+    std::move(shared.total);`. The function has to use the object only by its
+    members, and to capture it by reference, which is how a thread gets it. A
+    lend that is marked `locked` says which thread objects have it, and is given
+    up as any lend is, by a join or the end of the thread object. What was
+    borrowed from it with no lock ends where a thread is given it.
+
+    The note for a local that several threads change now sees a `std::mutex`
+    among the locals and says to put the two in one struct.
+
+    Three starts of threads were not seen, and the code after them could race:
+    `t = std::thread(work)`, whose lends the assignment dropped again;
+    `std::make_unique<std::thread>(work)` and other objects of the library that
+    are made with a thread in them; and a pointer to a local that itself refers
+    to something (`std::jthread t(&Job::run, &job)`, `job` with an `int &`).
+    They lend as the others do.
+
+    Tests: `test/Safe/cxx-thread-lock-alone.cpp`,
+    `test/Safe/cxx-thread-starts.cpp`.
+59. **A thread that uses its object goes nowhere (§7).** (2026-12-29) §7 asks
+    that a thread member that uses `this` be joined before the object ends, and
+    looked at where it is started. Under the class's lock it could then be
+    returned (`return std::exchange(thread_, {});`), stored in another object,
+    or detached, and outlive the object it uses; and a thread started with
+    `[this]` could be stored in a parameter (`out = std::thread([this] { …
+    });`). A thread, a container of threads or a future that is kept in a member
+    of a class that starts one with `this` (or of which the unit does not have
+    every function) is now a borrow of the object: it can be moved to a local,
+    and joined there, or to a member of the same object, which §7 then asks
+    about, and is `escape` anywhere else. A swap of two such is read the same
+    way.
+
+    A lambda that takes the lock itself, written while the function holds it
+    (`thread_ = std::thread([this] { std::lock_guard lock(mutex_); … });`), no
+    longer borrows what the lock guards. And in a lambda, `this` is the object
+    of the function that it is written in: a thread that one starts was said to
+    share the lambda. Test: `test/Safe/cxx-threads-of-this.cpp`.
+60. **What a thread changes, its start changes (§5).** (2026-12-29) `const int
+    &first = v[0]; { std::jthread t([&v] { v.push_back(1); }); } return first;`
+    was accepted: a call of the lambda ends `first`, and the start of a thread
+    that calls it did not. It does now, where the thread starts: for a lambda
+    what its body changes, for `std::ref(v)`, a pointer or a view what it may
+    change through that, and for `(&Pool::run, this)` what the body of `run`
+    changes. A member function whose thread changes the object, or a function
+    that starts one for what it was given, tells its callers so as for a change
+    of its own, and `call-alias` counts it (`par(v, v)`, whose thread pushes to
+    its first parameter while the function reads its second). Test:
+    `test/Safe/cxx-thread-ends-borrows.cpp`.
+61. **A thread for each element of a range (§5).** (2026-12-29) `for (Item &item
+    : items) threads.emplace_back([&item] { compute(item); });` is how a range
+    is worked on by threads, and was `thread-lent` at the second turn; only
+    `[&items, i]` was accepted. The loan now says which variable names the
+    element that was lent: that of a range-based `for` over a container, an
+    array or a span, whose turns each name another element, or a reference that
+    is `items[i]` at the loop's counter. While such a loan lasts, the loop may
+    step, `items.size()` may be asked, and the variable may be used once it
+    names another element: `item.reset(); threads.emplace_back([&item] { … });`,
+    but not `item` after the start in the same turn, nor `items[0]`. A part of
+    the element (`auto &data = item.data;`), a pointer to it that is `const`,
+    `std::ref(item)` and the names of `auto &[key, value]` are the same. Loops
+    may nest (`for (auto &row : rows) for (auto &cell : row)`): a row that the
+    outer loop left shares nothing with the next. The loan is of all the
+    elements again where a loop starts over what it went through before. Not for
+    a range that the program or an adaptor makes, which may give one element
+    twice, nor for elements that are pointers. Test:
+    `test/Safe/cxx-thread-each-element.cpp`.
+62. **Callables that a template gives its threads (§5).** (2026-12-30)
+    `parallel_map(items, f)` and `parallel_for(n, body)` are the first helpers a
+    program with threads writes, and none compiled: a callable parameter "may
+    change" whatever else the function was given, so a loop that starts a thread
+    for each element and gives each `f` was `thread-lent`, for a lambda with no
+    captures too. In an instance of a template the type of `f` is the closure of
+    a lambda that the unit has. That lambda is now read. If it holds only values
+    of its own, it is no borrow of anything. If its body changes nothing that it
+    captured by reference or by a pointer to `const`, and what it captured is
+    frozen, or safe to share (an atomic, a struct with its lock), any number of
+    threads may call it at once. If it may change something, the error is where
+    the lambda captured that, in the caller, once for each such lambda, and its
+    note says where the thread starts: _the lambda may change 'total' while
+    other threads of 'parallel_for' run_.
+
+    One question the instance cannot answer: whether what the lambda reads is
+    what a thread changes, as in `for_each(v, [&v](Item &item) { item.n =
+    v.size(); })`. If the types allow it, the instance records that the two
+    arguments have to be apart. Each call records what its lambda shares with
+    the others, and which of its own parameters it passes on. The two are joined
+    when the unit was checked, and the error is at the capture. A call that
+    gives another vector of the same type is accepted.
+
+    Two lambdas that a function may run at the same time, as `parallel_invoke(f,
+    g)` does, are asked for in the same way: they may share what neither
+    changes. So is a lambda beside an object that the threads only read, if the
+    lambda changes something: the caller must not have given it that object. One
+    that the function takes by value holds what the caller captured, as one that
+    it takes by reference does.
+
+    What this does not do: an index that such a function gives its lambda says
+    nothing about the threads, so `parallel_for(n, [&v](std::size_t i) { v[i] =
+    0; })` stays an error; let the function go over the elements, `for_each(v,
+    [](int &x) { x = 0; })`. Tests: `test/Safe/cxx-thread-callables.cpp`,
+    `cxx-thread-callables-change.cpp`, `cxx-thread-callables-two.cpp`.
+63. **Cuts at a computed place (§5).** (2026-12-30) Two parts of one array are
+    apart when they are cut at one number, which had to be a constant, a
+    variable that stays as it is, or a sum or a product of such: a call says
+    nothing. So `auto [low, high] = weavec::split_at(v, std::min(n, v.size()));`
+    gave two parts that nobody knew to be apart, while the same cut through a
+    `const` local did. What one declaration makes, `auto [low, high]` or a pair,
+    was cut once, whatever the number is, and its two names are now apart. The
+    same holds for `for (auto part : weavec::chunks(v, pick()))`. In the next
+    turn of a loop around the declaration it is another cut. Test
+    `test/Safe/cxx-thread-parts-once.cpp`.
+64. **Elements that are views (§3, §5).** (2026-12-30) `for (std::string_view &w
+    : words)` with a thread for each element was an error when the thread stored
+    another view in its element: the element was taken for what it refers to.
+    Four things are told apart now.
+
+    A thread that stores over elements that own nothing (`std::string_view`,
+    `const T *`, numbers) changes those elements and nothing behind them. A view
+    that was copied out of an array before is not read by a use of the array. An
+    iterator over the parts of an array of `const` is as read-only as the part
+    that it gives. And a function without state (`mean`, a lambda that captures
+    nothing) meets nothing.
+
+    Elements that are views of what may be changed (`struct Row { std::span<int>
+    pixels; }`, `std::reference_wrapper<Node>`, `std::function`) stay an error
+    where each thread is given its own, since two of them may refer to one
+    object. The error was about the array, which was apart. It says so now:
+    _each thread is given another 'Row', and two of them may refer to one
+    object, which both threads may change_, and its note names the member and
+    the form that works, `weavec::chunks` over the array that is changed.
+
+    A use of a local reference to an element (`SV &w = p[0];`, `w.size()`) while
+    a thread changes the array was not seen as one. It is an error now. Test
+    `test/Safe/cxx-thread-elements-that-refer.cpp`.
+65. **Views that are given by reference (§5).** (2026-12-30) `template <class
+    Range> void f(Range &&range)` with a `std::span` has a reference to a view,
+    and the parts of it were not known to be apart: somebody may assign the view
+    between two cuts. What one declaration cuts out of it (`auto [low, high] =
+    weavec::split_at(range, n)`, `for (auto part : weavec::chunks(range, n))`)
+    is cut out of one array all the same, as in amendment 63. Test
+    `test/Safe/cxx-thread-parts-once.cpp`.
+66. **A `std::shared_ptr<const T>` of what was filled here.** (2026-12-30) `auto
+    scope = std::make_shared<Scope>(); scope->up = up; return scope;`, in a
+    function that returns a `std::shared_ptr<const Scope>`, moves the only
+    holder, and is accepted, as `std::move(scope)` was. Given to a call by name,
+    it is an error with a fix: `std::move(scope)`, where that is the last use.
+    Test `test/Safe/cxx-const-shares.cpp`.
+67. **What `std::visit` reads.** (2026-12-30) `std::visit([&](const auto &node)
+    { … }, block->node)`, where `block` is reached through a `const` path, only
+    reads the variant if each way to call the visitor takes what it is given as
+    `const`, or a copy of it. An `overload` of several lambdas is asked for each
+    of them. Test: `test/Safe/cxx-visited-const.cpp`.
+68. **Two parameters that may meet, by their types.** (2026-12-30) A function
+    that gives a thread one parameter by reference and goes on with another asks
+    its callers to keep the two apart where one may lead to the other. A scene
+    of `std::unique_ptr<Shape>`, which may hold any derived class, was taken to
+    lead to everything, so that `render(scene, image)` was `thread-lent`. Where
+    the class is polymorphic, it may lead to what the program could have put
+    there and sent: an object that is not shareable is in no such class that a
+    thread may use (`thread-share` says so). A plain pointer that an object
+    keeps, on the other hand, may point into what the other parameter owns
+    (`struct Row { const int *at; };` beside the vector), which was not asked
+    before. Tests: `test/Safe/cxx-thread-scenes.cpp`,
+    `cxx-thread-kept-pointers.cpp`.
+69. **An interface whose functions are all `const`.** (2026-12-30) `const
+    std::vector<std::unique_ptr<Shape>> &` was refused to threads where `Shape`
+    has derived classes that are not known to be safe to share, though `Shape`
+    has only `const` functions and each override is one. The base's declaration
+    is enough, for all that a `const` function changes is found by the rules of
+    each class where it is defined (amendment 49), and nothing reached through
+    the base can call another. A downcast, `dynamic_cast` or `static_cast`, does
+    call others: it is asked about as if it were a change. Test:
+    `test/Safe/cxx-thread-const-interfaces.cpp`.
+70. **Lambdas and a local with a lock that no thread has.** (2026-12-31) A local
+    `struct { std::mutex mutex; std::map<…> results; } shared;` may be used
+    without its lock while no thread has it (amendment 58), but not in a lambda:
+    `std::erase_if(next, [&](const auto &n) { return shared.results[n].failed;
+    });` after the threads were joined was an error. A lambda that the function
+    calls itself, or gives to a function of the library that calls it and keeps
+    nothing of it, runs where that stands: it may use the local as the function
+    may there. Each place that calls a lambda with a name has to be such a
+    place. A template of the program that is given the lambda may run it on
+    threads of its own, so that the lock is asked for there; and so is it for a
+    lambda that a `std::function` or another object keeps. Test:
+    `cxx-thread-lock-lambdas.cpp`.
+71. **Projections.** (2027-01-01) `std::ranges::find(parent.children, &child,
+    [](const std::unique_ptr<Node> &each) { return each.get(); })` was an
+    `owner-path` error in the lambda: it returns a pointer that may change what
+    `each` owns, and `each` is `const`. A lambda that is the only callable given
+    to an algorithm of the library which only reads returns what the algorithm
+    compares and keeps nowhere. With a second callable, which gets what the
+    projection returns, it is an error still, as it is for a lambda that is
+    given to anything else. Test: `test/Safe/cxx-projections.cpp`.
+72. **A thread that is detached.** `std::thread(job).detach()`, of a parameter
+    that says `WEAVEC_SENDS` and is taken by value, is no error: what the
+    callable captured goes along with the copy, and each caller is asked whether
+    it may.
+73. **Classes that a file only names.** A class with a hidden state, `class
+    Impl; const std::shared_ptr<Impl> impl_;`, could not be shared with a
+    thread, and nothing that the program could write said that it may be. Rust
+    decides it from the definition, which is in the same crate. Here a file that
+    only names a class of the program takes it to be safe to send and to share,
+    and records what it relied on. The file that defines the class records what
+    of it is not safe, and which member is the reason. The link, and `weavec
+    check`, compare the two: an unsafe class is an error there, with a note at
+    each of the two places, and so is one that no file WeaveC checked defines. A
+    struct that a C header names (`struct sqlite3;`) is not safe to share, as
+    before.
+
+    The note for a member that is `const` already no longer advises to make it
+    `const`. It names what the member leads to, and the class derived from that,
+    if that is the reason.
+74. **Helpers that release the lock for a while (§6).** `lock.unlock(); write();
+    lock.lock();` was accepted for a guard that is a local (amendment 1), and
+    refused for one that the function was given: a program that works under one
+    lock, and writes files without it, had to be cut into phases. A member
+    function of the class that has the lock may now do so. Its caller takes the
+    guard to hold the lock after the call, so that it is an error if the guard
+    may hold none where the function returns. An exception may leave it so: in a
+    handler of a `try` block in which the guard was given to such a helper, the
+    caller holds the lock only after a test or another `lock()`.
+
+    What the caller borrowed under the guard ends at the call, as before. What
+    it gives to the call beside the guard did not: `step(lock, items_.front())`,
+    of a helper that waits on a condition variable, read an element that another
+    thread may have removed meanwhile. This is a `call-alias` error now if the
+    helper's body releases the guard or hands it on to what may, and if the body
+    is in another file and the guard is not passed by reference to `const`.
 
 ## Measured gates
 

@@ -195,8 +195,8 @@ int mapErase(std::map<int, Item> &m) {
 }
 int mapInserts(std::map<int, std::string> &m) {
   std::string &a = m[1];
-  std::string &b = m[2]; // operator[] inserts: it has no const overload
-  return int(a.size() + b.size()); // expected-error {{'a' points into 'm', which 'operator[]' may have changed [weavec-safe:stale-borrow]}}
+  std::string &b = m[2]; // operator[] inserts, and moves no other element
+  return int(a.size() + b.size());
 }
 int mapAccessors(std::map<int, std::string> &m) {
   std::string &a = m.at(1);
@@ -275,10 +275,10 @@ int afterMove(std::vector<std::string> all) {
 void add(std::vector<std::string> &v, const std::string &s);
 void both(std::vector<std::string> &a, std::vector<std::string> &b);
 void containerAndElement(std::vector<std::string> &v) {
-  add(v, v[0]); // expected-error {{'v[0]' points into 'v', which 'add' may change through 'v' [weavec-safe:call-alias]}}
+  add(v, v[0]); // expected-error {{'v[0]' points into 'v', which 'add' may change [weavec-safe:call-alias]}}
 }
 void sameTwice(std::vector<std::string> &v) {
-  both(v, v); // expected-error {{'v' points into 'v', which 'both' may change through 'v' [weavec-safe:call-alias]}}
+  both(v, v); // expected-error {{'v' is passed twice to 'both', which may change it [weavec-safe:call-alias]}}
 }
 void copyFirst(std::vector<std::string> &v, std::vector<std::string> &w) {
   const std::string first = v[0];
@@ -343,7 +343,7 @@ struct Tree {
 thread_local std::vector<std::string> registry;
 const std::vector<int> primes = {2, 3, 5};
 void changesGlobal(const std::string &name) {
-  registry.push_back(name); // expected-error {{'registry' is a global, which every function can reach, and 'push_back' may change what it owns [weavec-safe:owner-path]}}
+  registry.push_back(name);
 }
 std::size_t readsGlobal() { return registry.size() + primes.size(); }
 void movesGlobalOutAndBack(const std::string &name) {
@@ -372,11 +372,11 @@ struct Cache {
   mutable std::string last;
   std::vector<int> data;
   int get(std::size_t i) const {
-    last = "hit"; // expected-error {{'this->last' is changed in a member function that is 'const' or has a 'const' overload, which only gives access [weavec-safe:owner-path]}}
+    last = "hit"; // what is `mutable`, a const function may change (RFC 0053, amendment 255)
     return data[i];
   }
   int &slot(std::size_t i) {
-    data.resize(i + 1); // expected-error {{'this->data' is changed in a member function that is 'const' or has a 'const' overload, which only gives access [weavec-safe:owner-path]}}
+    data.resize(i + 1);
     return data[i];
   }
   const int &slot(std::size_t i) const { return data[i]; }

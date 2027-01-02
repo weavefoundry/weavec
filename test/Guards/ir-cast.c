@@ -12,7 +12,7 @@ struct shape { int kind; };
 struct circle { struct shape base; double radius; };
 
 // CHECK-DAG: @[[CIRCLE:__weavec.layout.[0-9A-F]+]] = private constant { i64, i64, i64, i32, i32, [1 x { i64, i32, i32, i32, i32 }] } { i64 {{-?[0-9]+}}, i64 16, i64 sub {{.*}}, i32 1, i32 1, [1 x { i64, i32, i32, i32, i32 }] [{ i64, i32, i32, i32, i32 } { i64 {{-?[0-9]+}}, i32 0, i32 0, i32 1, i32 0 }] }
-// CHECK-DAG: @[[TYPE:__weavec.type[.0-9]*]] = private global { i64, i64, ptr, i64 } { i64 {{-?[0-9]+}}, i64 0, ptr @[[CIRCLE]], i64 0 }
+// CHECK-DAG: @[[TYPE:__weavec.type[.0-9]*]] = private global { i64, i64, ptr, i64, i64 } { i64 {{-?[0-9]+}}, i64 0, ptr @[[CIRCLE]], i64 0, i64 {{-?[0-9]+}} }
 
 // CHECK-LABEL: define {{.*}} @radius{{(.weavec.safe)?}}(
 // CHECK: %[[NULL:[0-9]+]] = icmp eq ptr %s, null

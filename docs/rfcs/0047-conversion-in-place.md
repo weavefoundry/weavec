@@ -1119,6 +1119,69 @@ building it and from what the gates found. They override the body.
     its pointer; and a C++ unit's classes' bounds, rule K and the agreement
     of declarations are checked in safe code only, so that a guarded unit
     keeps compiling whatever its classes say, as a C unit does.
+21. **`owner-path` follows the shared pointer, not how it was written (§5.2,
+    W).** The rule read the expression for a `->` or `*` on a named
+    `std::shared_ptr`, and missed `(*std::get_if<std::shared_ptr<List>>(
+    &v))->items`, `lists[0]->items`, a member of a range-`for`'s element
+    and an iterator's `second`. A borrow now remembers that it was taken
+    through a shared pointer: what a call returns by reference, pointer or
+    view was, when its argument reaches the result's type only through one.
+    A shared pointer the function made and has not given away
+    (`auto list = std::make_shared<List>()`, filled and then returned) is
+    still its only holder.
+22. **A member that locks itself (§5.2, W).** `env->names.add("a")`, where
+    `names` is of a class that locks its members (RFC 0046 §6), is a change
+    under a lock whatever reaches `env`: the rule asks of the member, or a
+    member it is in, what it asked of the whole object.
+23. **Arguments the callee takes as bytes (§3).** A pointer to a plain
+    struct (trivially copyable, no pointer, no `bool`) converts to a
+    pointer to another where it is an argument of a C library function whose
+    row says how many bytes are read or written there, or whose wrapper
+    reads the length: `bind`, `connect`, `accept`, `getsockname`. The call
+    compares the count with the object, so that nothing rests on the
+    parameter's type. The converted pointer is used nowhere else.
+24. **An aliased object that ends in place (§5).** RFC 0058 keeps a block from
+    being reused while a pointer to it is kept, but an object may end while its
+    block stays: an element that `pop_back` takes, what a `std::optional`
+    held, the object of a `std::make_shared` while a `std::weak_ptr` is left.
+    Its destructor released what its members owned and left the pointers there,
+    so that a node that still referred to it could release them again. In a
+    fast safe unit the destructor of an aliased class now zeroes the object
+    before it returns (`SafeUnit::clearedAtEnd`, `clearEnded` in
+    `lib/Frontend/GuardFast.cpp`), and a stale reference finds nothing there.
+    Zeroing does not help where another type follows in the same bytes: an
+    object that has one of an aliased class in a `std::variant` or a
+    `std::any`, by value, is `escape` where the alternative is taken
+    (`aliasedAlternative`). Hold it by a `std::unique_ptr`. That was the rule
+    for what an aliased class holds (§5.1); it now stands for where one is
+    held.
+25. **A lambda has one name (§1.4).** What the rules find of a function goes to
+    the guard passes by its symbol. Clang gives a lambda of a function that is
+    not inline no number, and its symbol then ends in one of the order in which
+    a mangler first met it: the code generator meets it where it is called, the
+    rules where it is written. Of two lambdas of a function with the same
+    parameters, one could have the bounds that the other declared: a false
+    `pointer-out-of-bounds` in the one, and in the other an access that nothing
+    compared. Each such lambda now has a number before any code is made
+    (`numberLambdas` in `SafeNames.cpp`), which both read.
+
+    The library's functions made for such a lambda (`std::sort` with one) are
+    this unit's alone, and were taken for code of the program that is not safe:
+    guarded, with no typed allocation, and marking (RFC 0058) every block whose
+    iterators they pass on. They are known by name too, and are the library's.
+    Tests `test/Guards/lambdas-apart.cpp`, `refs-sorted.cpp`.
+26. **Own until it is shared (§5.2, W).** A local that `std::make_shared` made
+    is the function's own until something else may hold it, on each path: `auto
+    scope = std::make_shared<Scope>(); scope->up = up; scope->names[key] =
+    value; return body.run(scope);` is accepted, where a use as anything but
+    `->`, `*` or `std::move` counted against every change in the function. A
+    copy, an argument, a capture, a reference or a `std::weak_ptr` shares it
+    from there on; so does a member function of a class that has
+    `shared_from_this()`, which had been missed. Test:
+    `test/Safe/cxx-shared-until.cpp`.
+27. **A survey records each ownership error.** Two errors of different kinds or
+    about different places at one statement were recorded as one, and `weavec
+    fix` saw the second only after it had fixed the first.
 
 ## Measured gates
 
@@ -1137,7 +1200,7 @@ the yaml-cpp agent's did not.
 
 | Gate | Result |
 | --- | --- |
-| G1 Tests | **Pass.** `test/Safe/cxx-bounds.cpp`, `cxx-aliased.cpp`, `cxx-string-borrow.cpp`, `cxx-casts.cpp`, `safe-file.cpp` (with `Inputs/safe-file.h`), `aliased-c.c`, and new cases in `cxx-borrows.cpp`, `cxx-expressions.cpp`, `cxx-thread-send.cpp`; `test/Guards/cxx-bounds.cpp` (the `pointer-out-of-bounds` lines, an entry from guarded code, a member-counted result, `argv`, in both builds), `ir-cxx-bounds.cpp`, `safe-ended-end.c`; `test/Driver/safe-survey.cpp` (the survey, ledger version 10, the audit's plan, version 6); `LibrarySpecTest.ClassRowsBoundPointers`. `ctest --preset dev` passes 50 of 50; the Linux container's `ci-release` (libstdc++, aarch64) 50 of 50. |
+| G1 Tests | **Pass.** `test/Safe/cxx-bounds.cpp`, `cxx-aliased.cpp`, `cxx-string-borrow.cpp`, `cxx-casts.cpp`, `safe-file.cpp` (with `Inputs/safe-file.h`), `aliased-structs.c`, and new cases in `cxx-borrows.cpp`, `cxx-expressions.cpp`, `cxx-thread-send.cpp`; `test/Guards/cxx-bounds.cpp` (the `pointer-out-of-bounds` lines, an entry from guarded code, a member-counted result, `argv`, in both builds), `ir-cxx-bounds.cpp`, `safe-ended-end.c`; `test/Driver/safe-survey.cpp` (the survey, ledger version 10, the audit's plan, version 6); `LibrarySpecTest.ClassRowsBoundPointers`. `ctest --preset dev` passes 50 of 50; the Linux container's `ci-release` (libstdc++, aarch64) 50 of 50. |
 | G2 The probes | **Part.** `slice.cpp` compiles with one annotation (`WEAVEC_ENDED_BY`) where it got six errors, and its accesses are compared with their bounds (an index past a four-byte bound inside a larger array stops). `shared-switch.cpp` stops the compile (`owner-path`). The forty agent-written spatial bugs were not written (amendment 16). |
 | G3 Conversions in place | **Pass.** **tinyxml2**: 416 of 444 functions safe (93.7%; the gate asks 70%), `xmltest` passes 517 of 517 in the checked and the fast build with no report, `tinyxml2.h`'s public declarations changed only by annotations; 3 rounds to a clean compile, +333 −215 lines; 3 classes aliased, 58 `NULL_TERMINATED`, 42 `NULL_TERMINATED_OR_NULL`, 6 `COUNTED_BY`, 22 `LIFETIMEBOUND`; 19 functions guarded (the memory pool, placement `new`, `const` getters that normalize in place, `va_start`, a `const_cast`, two clones a false `stale-borrow` stopped). **yaml-cpp**: 2,454 of 2,474 functions safe (99%; the gate asks 80%), its 1,008 tests pass in the checked and the fast build, `test/` and the CMake files untouched; 18 rounds (the library clean at round 12), +387 −134 lines, 73 files marked, 5 classes aliased (the node graph), 29 `COUNTED_BY`; 15 functions guarded (inserting `get`s with a `const` twin, lazy `const` state, the `void *` graph builder). Rejections the agents judged false: tinyxml2 about 10 (results taken to point into every argument before `LIFETIMEBOUND`; a clone taken as a borrow of its source), yaml-cpp 32 (8 the `const`-twin rule on inserting `get`s, 13 `void *` handles, 3 a list iterator across erasing another element, the rest single). Two gaps of the workflow: a header the plan calls ready can fail in a unit that instantiates its templates, or compiles it at another standard (yaml-cpp's `convert<std::string_view>` is compiled only under C++17); and the plan does not count globals' errors. |
 | G4 Against a rewrite | **Fail.** From the same start, the tinyxml2 conversion took 1,201 s, the Rust rewrite 1,145 s (2,824 lines of library, 2,118 of tests, all 517 checks ported and passing, 4 rounds): 1.05 times, where the gate asks at most 0.5. |

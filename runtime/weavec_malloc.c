@@ -108,7 +108,7 @@ static void *programs(const char *name, const void *own) {
 #else
   Dl_info mine;
   Dl_info where;
-  void *found = dlsym(RTLD_DEFAULT, name);
+  void *found = weavecRtProcessSymbol(name);
   if (found == NULL || found == own || dladdr(own, &mine) == 0 ||
       dladdr(found, &where) == 0 || where.dli_fbase == mine.dli_fbase ||
       (where.dli_fname != NULL && strstr(where.dli_fname, "/libc.so") != NULL))
@@ -156,12 +156,51 @@ void *__weavec_rt_calloc_typed(size_t count, size_t size,
   return weavecRtAllocTyped(bytes, WeavecRtFormMalloc, type);
 }
 
+static char *copyTyped(const char *s, size_t length,
+                       struct __weavec_rt_type *type) {
+  char *copy;
+  if (length == SIZE_MAX) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  copy = (char *)__weavec_rt_take(length + 1, type, WeavecRtFormMalloc);
+  if (copy != NULL) {
+    memcpy(copy, s, length);
+    copy[length] = '\0';
+  }
+  return copy;
+}
+
+char *__weavec_rt_strdup_typed(const char *s, struct __weavec_rt_type *type) {
+  return copyTyped(s, strlen(s), type);
+}
+
+char *__weavec_rt_strndup_typed(const char *s, size_t count,
+                                struct __weavec_rt_type *type) {
+  return copyTyped(s, strnlen(s, count), type);
+}
+
 void __weavec_rt_free_at(void *p, const struct __weavec_rt_site *site) {
   if (programFree != NULL && !arenaBlock(p))
     programFree(p);
   else
     weavecRtReleaseForm(p, WeavecRtFormMalloc, SIZE_MAX,
                         __builtin_return_address(0), site);
+}
+
+void __weavec_rt_free_sized_at(void *p, size_t size,
+                               const struct __weavec_rt_site *site) {
+  if (programFree != NULL && !arenaBlock(p))
+    programFree(p);
+  else
+    weavecRtReleaseForm(p, WeavecRtFormMalloc, size,
+                        __builtin_return_address(0), site);
+}
+
+void __weavec_rt_free_aligned_sized_at(void *p, size_t alignment, size_t size,
+                                       const struct __weavec_rt_site *site) {
+  (void)alignment;
+  __weavec_rt_free_sized_at(p, size, site);
 }
 
 void *__weavec_rt_realloc_at(void *p, size_t size,

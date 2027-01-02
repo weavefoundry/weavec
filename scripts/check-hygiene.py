@@ -42,6 +42,10 @@ Six checks, the rules of AGENTS.md that a script can hold the tree to:
                      WEAVEC_RT_REPLACEABLE, WEAVEC_RT_WEAK or WEAVEC_ASAN_API: a name on one side
                      only is a violation, and so is a missing list when such
                      declarations exist.
+  runtime-slow       each function the runtime defines with WEAVEC_RT_SLOW (the
+                     `preserve_all` entry points, which Apple's Clang does not
+                     compile right when they need many registers) only calls
+                     one other: a single statement that makes no choice.
   table-row          the table has a row for every function, and a global row
                      for every global, through which a pointer crosses that
                      ISO C's and POSIX's headers declare on this platform (RFC
@@ -147,6 +151,7 @@ CHECKS = (
     ("runtime-include", "a WeaveC header other than weavec_rt.h included by runtime/"),
     ("runtime-entry", "a runtime entry point the passes name that runtime/weavec_rt.h does not declare"),
     ("runtime-export", "runtime/weavec_rt.exports and the runtime's WEAVEC_RT_API declarations differ"),
+    ("runtime-slow", "a WEAVEC_RT_SLOW function of the runtime that does more than call another"),
     ("table-row", "a function or global of the platform's C headers through which a pointer crosses, with no row"),
 )
 
@@ -692,6 +697,24 @@ def check_runtime_exports(tree: Tree, result: Result) -> None:
             result.add("runtime-export", path, line, f"{name} is exported but not listed in {RUNTIME_EXPORTS}")
 
 
+_SLOW = re.compile(r"(?<![A-Za-z0-9_])WEAVEC_RT_SLOW\b[^;{}]*\{(.*?)\n\}", re.DOTALL)
+_CHOICE = re.compile(r"\b(?:if|for|while|do|switch|goto)\b|\?|&&|\|\|")
+
+
+def check_runtime_slow(tree: Tree, result: Result) -> None:
+    for file in tree.files(RUNTIME_DIRS, (RUNTIME_TESTS,)):
+        if not file.path.endswith(".c"):
+            continue
+        code = file.lexed.bare
+        for match in _SLOW.finditer(code):
+            body = match.group(1)
+            if body.count(";") > 1 or _CHOICE.search(body):
+                name = _RUNTIME_NAME.search(match.group(0))
+                result.add("runtime-slow", file.path, line_at(code, match.start()),
+                           f"{name.group(0) if name else 'a WEAVEC_RT_SLOW function'} does more than call another: "
+                           "move what it does to a noinline function")
+
+
 # ---------------------------------------------------------------------------
 # The line counts (no limit: RFC 0050 amendment 12)
 # ---------------------------------------------------------------------------
@@ -736,7 +759,8 @@ def check_table_rows(tree: Tree, result: Result) -> None:
 
 
 CHECK_FUNCTIONS = (check_library_name_tests, check_corpus_words, check_core_includes, check_runtime_includes,
-                   check_runtime_entries, check_runtime_exports, check_table_rows, count_library_lines,
+                   check_runtime_entries, check_runtime_exports, check_runtime_slow,
+                   check_table_rows, count_library_lines,
                    count_runtime_lines)
 
 

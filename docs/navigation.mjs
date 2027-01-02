@@ -38,6 +38,7 @@ export const sections = [
         page('Bounds', 'guides/safe-c/bounds'),
         page('Ownership', 'guides/safe-c/ownership'),
         page('Values of several types', 'guides/safe-c/variants'),
+        page('Threads in C', 'guides/safe-c/threads'),
         page('Convert existing C', 'guides/convert-c'),
       ]),
       group('Write Safe C++', [
@@ -45,6 +46,7 @@ export const sections = [
         page('Borrows and lifetimes', 'guides/safe-cxx/borrows'),
         page('Patterns', 'guides/safe-cxx/patterns'),
         page('Threads', 'guides/safe-cxx/threads'),
+        page('Coroutines', 'guides/safe-cxx/coroutines'),
         page('Convert existing C++', 'guides/convert-cxx'),
       ]),
       group('Both languages', [
@@ -62,7 +64,8 @@ export const sections = [
     items: [
       page('Overview', 'reference'),
       group('Tools', [
-        page('Command line', 'reference/cli'),
+        page('weavec', 'reference/weavec'),
+        page('Compiler options', 'reference/cli'),
         page('Reports', 'reference/reports'),
         page('Runtime settings', 'reference/runtime'),
         page('Ledger and audit', 'reference/ledger'),

@@ -3,6 +3,8 @@
 // RUN: %weavec_cxx -std=c++20 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 struct Impl {
   int count = 0;
@@ -28,4 +30,20 @@ public:
 int throughConstLocal(const std::unique_ptr<Impl> &p) {
   p->count = 1; // expected-error {{'p' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
   return p->count;
+}
+// What the library stores as a pointer to `const` is only read (RFC 0046,
+// amendment 44).
+struct Keeper {
+  Keeper(Impl *kept, int);
+};
+int stored(const std::vector<std::unique_ptr<Impl>> &all) {
+  std::vector<std::pair<const Impl *, int>> read;
+  std::vector<std::pair<Impl *, int>> written;
+  std::vector<Keeper> keepers;
+  for (const auto &each : all) {
+    read.emplace_back(each.get(), 1);
+    written.emplace_back(each.get(), 1); // expected-error {{'each' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
+    keepers.emplace_back(each.get(), 1); // expected-error {{'each' is 'const' here, and what it points to is written [weavec-safe:owner-path]}}
+  }
+  return read.empty() ? 0 : read.back().first->count;
 }

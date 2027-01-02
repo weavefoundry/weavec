@@ -62,7 +62,7 @@ $ weavec-cc pack.o -lz -o pack
 pack.o: error: 'compress' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
 pack.c:11:7: note: called here, in 'main'
 pack.c:11:7: note: say what it does with what it is given: 'WEAVEC_FOREIGN int compress(Bytef *WEAVEC_COUNTED_BY(*destLen) dest, uLongf *destLen, const Bytef *WEAVEC_COUNTED_BY(sourceLen) source, uLong sourceLen);'; or compile its library with weavec-cc; or call it from a function that is not safe
-note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+note: 'weavec explain foreign-call' explains this rule
 ```
 
 The error proposes a contract, guessed from the names and types. Check it against the library's documentation. This one is right, so put it in a header of your own, after zlib's:
@@ -224,7 +224,7 @@ WEAVEC_FOREIGN extern const char *WEAVEC_NULL_TERMINATED library_version;
 
 ## Functions with variable arguments
 
-A function that takes a format, and is declared with a `format` attribute, is checked as `printf` is. Integers can go through `...` anywhere. A _pointer_ through `...` with no format, as in most uses of `ioctl`, cannot be described by a contract. Make that call in a small `WEAVEC_GUARDED` function.
+A function that takes a format, and is declared with a `format` attribute, is checked as `printf` is. Integers can go through `...` anywhere. A _pointer_ through `...` with no format cannot be described by a contract of yours. For `ioctl` and `fcntl`, WeaveC knows the common requests, such as `ioctl(fd, TIOCGWINSZ, &size)`, `FIONREAD` and `F_SETLK`. Make any other such call in a small `WEAVEC_GUARDED` function.
 
 ## Use contracts without editing code
 

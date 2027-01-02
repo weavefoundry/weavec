@@ -2,10 +2,11 @@
 // the program's argument is the program's however the template writes it. A
 // `std::optional<T *>` keeps a pointer the program gave it (libc++ writes
 // the member `remove_cv_t<value_type>`), which is no owner's link: assigning
-// it marks.
+// it marks: the block is not reused, and the shadow says that it is dead
+// where the optional is read (RFC 0056 amendment 74).
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe %s -o %t
-// RUN: %t | FileCheck %s
+// RUN: not --crash %t 2>&1 | FileCheck %s
 #include <weavec.h>
 #include <cstdio>
 #include <memory>
@@ -48,7 +49,8 @@ WEAVEC_GUARDED int main() {
   remember(cache, owner.node.get());
   remember(cache, owner.node.get()); // (Engaged: the pointer is assigned.)
   replace(owner, 77);
-  // CHECK: value 0 77
+  // CHECK: weavec: heap-use-after-free at {{.*}}refs-optional.cpp:
+  // CHECK-NOT: value {{[0-9]}}
   std::printf("value %ld %ld\n", value(cache), owner.node->value);
   return 0;
 }

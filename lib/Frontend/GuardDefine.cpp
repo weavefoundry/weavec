@@ -20,6 +20,10 @@
 //   - `llvm.memcpy` and `llvm.memcpy.inline` (an assignment of a struct, a
 //     copy Clang emits) are a move: an object assigned to one it overlaps is
 //     copied as it was;
+//   - an access through a null pointer is one of the lowest page, which
+//     faults (`null_pointer_is_valid`), and nothing says that a reference is
+//     not null: LLVM would otherwise read any value where a pointer is
+//     known to be null, and go on;
 //   - the function and its loops lose `mustprogress`;
 //   - a division or remainder whose divisor may be zero stops
 //     (`division-by-zero`), and a signed one of the least value by -1
@@ -42,9 +46,10 @@
 //     block to any value. A read loads the block's bytes, which are the
 //     runtime's zeroes (or what a program's own allocator gave).
 //
-// A unit compiled with -fweavec-safe gets the first, third and sixth from
-// its options too (Driver.cpp), so that the library code it instantiates
-// is defined as well; this pass is what makes a WEAVEC_SAFE function of any
+// A unit compiled with -fweavec-safe gets the wrapping arithmetic, the
+// conversions and the loops from its options too (Driver.cpp), and the null
+// pointers in every function, so that the library code it instantiates is
+// defined as well; this pass is what makes a WEAVEC_SAFE function of any
 // unit defined in its own code. No guard is removed here, so verify mode
 // has nothing to monitor.
 //
@@ -54,6 +59,7 @@
 
 #include "llvm/Analysis/MemoryBuiltins.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -357,6 +363,79 @@ static void zeroLarge(const ModuleContext &module, llvm::Function &function) {
   }
 }
 
+/// RFC 0067 §6: before a thread is started, the runtime is told so, and with
+/// which object that it borrows; and after, whether it was started.
+static void lendToThreads(ModuleContext &module, llvm::Function &function) {
+  if (!module.options.safe->startsThreads)
+    return;
+  struct Start {
+    llvm::CallInst *call = nullptr;
+    llvm::Value *object = nullptr;
+    llvm::Value *handle = nullptr;
+  };
+  std::vector<Start> starts;
+  std::vector<std::pair<llvm::CallInst *, llvm::Value *>> joins;
+  for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    auto *call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+    const llvm::Function *callee =
+        call == nullptr ? nullptr : call->getCalledFunction();
+    if (callee == nullptr || !callee->isDeclaration() ||
+        !call->getType()->isIntegerTy())
+      continue;
+    const std::optional<core::LibraryMatch> row =
+        libraryRow(module, libraryName(callee->getName()), call->arg_size());
+    if (row && row->entry != nullptr && row->entry->thread &&
+        row->entry->thread->does == core::LibThread::Does::Joins &&
+        row->entry->thread->argument < call->arg_size())
+      joins.emplace_back(call,
+                         call->getArgOperand(row->entry->thread->argument));
+    if (!row || row->entry == nullptr || !row->entry->spawn ||
+        row->entry->spawn->function >= call->arg_size() ||
+        row->entry->spawn->handle >= call->arg_size() ||
+        row->entry->spawn->argument >= call->arg_size())
+      continue;
+    const llvm::Value *runs =
+        call->getArgOperand(row->entry->spawn->function)->stripPointerCasts();
+    const bool borrows =
+        llvm::isa<llvm::Function>(runs) &&
+        module.options.safe->threadBorrows.contains(runs->getName());
+    starts.push_back(
+        {.call = call,
+         .object = borrows ? call->getArgOperand(row->entry->spawn->argument)
+                           : llvm::ConstantPointerNull::get(module.ptr),
+         .handle = call->getArgOperand(row->entry->spawn->handle)});
+  }
+  llvm::Type *none = llvm::Type::getVoidTy(module.context);
+  llvm::Type *word = module.layout.getIntPtrType(module.context);
+  // (Whether the call did it, and the thread's handle.)
+  const auto tell = [&](const char *entry, llvm::CallInst &call,
+                        const auto &handleOf) {
+    llvm::IRBuilder<> after(call.getNextNode());
+    after.SetCurrentDebugLocation(call.getDebugLoc());
+    llvm::Value *handle = handleOf(after);
+    after.CreateCall(
+        module.module.getOrInsertFunction(entry, none, module.i32, word),
+        {after.CreateSExtOrTrunc(&call, module.i32),
+         handle->getType()->isPointerTy()
+             ? after.CreatePtrToInt(handle, word)
+             : after.CreateZExtOrTrunc(handle, word)});
+  };
+  for (const auto &[call, handle] : joins)
+    if (handle->getType()->isIntOrPtrTy())
+      tell("__weavec_rt_joined", *call,
+           [&](llvm::IRBuilder<> &) -> llvm::Value * { return handle; });
+  for (const auto &[call, object, handle] : starts) {
+    llvm::IRBuilder<> before(call);
+    before.CreateCall(
+        module.module.getOrInsertFunction("__weavec_rt_lend", none, module.ptr),
+        {object});
+    tell("__weavec_rt_lent", *call,
+         [&](llvm::IRBuilder<> &after) -> llvm::Value * {
+           return after.CreateLoad(word, handle);
+         });
+  }
+}
+
 void defineSafe(ModuleContext &module, llvm::Function &function) {
   LedgerDefined local;
   LedgerDefined &counts =
@@ -457,10 +536,44 @@ void defineSafe(ModuleContext &module, llvm::Function &function) {
     defineUnreachable(module, *end, counts);
   for (llvm::BinaryOperator *divide : divisions)
     defineDivision(module, *divide, counts);
+  lendToThreads(module, function);
   if (!module.options.safe->cxx)
     defineReturnsC(module, function, counts);
   if (!module.options.safe->defined)
     zeroLarge(module, function);
+}
+
+/// Drops what says that a pointer is not null from `code`'s parameters and
+/// result (a function's or a call's).
+template <typename Code>
+static void forgetNonNull(Code &code) {
+  code.removeRetAttr(llvm::Attribute::NonNull);
+  for (unsigned i = 0; i < code.arg_size(); ++i)
+    code.removeParamAttr(i, llvm::Attribute::NonNull);
+}
+
+void defineNull(const ModuleContext &module, llvm::Module &ir) {
+  const SafeUnit *safe = module.options.safe.get();
+  if (safe == nullptr)
+    return;
+  for (llvm::Function &function : ir) {
+    if (function.isDeclaration() ||
+        (!safe->defined && !definesSafe(module, function)))
+      continue;
+    function.addFnAttr(llvm::Attribute::NullPointerIsValid);
+    forgetNonNull(function);
+    for (llvm::BasicBlock &block : function)
+      for (llvm::Instruction &instruction : block) {
+        if (auto *load = llvm::dyn_cast<llvm::LoadInst>(&instruction)) {
+          load->setMetadata(llvm::LLVMContext::MD_nonnull, nullptr);
+        } else if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction)) {
+          forgetNonNull(*call);
+          if (llvm::Function *callee = call->getCalledFunction();
+              callee != nullptr && !callee->isIntrinsic())
+            forgetNonNull(*callee);
+        }
+      }
+  }
 }
 
 /// The allocation kind LLVM's inference of the library's attributes
@@ -519,6 +632,61 @@ unknownKind(const llvm::CallBase &call, const llvm::TargetLibraryInfo &info,
   if ((kind & Families) == 0)
     kind |= static_cast<std::uint64_t>(llvm::AllocFnKind::Alloc);
   return kind;
+}
+
+/// What is done with `local`, or a constant offset into it, if it holds only
+/// zeros: it is filled with them, copied from and loaded.
+static bool holdsZeros(llvm::Value &local,
+                       llvm::SmallVectorImpl<llvm::Instruction *> &uses) {
+  constexpr std::size_t Most = 64;
+  for (const llvm::Use &use : local.uses()) {
+    auto *user = llvm::cast<llvm::Instruction>(use.getUser());
+    if (uses.size() >= Most)
+      return false;
+    if (auto *offset = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
+      if (!offset->hasAllConstantIndices() || !holdsZeros(*offset, uses))
+        return false;
+    } else if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(user)) {
+      if (!load->isSimple())
+        return false;
+    } else if (const auto *fill = llvm::dyn_cast<llvm::MemSetInst>(user)) {
+      const auto *byte = llvm::dyn_cast<llvm::ConstantInt>(fill->getValue());
+      if (fill->isVolatile() || byte == nullptr || !byte->isZero())
+        return false;
+    } else if (const auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(user)) {
+      if (copy->isVolatile() || &use != &copy->getRawSourceUse())
+        return false;
+    } else if (!user->isLifetimeStartOrEnd()) {
+      return false;
+    }
+    uses.push_back(user);
+  }
+  return true;
+}
+
+void dropZeroLocals(llvm::Function &function) {
+  std::vector<llvm::AllocaInst *> locals;
+  for (llvm::Instruction &instruction : function.getEntryBlock())
+    if (auto *local = llvm::dyn_cast<llvm::AllocaInst>(&instruction))
+      locals.push_back(local);
+  for (llvm::AllocaInst *local : locals) {
+    llvm::SmallVector<llvm::Instruction *, 8> uses;
+    if (local->use_empty() || !holdsZeros(*local, uses))
+      continue;
+    for (llvm::Instruction *use : uses) {
+      if (auto *load = llvm::dyn_cast<llvm::LoadInst>(use)) {
+        load->replaceAllUsesWith(llvm::Constant::getNullValue(load->getType()));
+      } else if (auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(use)) {
+        llvm::IRBuilder<> builder(copy);
+        builder.CreateMemSet(copy->getRawDest(), builder.getInt8(0),
+                             copy->getLength(), copy->getDestAlign());
+      }
+    }
+    // (An offset comes after what is done with it.)
+    for (llvm::Instruction *use : uses)
+      use->eraseFromParent();
+    local->eraseFromParent();
+  }
 }
 
 void defineAllocations(ModuleContext &module, llvm::Module &ir) {

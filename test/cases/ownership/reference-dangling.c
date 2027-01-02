@@ -9,13 +9,14 @@
 struct item { int v; };
 struct cache { struct item *last; };
 
-__attribute__((noinline)) void remember(struct cache *c) {
-  struct item *it = calloc(1, sizeof *it);
-  if (it == NULL)
-    return;
-  it->v = 6;
+// (Where the compiler sees the release and the reference that is left, it
+// says so: `escape`, RFC 0043 amendment 223. Here each is in a function of
+// its own.)
+__attribute__((noinline)) void drop(struct item *WEAVEC_OWNED it) { free(it); }
+
+__attribute__((noinline)) void keep(struct cache *c,
+                                    struct item *WEAVEC_ESCAPES it) {
   c->last = it;
-  free(it);
 }
 
 __attribute__((noinline)) int recall(const struct cache *c) {
@@ -24,6 +25,11 @@ __attribute__((noinline)) int recall(const struct cache *c) {
 
 WEAVEC_GUARDED int main(void) {
   struct cache c = {0};
-  remember(&c);
+  struct item *it = calloc(1, sizeof *it);
+  if (it == NULL)
+    return 1;
+  it->v = 6;
+  keep(&c, it);
+  drop(it);
   return recall(&c);
 }

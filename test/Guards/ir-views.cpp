@@ -3,7 +3,7 @@
 // std::span, `front`, `substr` and the element of a range-based `for` over
 // a container, an array or a view read no shadow: the library's comparison
 // is the check (§2.1, §2.4). An iterator held in a variable keeps its guard
-// (§2.4); a unit whose library does not check (here libc++'s hardening set
+// (§2.4) unless a comparison shows that it is at an element (RFC 0074); a unit whose library does not check (here libc++'s hardening set
 // to `none`) trusts nothing (§2.5); verify mode keeps every trusted access
 // as a monitor (§4).
 // RUN: %weavec_cxx -std=c++20 -O2 -fweavec-safe -S -emit-llvm %s -o - | FileCheck %s
@@ -67,7 +67,7 @@ long looped(const std::vector<long> &values, std::string_view text,
 // CHECK: __weavec_rt_shadow
 long stepped(const std::vector<long> &values) {
   long total = 0;
-  for (auto at = values.begin(); at != values.end(); ++at)
+  for (auto at = values.begin(); at < values.end(); at += 2)
     total += *at;
   return total;
 }

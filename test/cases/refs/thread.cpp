@@ -16,19 +16,27 @@ struct Slot {
   Entry *entry = nullptr;
 };
 
+struct Holder {
+  Slot *slot = nullptr;
+};
+
 __attribute__((noinline)) long valueOf(const Slot &slot) { return slot.entry->value; }
 
 int main() {
-  Slot slot;
+  // (Behind a pointer in memory: what the thread stores in a local, or in
+  // what one owns or points to, the rules follow.)
+  auto slot = std::make_unique<Slot>();
+  auto holder = std::make_unique<Holder>();
+  holder->slot = slot.get();
   auto first = std::make_unique<Entry>();
   first->value = 3;
   Entry *given = first.get();
-  std::thread worker([&slot, given] { slot.entry = given; });
+  std::thread worker([&holder, given] { holder->slot->entry = given; });
   worker.join();
   first.reset();
   auto second = std::make_unique<Entry>();
   second->value = 77;
-  const long seen = valueOf(slot);
+  const long seen = valueOf(*slot);
   std::printf("%ld\n", seen);
   if (seen != 0 || second->value != 77)
     std::abort();

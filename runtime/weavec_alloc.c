@@ -181,6 +181,8 @@ typedef struct ThreadCache {
   uint32_t *held;
   PoolSlot *poolSlots;
   unsigned entriesOn;
+  /* The highest pool it has used: those above it are as they were mapped. */
+  unsigned usedPools;
   /* Its block of the entries' reservation, + 1 (0: none). */
   unsigned entryBlock;
   struct ThreadCache *next;
@@ -207,6 +209,9 @@ typedef struct ThreadCache {
   uintptr_t stackLow;
   uintptr_t stackHigh;
   unsigned thread;
+  /* RFC 0065 section 3: how many `__lsan_disable` the thread is in. (Not a
+   * thread-local variable: Darwin allocates those at their first use.) */
+  unsigned staying;
 } ThreadCache;
 
 /* A thread whose cache has gone (its key's destructor ran) uses none. */
@@ -289,7 +294,21 @@ typedef struct {
   uint32_t released;
   /* RFC 0054 section 1.2: its type's index + 1 (0: none). */
   uint32_t type;
+  /* RFC 0036 amendment 12: what the program mapped and unmapped. */
+  int mapping;
+  /* RFC 0035 amendment 19: the program poisoned bytes of it. */
+  int poisoned;
 } HugeBlock;
+
+/* What a released huge block counts for in the quarantine: its size. One that
+ * was a mapping holds address space alone, and is counted for less. */
+static size_t heldFor(const HugeBlock *block) {
+  enum { MappingShare = 16, LeastShare = 16384 };
+  if (!block->mapping)
+    return block->size;
+  return block->size / MappingShare > LeastShare ? block->size / MappingShare
+                                                 : LeastShare;
+}
 
 static WeavecRtLock initLock;
 static WeavecRtLock hugeLock;
@@ -394,8 +413,10 @@ static inline uint32_t *slotWords(unsigned region) {
 static uint32_t *allocStacks;
 static uint32_t *releaseRecords;
 /* RFC 0045 section 3: each slot's pool + 1, parallel to the slot words; 0
- * for a slot no typed allocation holds. */
+ * for a slot no typed allocation holds. RFC 0068 section 1: with PoolWaits, if
+ * a slot of the pool goes through the quarantine whenever it is released. */
 static uint32_t *slotPools;
+#define PoolWaits 0x80000000U
 /* RFC 0054 section 1.2: each slot's type, its index + 1 in the table of
  * types (weavec_types.c); 0 for a slot whose object has no record of its
  * type. A slot made live again by an allocation that names no type loses
@@ -736,6 +757,9 @@ static int reserve(unsigned shift) {
   dumpable(map, total, 0);
   /* The sweep scans the arena's live slots, not the reservation. */
   weavecRtInternal((uintptr_t)map, (uintptr_t)map + total);
+  /* (`base` is the address of the first slot, and no pointer to it.) */
+  weavecRtInternal((uintptr_t)&__weavec_rt_heap,
+                   (uintptr_t)&__weavec_rt_heap + sizeof __weavec_rt_heap);
   /* Regions start at multiples of their size, so that the slots of a
    * power-of-two class are aligned to it. */
   start = ((uintptr_t)map + WeavecRtShadowGranule + align - 1) & ~(align - 1);
@@ -809,6 +833,8 @@ static int reserve(unsigned shift) {
   return 1;
 }
 
+int weavecRtUnrecorded;
+
 int weavecRtInitialize(void) {
   static int tried; /* once: a failed reservation is not tried again */
   int ok;
@@ -854,6 +880,8 @@ int weavecRtInitialize(void) {
 #endif
     }
   }
+  if (!ok || !weavecRtShadowReady())
+    __atomic_store_n(&weavecRtUnrecorded, 1, __ATOMIC_RELAXED);
   weavecRtUnlock(&initLock);
   return ok;
 }
@@ -1138,21 +1166,28 @@ static inline ThreadCache *threadCache(void) {
   return cache == CacheGone ? NULL : makeCache();
 }
 
+static struct weavecRtKept keptCaches;
+
+/* Gives back a cache whose slots were flushed, zeroed for the next thread. */
+static void dropMaps(ThreadCache *cache) {
+  giveEntries(cache);
+  memset(cache, 0, sizeof *cache);
+  weavecRtUnmapKept(&keptCaches, cache, sizeof *cache);
+}
+
 /* A new cache for the calling thread. */
 static __attribute__((noinline)) ThreadCache *makeCache(void) {
   ThreadCache *cache;
   unsigned c;
-  cache = (ThreadCache *)mmap(NULL, sizeof(ThreadCache), PROT_READ | PROT_WRITE,
-                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if ((void *)cache == MAP_FAILED)
+  cache = (ThreadCache *)weavecRtMapKept(&keptCaches, sizeof(ThreadCache));
+  if (cache == NULL)
     return NULL;
   for (c = 0; c < cachedClasses; ++c)
     cache->alloc[c].limit = cache->release[c].limit = cacheLimit(c);
   takeEntries(cache);
   if (setCacheValue(cache) != 0) {
     (void)setCacheValue(NULL);
-    giveEntries(cache);
-    (void)munmap(cache, sizeof(ThreadCache));
+    dropMaps(cache);
     return NULL;
   }
   take(&cacheListLock);
@@ -1279,8 +1314,7 @@ static void dropCache(void *value) {
       *at = cache->next;
   }
   give(&cacheListLock);
-  giveEntries(cache);
-  (void)munmap(cache, sizeof(ThreadCache));
+  dropMaps(cache);
 }
 
 void weavecRtFlushThread(void) {
@@ -1492,6 +1526,52 @@ static long hugeIndex(uintptr_t address) {
   return (long)low - 1;
 }
 
+/* The huge block that the program poisoned bytes of last, and no other was
+ * added since (`weavecRtPoisonsIn`). */
+static uintptr_t lastPoisoned;
+
+/* Room for one more huge block in the list. The lock is held. */
+static int growHuge(void) {
+  const size_t capacity = hugeCapacity != 0 ? hugeCapacity * 2 : 256;
+  HugeBlock *grown;
+  if (hugeCount < hugeCapacity)
+    return 1;
+  grown = (HugeBlock *)mmap(NULL, capacity * sizeof(HugeBlock),
+                            PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if ((void *)grown == MAP_FAILED)
+    return 0;
+  if (hugeCount != 0)
+    memcpy(grown, hugeBlocks, hugeCount * sizeof(HugeBlock));
+  weavecRtInternal((uintptr_t)grown,
+                   (uintptr_t)grown + capacity * sizeof(HugeBlock));
+  if (hugeBlocks != NULL) {
+    weavecRtInternalDrop((uintptr_t)hugeBlocks);
+    (void)munmap(hugeBlocks, hugeCapacity * sizeof(HugeBlock));
+  }
+  hugeBlocks = grown;
+  hugeCapacity = capacity;
+  return 1;
+}
+
+/* A new entry of the list, which has room, for the pages at `map`. The lock is
+ * held. */
+static size_t addHuge(uintptr_t map, size_t mapBytes) {
+  const size_t at = (size_t)(hugeIndex(map) + 1);
+  memmove(&hugeBlocks[at + 1], &hugeBlocks[at],
+          (hugeCount - at) * sizeof(HugeBlock));
+  memset(&hugeBlocks[at], 0, sizeof(HugeBlock));
+  __atomic_store_n(&lastPoisoned, 0, __ATOMIC_RELEASE);
+  hugeBlocks[at].map = map;
+  hugeBlocks[at].mapBytes = mapBytes;
+  ++hugeCount;
+  if (map < __atomic_load_n(&hugeLow, __ATOMIC_RELAXED))
+    __atomic_store_n(&hugeLow, map, __ATOMIC_RELAXED);
+  if (map + mapBytes > __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
+    __atomic_store_n(&hugeHigh, map + mapBytes, __ATOMIC_RELAXED);
+  return at;
+}
+
 static void *hugeAlloc(size_t size, size_t alignment, unsigned form,
                        uint32_t stack) {
   const size_t page = pageBytes;
@@ -1526,48 +1606,18 @@ static void *hugeAlloc(size_t size, size_t alignment, unsigned form,
   (void)mprotect((void *)(base + bytes), page, PROT_NONE);
 
   take(&hugeLock);
-  if (hugeCount == hugeCapacity) {
-    const size_t capacity = hugeCapacity != 0 ? hugeCapacity * 2 : 256;
-    HugeBlock *grown =
-        (HugeBlock *)mmap(NULL, capacity * sizeof(HugeBlock),
-                          PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
-                          -1, 0);
-    if ((void *)grown == MAP_FAILED) {
-      give(&hugeLock);
-      (void)munmap((void *)map, mapBytes);
-      errno = ENOMEM;
-      return NULL;
-    }
-    if (hugeCount != 0)
-      memcpy(grown, hugeBlocks, hugeCount * sizeof(HugeBlock));
-    weavecRtInternal((uintptr_t)grown,
-                     (uintptr_t)grown + capacity * sizeof(HugeBlock));
-    if (hugeBlocks != NULL) {
-      weavecRtInternalDrop((uintptr_t)hugeBlocks);
-      (void)munmap(hugeBlocks, hugeCapacity * sizeof(HugeBlock));
-    }
-    hugeBlocks = grown;
-    hugeCapacity = capacity;
+  if (!growHuge()) {
+    give(&hugeLock);
+    (void)munmap((void *)map, mapBytes);
+    errno = ENOMEM;
+    return NULL;
   }
-  at = (size_t)(hugeIndex(map) + 1);
-  memmove(&hugeBlocks[at + 1], &hugeBlocks[at],
-          (hugeCount - at) * sizeof(HugeBlock));
+  at = addHuge(map, mapBytes);
   hugeBlocks[at].base = base;
   hugeBlocks[at].size = size;
-  hugeBlocks[at].map = map;
-  hugeBlocks[at].mapBytes = mapBytes;
-  hugeBlocks[at].dead = 0;
-  hugeBlocks[at].marked = 0;
   hugeBlocks[at].form = form;
   hugeBlocks[at].allocated = stack;
-  hugeBlocks[at].released = 0;
-  hugeBlocks[at].type = 0;
-  ++hugeCount;
   shadowLive(base, size, bytes);
-  if (map < __atomic_load_n(&hugeLow, __ATOMIC_RELAXED))
-    __atomic_store_n(&hugeLow, map, __ATOMIC_RELAXED);
-  if (map + mapBytes > __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
-    __atomic_store_n(&hugeHigh, map + mapBytes, __ATOMIC_RELAXED);
   give(&hugeLock);
   return (void *)base;
 }
@@ -1594,9 +1644,10 @@ static int hugeFind(uintptr_t address, HugeBlock *out) {
 }
 
 /* Releases the live huge block at `address`, by `form` with `bytes`
- * (SIZE_MAX: unsized); false when there is none. */
+ * (SIZE_MAX: unsized), called from `caller`; false when there is none. */
 static int hugeFree(uintptr_t address, unsigned form, size_t bytes,
-                    uint32_t stack, const struct __weavec_rt_site *site) {
+                    const void *caller, uint32_t stack,
+                    const struct __weavec_rt_site *site) {
   long index;
   int ok = 0;
   if (!maybeHuge(address))
@@ -1614,6 +1665,8 @@ static int hugeFree(uintptr_t address, unsigned form, size_t bytes,
           block->form,              block->form != form ? SIZE_MAX : bytes,
           site};
       give(&hugeLock);
+      if (weavecRtCallerForm(form, caller) == WeavecRtFormAny)
+        return hugeFree(address, WeavecRtFormAny, SIZE_MAX, NULL, stack, site);
       weavecRtFailRelease(&bad);
     }
     block->dead = ++hugeReleases;
@@ -1635,7 +1688,7 @@ static int hugeFree(uintptr_t address, unsigned form, size_t bytes,
                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     ok = 1;
     ++hugeDeadCount;
-    (void)__atomic_add_fetch(&hugeDeadBytes, block->size, __ATOMIC_RELAXED);
+    (void)__atomic_add_fetch(&hugeDeadBytes, heldFor(block), __ATOMIC_RELAXED);
   }
   give(&hugeLock);
   return ok;
@@ -1875,7 +1928,13 @@ const unsigned long long *weavecRtReferencedByType(void) {
  * findings are reported once per holder type and offset after the sweep
  * (weavecRtReportWatched), when the threads run again. A word on a stack or
  * in a register may be a borrow or a dead value, and is not one. */
-enum { WatchedMark = 2, WatchedSites = 1u << 12, Findings = 64 };
+/* Amendment 23: OwnedMark, which a verify unit of C leaves for a block it
+ * gives an owner and nothing else marked, is no reference; the block is then
+ * watched as WatchedOwnedMark, and an element of an array of pointers that
+ * points to it is the owner. (An array's type does not say what its elements
+ * are; a member's does.) */
+enum { WatchedMark = 2, WatchedOwnedMark = 3, OwnedMark = 4 };
+enum { WatchedSites = 1u << 12, Findings = 64 };
 struct Watched {
   uintptr_t base;
   const struct __weavec_rt_site *site;
@@ -1893,10 +1952,19 @@ struct Finding {
 static struct Finding findings[Findings];
 static unsigned findingCount;
 
-static void watch(SlotRef ref, const struct __weavec_rt_site *site) {
+/* Whether only owners were given the block at `base`; its mark is cleared. */
+static int onlyOwned(uintptr_t base) {
+  if (!weavecRtTestsReleased || __weavec_rt_heap.marks == 0 ||
+      *marksOf(base) != OwnedMark)
+    return 0;
+  *marksOf(base) = 0;
+  return 1;
+}
+
+static void watch(SlotRef ref, int owned, const struct __weavec_rt_site *site) {
   if (__weavec_rt_heap.marks == 0)
     return;
-  *marksOf(ref.base) = WatchedMark;
+  *marksOf(ref.base) = owned ? WatchedOwnedMark : WatchedMark;
   if (watchedSites == NULL)
     watchedSites = (struct Watched *)mapInternal(WatchedSites *
                                                  sizeof(struct Watched));
@@ -1928,7 +1996,8 @@ static __attribute__((noinline)) void noteWatched(SlotRef target,
                                                   uintptr_t holder) {
   const struct __weavec_rt_layout *type = NULL;
   uint64_t offset = 0;
-  if (*marksOf(target.base) != WatchedMark)
+  const unsigned char mark = *marksOf(target.base);
+  if (mark != WatchedMark && mark != WatchedOwnedMark)
     return;
   if (inArena(holder)) {
     const SlotRef ref = slotOf(holder);
@@ -1946,7 +2015,8 @@ static __attribute__((noinline)) void noteWatched(SlotRef target,
                                                global->layout);
     offset = holder - global->address;
   }
-  if (type == NULL || !referenceAt(type, offset))
+  if (type == NULL || !referenceAt(type, offset) ||
+      (mark == WatchedOwnedMark && type->count == 0))
     return;
   {
     const unsigned i = __atomic_fetch_add(&findingCount, 1, __ATOMIC_RELAXED);
@@ -2006,9 +2076,99 @@ void weavecRtReportWatched(void) {
   }
 }
 
+/* RFC 0062 section 4. (Zero in a process with one image before its first
+ * constructor.) */
+struct __weavec_rt_local weavecRtNoLocals[2];
+#if defined(__APPLE__)
+__thread struct __weavec_rt_held_t __weavec_rt_held = {
+    0, 0, 0, 0, 0, &weavecRtNoLocals[1], NULL, 0};
+#else
+__thread struct __weavec_rt_held_t __weavec_rt_held
+    __attribute__((tls_model("initial-exec"))) = {
+        0, 0, 0, 0, 0, &weavecRtNoLocals[1], NULL, 0};
+#endif
+struct __weavec_rt_leads_t __weavec_rt_leads;
+static uint64_t globalsLead;
+
+/* What the units said, and what it comes to: a struct whose owner is in
+ * another counts there with all that it leads to itself. */
+static struct __weavec_rt_types leadsOwned[64];
+static struct __weavec_rt_types leadsBelow[64];
+static struct __weavec_rt_types leadsBeyond[64];
+static struct __weavec_rt_types leadsGlobals;
+static WeavecRtLock leadsLock;
+
+static void addTypes(struct __weavec_rt_types *to,
+                     const struct __weavec_rt_types *from) {
+  to->bits |= from->bits;
+  to->owned |= from->owned;
+  to->below |= from->below;
+  to->beyond |= from->beyond;
+}
+
+/* Adds to `word` what `types` are now; whether that is more. */
+static int settleTypes(uint64_t *word, const struct __weavec_rt_types *types) {
+  uint64_t bits = *word | types->bits;
+  uint64_t left;
+  for (left = types->owned; left != 0; left &= left - 1)
+    bits |= __weavec_rt_leads.owned[__builtin_ctzll(left)];
+  for (left = types->below; left != 0; left &= left - 1)
+    bits |= __weavec_rt_leads.below[__builtin_ctzll(left)];
+  for (left = types->beyond; left != 0; left &= left - 1)
+    bits |= __weavec_rt_leads.beyond[__builtin_ctzll(left)];
+  if (bits == *word)
+    return 0;
+  __atomic_store_n(word, bits, __ATOMIC_RELAXED);
+  return 1;
+}
+
+void __weavec_rt_add_leads(const struct __weavec_rt_lead *leads, size_t count) {
+  int changed;
+  size_t i;
+  take(&leadsLock);
+  for (i = 0; i < count; ++i) {
+    if (leads[i].type == 0) {
+      addTypes(&leadsGlobals, &leads[i].below);
+    } else {
+      const int at = __builtin_ctzll(leads[i].type);
+      addTypes(&leadsOwned[at], &leads[i].owned);
+      addTypes(&leadsBelow[at], &leads[i].below);
+      addTypes(&leadsBeyond[at], &leads[i].beyond);
+    }
+  }
+  do {
+    changed = 0;
+    for (i = 0; i < 64; ++i) {
+      changed |= settleTypes(&__weavec_rt_leads.owned[i], &leadsOwned[i]);
+      changed |= settleTypes(&__weavec_rt_leads.below[i], &leadsBelow[i]);
+      changed |= settleTypes(&__weavec_rt_leads.beyond[i], &leadsBeyond[i]);
+    }
+  } while (changed);
+  (void)settleTypes(&globalsLead, &leadsGlobals);
+  give(&leadsLock);
+}
+
+static int heldPool(uint32_t index);
+
+/* RFC 0067 section 6: no other thread runs that was given the block. */
+static void checkGiven(uintptr_t address, const char *by,
+                       const struct __weavec_rt_site *site) {
+  const struct weavecRtRelease bad = {
+      WeavecRtShared, by, (const void *)address, NULL, 0, 0, site};
+  struct weavecRtHeapObject object;
+  if (__builtin_expect(
+          __atomic_load_n(&weavecRtThreadsGiven, __ATOMIC_ACQUIRE) == 0, 1))
+    return;
+  object = weavecRtHeapObjectAt(address);
+  if (object.found && object.live &&
+      weavecRtIsGiven(object.base, object.size == 0 ? 1 : object.size))
+    weavecRtFailRelease(&bad);
+}
+
 static void release(void *p, unsigned form, size_t bytes, const void *caller,
                     uint32_t stack, const struct __weavec_rt_site *site) {
   const uintptr_t address = (uintptr_t)p;
+  checkGiven(address, weavecRtReleaseName(form), site);
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
     const uint32_t word = wordOf(ref);
@@ -2033,23 +2193,29 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
      * pool; any other release takes it out of the pool for good. */
     if (slotPools != NULL) {
       uint32_t *pool = poolOf(ref.region, ref.slot);
+      int held = 0;
+      const int owned = onlyOwned(ref.base);
       if (*pool != 0) {
         if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0 &&
-            !referenced(ref.base, weavecRtLiveSize(word))) {
+            !(held = heldPool(*pool & ~PoolWaits)) && !referenced(ref.base, weavecRtLiveSize(word))) {
           /* Section 8: under the monitor it waits for a sweep, watched. */
           if (!weavecRtTestsReleased) {
             poolRelease(ref, c, *pool, weavecRtLiveSize(word));
             return;
           }
-          watch(ref, site);
+          watch(ref, owned, site);
         } else
         /* RFC 0058 section 7: a typed block a pointer to which was stored
          * as a reference is zeroed, so that a stale reference reads an
          * empty object, and waits for a sweep to find no pointer to it;
-         * it leaves its pool. */
+         * it leaves its pool. So is one that a caller may borrow (RFC 0062
+         * section 4). */
         if (site != NULL && (site->flags & WeavecRtSiteTyped) != 0) {
           zeroObject(ref.base, weavecRtLiveSize(word));
-          weavecRtCountReferenced(ref);
+          if (held)
+            weavecRtCount(WeavecRtStatHeld);
+          else
+            weavecRtCountReferenced(ref);
         }
         *pool = 0;
       }
@@ -2061,7 +2227,7 @@ static void release(void *p, unsigned form, size_t bytes, const void *caller,
       retire(ref);
     return;
   }
-  if (hugeFree(address, weavecRtCallerForm(form, caller), bytes, stack, site)) {
+  if (hugeFree(address, form, bytes, caller, stack, site)) {
     if (overBudget())
       weavecRtSweep();
     return;
@@ -2096,6 +2262,8 @@ static inline __attribute__((always_inline)) uint32_t
 captureStack(ThreadCache *self, uintptr_t fp) {
   uintptr_t low;
   uintptr_t high;
+  if (__builtin_expect(self != NULL && self->staying != 0, 0))
+    return WeavecRtStays;
   if (!weavecRtHeapStacks || allocStacks == NULL ||
       (self != NULL && self->depth != 0))
     return 0;
@@ -2108,6 +2276,75 @@ captureStack(ThreadCache *self, uintptr_t fp) {
     self->thread = weavecRtThread();
   }
   return weavecRtStackId(fp, self->stackLow, self->stackHigh, self->thread);
+}
+
+/* RFC 0036 amendment 12: `[low, low + bytes)`, whole pages that the program
+ * mapped and unmaps, stays reserved until a sweep finds no pointer into it.
+ * False when it cannot be (nothing is changed). */
+int weavecRtReserve(uintptr_t low, size_t bytes) {
+  int kept = 0;
+  const uint32_t stack = captureStack(
+      ownCache(), (uintptr_t)__builtin_frame_address(0));
+  take(&hugeLock);
+  if (growHuge() &&
+      mmap((void *)low, bytes, PROT_NONE,
+           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1,
+           0) != MAP_FAILED) {
+    HugeBlock *block = &hugeBlocks[addHuge(low, bytes)];
+    block->base = low;
+    block->size = bytes;
+    block->dead = ++hugeReleases;
+    block->released = stack;
+    block->mapping = 1;
+    ++hugeDeadCount;
+    (void)__atomic_add_fetch(&hugeDeadBytes, heldFor(block), __ATOMIC_RELAXED);
+    kept = 1;
+  }
+  give(&hugeLock);
+  if (kept && overBudget())
+    weavecRtSweep();
+  return kept;
+}
+
+/* Whether all of `[low, high)` is reserved so. */
+int weavecRtReserved(uintptr_t low, uintptr_t high) {
+  if (!maybeHuge(low))
+    return 0;
+  take(&hugeLock);
+  while (low < high) {
+    const long index = hugeIndex(low);
+    if (index < 0 || !hugeBlocks[index].mapping ||
+        low >= hugeBlocks[index].map + hugeBlocks[index].mapBytes)
+      break;
+    low = hugeBlocks[index].map + hugeBlocks[index].mapBytes;
+  }
+  give(&hugeLock);
+  return low >= high;
+}
+
+/* Gives back what is reserved so in `[low, high)`, which the program asks for
+ * by its address. */
+void weavecRtUnreserve(uintptr_t low, uintptr_t high) {
+  size_t i;
+  if (__atomic_load_n(&hugeDeadCount, __ATOMIC_RELAXED) == 0 ||
+      high <= __atomic_load_n(&hugeLow, __ATOMIC_RELAXED) ||
+      low >= __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
+    return;
+  take(&hugeLock);
+  for (i = 0; i < hugeCount;) {
+    HugeBlock *block = &hugeBlocks[i];
+    if (!block->mapping || block->map + block->mapBytes <= low ||
+        block->map >= high) {
+      ++i;
+      continue;
+    }
+    (void)munmap((void *)block->map, block->mapBytes);
+    (void)__atomic_sub_fetch(&hugeDeadBytes, heldFor(block), __ATOMIC_RELAXED);
+    --hugeDeadCount;
+    --hugeCount;
+    memmove(block, block + 1, (hugeCount - i) * sizeof(HugeBlock));
+  }
+  give(&hugeLock);
 }
 
 static void *typedAllocate(size_t size, unsigned form,
@@ -2158,6 +2395,8 @@ static int refillEntry(ThreadCache *self, size_t size,
 static __attribute__((noinline)) void *
 allocTypedSlow(size_t size, unsigned form, struct __weavec_rt_type *type) {
   ThreadCache *self = ownCache();
+  if (weavecRtInHost)
+    weavecRtScanHost();
   if (self != NULL && refillEntry(self, size, type)) {
     void *block = poolTake(size, form, type);
     if (block != NULL)
@@ -2194,16 +2433,22 @@ releaseSlow(void *p, unsigned form, size_t size, const void *caller,
             const struct __weavec_rt_site *site) {
   ThreadCache *self;
   uint32_t stack = 0;
+  ++__weavec_rt_held.ended;
   self = ownCache();
   /* (An entry that is on and full gives half its slots to its pool's
    * shared list first.) */
   if (self != NULL && flushEntry(self, p, site) && poolGive(p, form, size, site))
     return;
   if (self != NULL && self->depth != 0 && self->locks != 0) {
-    /* (A release that does not fit waits for no one: the block stays.) */
+    /* (A release that does not fit waits for no one: the block stays. The
+     * loader is not asked here whose `free` this is.) */
     if (self->deferredCount < sizeof self->deferred / sizeof self->deferred[0]) {
-      self->deferredForm[self->deferredCount] =
-          (unsigned char)weavecRtCallerForm(form, caller);
+#if defined(__APPLE__)
+      form = weavecRtCallerForm(form, caller);
+#else
+      form = form == WeavecRtFormMalloc ? WeavecRtFormAny : form;
+#endif
+      self->deferredForm[self->deferredCount] = (unsigned char)form;
       self->deferred[self->deferredCount++] = p;
     }
     return;
@@ -2222,7 +2467,32 @@ releaseSlow(void *p, unsigned form, size_t size, const void *caller,
 extern const void *_dyld_get_shared_cache_range(size_t *length);
 #endif
 
+#if !defined(__APPLE__)
+extern void *dlopen(const char *, int) __attribute__((weak));
+extern int dlclose(void *) __attribute__((weak));
+
+/* RFC 0039 amendment 21: whether the library that holds `caller` has an
+ * `operator delete` of its own. */
+static int bindsDelete(const void *caller) {
+  Dl_info in, of;
+  void *library, *own;
+  if (caller == NULL || dladdr == NULL || dlopen == NULL || dlclose == NULL ||
+      dlsym == NULL || dladdr(caller, &in) == 0 || in.dli_fname == NULL)
+    return 0;
+  library = dlopen(in.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+  if (library == NULL)
+    return 0;
+  own = dlsym(library, "_ZdlPv");
+  dlclose(library);
+  return own != NULL && dladdr(own, &of) != 0 && of.dli_fbase == in.dli_fbase;
+}
+#endif
+
 unsigned weavecRtCallerForm(unsigned form, const void *caller) {
+#if !defined(__APPLE__)
+  if (form == WeavecRtFormMalloc && bindsDelete(caller))
+    return WeavecRtFormAny;
+#endif
 #if defined(__APPLE__)
   static uintptr_t cacheLow, cacheEnd; /* (cacheEnd is the end + 1) */
   if (__atomic_load_n(&cacheEnd, __ATOMIC_ACQUIRE) == 0) {
@@ -2270,6 +2540,7 @@ void *weavecRtReallocAt(void *p, size_t size,
   void *moved;
   if (p == NULL)
     return __weavec_rt_alloc(size, 0);
+  ++__weavec_rt_held.ended;
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
     uint32_t *word = &slotWords(ref.region)[ref.slot];
@@ -2355,6 +2626,8 @@ typedef struct {
   uint32_t count;
   uint64_t key;
   uint64_t *slots;
+  /* RFC 0062 section 2: what its blocks hold. */
+  uint64_t holds;
 } __attribute__((aligned(64))) Pool;
 
 static Pool *pools;
@@ -2388,9 +2661,25 @@ static void *mapInternal(size_t bytes) {
   return map;
 }
 
+/* Pool `index` as its slots name it (`poolOf`). */
+static inline uint32_t namedPool(uint32_t index) {
+  return (pools[index - 1].holds & WeavecRtHoldsAliased) != 0
+             ? index | PoolWaits
+             : index;
+}
+
+/* Whether a function that is waiting for this release may have a borrow of
+ * a block of pool `index` that no rule ended. */
+static int heldPool(uint32_t index) {
+  return ((WeavecRtHoldsAliased | __weavec_rt_held.types |
+           (__weavec_rt_held.globals &
+            __atomic_load_n(&globalsLead, __ATOMIC_RELAXED))) &
+          pools[index - 1].holds) != 0;
+}
+
 /* The pool of `key` in class `c` (its index + 1), made on first use; 0 when
  * there is no room for one. */
-static uint32_t findPool(uint64_t key, unsigned c) {
+static uint32_t findPool(uint64_t key, uint64_t holds, unsigned c) {
   uint32_t found = 0;
   size_t at;
   take(&poolLock);
@@ -2413,6 +2702,7 @@ static uint32_t findPool(uint64_t key, unsigned c) {
           (pools[poolCount].slots = (uint64_t *)mapInternal(
                PoolSlots * sizeof(uint64_t))) != NULL) {
         pools[poolCount].key = key;
+        pools[poolCount].holds = holds;
         pools[poolCount].cls = c;
         /* RFC 0058 section 2: from the first pool on, stores mark (no
          * block was pooled before it, so none could need a mark). */
@@ -2461,7 +2751,7 @@ static uint32_t resolvePool(struct __weavec_rt_type *type, unsigned c) {
     return (uint32_t)cached;
   pool = lookPool(type->key, c);
   if (pool == 0)
-    pool = findPool(type->key, c);
+    pool = findPool(type->key, type->holds, c);
   if (pool != 0)
     __atomic_store_n(&type->cache, (uint64_t)(c + 1) << 32 | pool,
                      __ATOMIC_RELAXED);
@@ -2595,15 +2885,23 @@ static void takeEntries(ThreadCache *cache) {
   cache->poolSlots = (PoolSlot *)(at + entriesBytes());
 }
 
-/* A cache's block back to the free list, zeroed (a fresh mapping), so that
- * the next thread's entries start off. Its slots were flushed. */
+/* A cache's block back to the free list, its entries and counts zeroed, so
+ * that the next thread's start off. (Its slots were flushed; what is left of
+ * them is written before it is read.) After a thread that used many pools a
+ * fresh mapping gives the memory back. */
 static void giveEntries(ThreadCache *cache) {
+  enum { FewPools = 64 };
   const unsigned block = cache->entryBlock;
   if (block == 0)
     return;
+  if (cache->usedPools <= FewPools) {
+    memset(cache->entries, 0, (cache->usedPools + 1) * sizeof(PoolEntry));
+    memset(cache->held, 0, (cache->usedPools + 1) * sizeof(uint32_t));
+  }
   cache->entries = offEntries;
   cache->entryBlock = 0;
-  if (mmap((void *)(entryArea + (uintptr_t)(block - 1) * entryBlockBytes),
+  if (cache->usedPools > FewPools &&
+      mmap((void *)(entryArea + (uintptr_t)(block - 1) * entryBlockBytes),
            entryBlockBytes, PROT_READ | PROT_WRITE,
            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1,
            0) == MAP_FAILED)
@@ -2656,9 +2954,11 @@ static inline unsigned entryRoom(uint32_t index) {
  * moves every count over. */
 static uint32_t *entryCount(ThreadCache *cache, uint32_t index) {
   const int on = shortPaths();
+  if (index > cache->usedPools)
+    cache->usedPools = index;
   if (on != (int)cache->entriesOn) {
     uint32_t i;
-    for (i = 1; i <= PoolLimit; ++i) {
+    for (i = 1; i <= cache->usedPools; ++i) {
       PoolEntry *entry = &cache->entries[i];
       if (on) {
         if (cache->held[i] != 0) {
@@ -2735,7 +3035,7 @@ static void flushSlots(ThreadCache *cache, uint32_t index,
     ref = slotOf(base);
     if (ref.base != base || ref.region >= __weavec_rt_heap.regions ||
         ref.slot >= regionState[ref.region].bump ||
-        wordOf(ref) != ClaimedWord || *poolOf(ref.region, ref.slot) != index)
+        wordOf(ref) != ClaimedWord || *poolOf(ref.region, ref.slot) != namedPool(index))
       continue;
     shared[kept++] = slots[i].shared;
   }
@@ -2748,7 +3048,7 @@ static void flushSlots(ThreadCache *cache, uint32_t index,
 static void flushPools(ThreadCache *cache, int check) {
   uint32_t i;
   if (cache->poolSlots != NULL)
-    for (i = 1; i <= PoolLimit; ++i) {
+    for (i = 1; i <= cache->usedPools; ++i) {
       uint32_t *count = cache->entriesOn ? &cache->entries[i].count
                                          : &cache->held[i];
       if (*count != 0) {
@@ -2776,7 +3076,7 @@ static unsigned joinPool(uint32_t index, unsigned c, uint32_t typeIndex,
     if ((fresh[i] & 1) != 0)
       zeroFill(ref.base, slotBytes);
     storeWord(&slotWords(ref.region)[ref.slot], ClaimedWord);
-    *poolOf(ref.region, ref.slot) = index;
+    *poolOf(ref.region, ref.slot) = namedPool(index);
     if (slotTypes != NULL)
       __atomic_store_n(typeOf(ref.region, ref.slot), typeIndex,
                        __ATOMIC_RELAXED);
@@ -2949,7 +3249,9 @@ poolTake(size_t size, unsigned form, struct __weavec_rt_type *type) {
    * one in the table without the lock.) */
   index = (uint32_t)(cached >> 32) == c + 1 ? (uint32_t)cached
                                              : lookPool(type->key, c);
-  if (index == 0 || !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
+  /* (0, or one whose slots wait, RFC 0068 section 1.) */
+  if (index - 1 >= PoolLimit ||
+      !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
     return NULL;
   self = (ThreadCache *)cacheValue();
   if ((uintptr_t)self <= (uintptr_t)CacheGone || self->depth != 0)
@@ -2997,10 +3299,17 @@ poolGive(void *p, unsigned form, size_t bytes,
   if (slotPools == NULL)
     return 0;
   index = *poolOf(ref.region, ref.slot);
-  if (index == 0 || !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
+  /* (0, or one whose slots wait, RFC 0068 section 1.) */
+  if (index - 1 >= PoolLimit ||
+      !__atomic_load_n(&cacheKeyReady, __ATOMIC_RELAXED))
     return 0;
   self = (ThreadCache *)cacheValue();
   if ((uintptr_t)self <= (uintptr_t)CacheGone || self->depth != 0)
+    return 0;
+  /* RFC 0062 section 4: nor is one that a caller may borrow. */
+  if (__builtin_expect((__weavec_rt_held.types | __weavec_rt_held.globals) != 0,
+                       0) &&
+      heldPool(index))
     return 0;
   entry = &self->entries[index];
   count = entry->count;
@@ -3012,6 +3321,7 @@ poolGive(void *p, unsigned form, size_t bytes,
   /* (No compare-and-swap, D4: two threads that release one block at the
    * same instant may both push it; Safe C++'s thread rules reject such a
    * program, and the slot stays memory of its type, Y2.) */
+  ++__weavec_rt_held.ended;
   storeWord(word, ClaimedWord);
   zeroObject(address, size);
   slot = &entry->slots[count];
@@ -3038,7 +3348,7 @@ static int refillEntry(ThreadCache *self, size_t size,
       !shortPaths())
     return 0;
   index = resolvePool(type, c);
-  if (index == 0)
+  if (index - 1 >= PoolLimit)
     return 0;
   entry = &self->entries[index];
   if (entry->capacity == 0 || entry->count != 0)
@@ -3075,7 +3385,7 @@ static int flushEntry(ThreadCache *self, void *p,
     return 0;
   ref = slotOf(address);
   index = *poolOf(ref.region, ref.slot);
-  if (index == 0)
+  if (index - 1 >= PoolLimit)
     return 0;
   entry = &self->entries[index];
   if (entry->capacity == 0 || entry->count != entry->capacity)
@@ -3121,7 +3431,7 @@ static void *typedBlock(size_t size, unsigned form,
   block = allocate(size, 0, form, stack);
   if (block != NULL && inArena((uintptr_t)block)) {
     const SlotRef ref = slotOf((uintptr_t)block);
-    *poolOf(ref.region, ref.slot) = index;
+    *poolOf(ref.region, ref.slot) = namedPool(index);
     weavecRtCount(WeavecRtStatTyped);
   }
   return block;
@@ -3147,7 +3457,7 @@ static void *typedAllocate(size_t size, unsigned form,
 void *weavecRtReallocTyped(void *p, size_t size, struct __weavec_rt_type *type,
                            const struct __weavec_rt_site *site) {
   const uintptr_t address = (uintptr_t)p;
-  struct __weavec_rt_type own = {0, 0, NULL, 0};
+  struct __weavec_rt_type own = {0, 0, NULL, 0, UINT64_MAX};
   struct __weavec_rt_type *as = type;
   uint32_t recorded = 0;
   SlotRef ref;
@@ -3171,9 +3481,10 @@ void *weavecRtReallocTyped(void *p, size_t size, struct __weavec_rt_type *type,
   if (slotTypes != NULL)
     recorded = __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
   if (slotPools != NULL && *poolOf(ref.region, ref.slot) != 0) {
-    const uint64_t key = pools[*poolOf(ref.region, ref.slot) - 1].key;
-    if (type == NULL || type->key != key) {
-      own.key = key;
+    const Pool *pool = &pools[(*poolOf(ref.region, ref.slot) & ~PoolWaits) - 1];
+    if (type == NULL || type->key != pool->key) {
+      own.key = pool->key;
+      own.holds = pool->holds;
       own.type = recorded;
       as = &own;
     }
@@ -3249,7 +3560,7 @@ void weavecRtPoolStats(size_t *count, size_t *bytes) {
 
 /*===-- Types (RFC 0054 section 1.2) ---------------------------------------===*/
 
-void weavecRtSetBlockType(uintptr_t base, uint32_t type) {
+static void writeBlockType(uintptr_t base, uint32_t type) {
   if (inArena(base)) {
     const SlotRef ref = slotOf(base);
     if (slotTypes != NULL && ref.base == base)
@@ -3263,13 +3574,31 @@ void weavecRtSetBlockType(uintptr_t base, uint32_t type) {
   give(&hugeLock);
 }
 
+/* (RFC 0056 amendment 69: what a function was told of the block before, with
+ * another type or none, is asked again.) */
+void weavecRtSetBlockType(uintptr_t base, uint32_t type) {
+  ++__weavec_rt_held.ended;
+  writeBlockType(base, type);
+}
+
+/* (A pool's slot keeps the type it was written once with: the block leaves its
+ * pool, and is released as one that was never in it.) */
+void weavecRtRetypeBlock(uintptr_t base, uint32_t type) {
+  if (inArena(base) && slotPools != NULL) {
+    const SlotRef ref = slotOf(base);
+    if (ref.base == base)
+      __atomic_store_n(poolOf(ref.region, ref.slot), 0, __ATOMIC_RELAXED);
+  }
+  weavecRtSetBlockType(base, type);
+}
+
 void __weavec_rt_note_type(const void *block, struct __weavec_rt_type *type) {
   uint32_t index;
   if (block == NULL || type == NULL)
     return;
   index = typeIndexOf(type);
   if (index != 0)
-    weavecRtSetBlockType((uintptr_t)block, index);
+    writeBlockType((uintptr_t)block, index);
 }
 
 /*===-- Reports ------------------------------------------------------------===*/
@@ -3283,6 +3612,57 @@ int weavecRtInLiveBlock(uintptr_t address) {
          address - ref.base <= weavecRtLiveSize(word);
 }
 
+/* RFC 0035 amendment 19: set once the program poisoned bytes (a container's
+ * unused capacity too) of a block in the region. */
+static unsigned char poisonedRegions[WeavecRtRegionCount];
+
+void weavecRtPoisonsIn(uintptr_t begin, uintptr_t end) {
+  if (begin >= end)
+    return;
+  if (inArena(begin) && inArena(end - 1)) {
+    const unsigned last =
+        (unsigned)((end - 1 - __weavec_rt_heap.base) >> __weavec_rt_heap.shift);
+    unsigned region =
+        (unsigned)((begin - __weavec_rt_heap.base) >> __weavec_rt_heap.shift);
+    for (; region <= last; ++region)
+      if (!__atomic_load_n(&poisonedRegions[region], __ATOMIC_RELAXED))
+        __atomic_store_n(&poisonedRegions[region], 1, __ATOMIC_SEQ_CST);
+    return;
+  }
+  if (begin == __atomic_load_n(&lastPoisoned, __ATOMIC_ACQUIRE) ||
+      end <= __atomic_load_n(&hugeLow, __ATOMIC_RELAXED) ||
+      begin >= __atomic_load_n(&hugeHigh, __ATOMIC_RELAXED))
+    return;
+  take(&hugeLock);
+  {
+    size_t i;
+    for (i = 0; i < hugeCount; ++i)
+      if (hugeBlocks[i].map < end &&
+          begin < hugeBlocks[i].map + hugeBlocks[i].mapBytes)
+        hugeBlocks[i].poisoned = 1;
+    __atomic_store_n(&lastPoisoned, begin, __ATOMIC_RELEASE);
+  }
+  give(&hugeLock);
+}
+
+int weavecRtInOneBlock(uintptr_t address, uint64_t n) {
+  if (inArena(address)) {
+    const SlotRef ref = slotOf(address);
+    if (__atomic_load_n(&poisonedRegions[ref.region], __ATOMIC_ACQUIRE))
+      return 0;
+    const uint32_t word = wordOf(ref);
+    const uint64_t size = weavecRtLiveSize(word);
+    return (word & WeavecRtWordState) == WeavecRtLive &&
+           address - ref.base <= size && n <= size - (address - ref.base);
+  }
+  {
+    HugeBlock block;
+    return hugeFind(address, &block) && block.dead == 0 && !block.mapping &&
+           !block.poisoned && address >= block.base && address - block.base <= block.size &&
+           n <= block.size - (address - block.base);
+  }
+}
+
 uintptr_t weavecRtHeapSlotEnd(uintptr_t address) {
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
@@ -3292,7 +3672,7 @@ uintptr_t weavecRtHeapSlotEnd(uintptr_t address) {
 }
 
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
-  struct weavecRtHeapObject object = {0, 0, 0, 0, 0, 0, 0, 0};
+  struct weavecRtHeapObject object = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   if (inArena(address)) {
     const SlotRef ref = slotOf(address);
     const uint32_t word = wordOf(ref);
@@ -3328,46 +3708,137 @@ struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address) {
       object.allocated = block.allocated;
       object.released = block.released;
       object.type = block.type;
+      object.mapping = block.mapping;
     }
   }
   return object;
 }
 
-/*===-- Found bounds (RFC 0056 section 7) ----------------------------------===*/
+/* (Most blocks have a type already: nothing more is asked of them.) */
+void __weavec_rt_opens(const void *address,
+                       const struct __weavec_rt_layout *type) {
+  if (inArena((uintptr_t)address) && slotTypes != NULL) {
+    const SlotRef ref = slotOf((uintptr_t)address);
+    if (__atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED) != 0)
+      return;
+  }
+  weavecRtOpens(address, type);
+}
 
-/* The short path: a live slot with no type, or whose type is the one the
- * question's last general answer gave the whole block for (an array of the
- * element's type, or bytes a plain scalar of the same size views), with
- * the pointer on an element boundary. No lock, no layout and no counter; everything else is
- * the general path's. */
-struct __weavec_rt_bounds
-__weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
-                  struct __weavec_rt_question *question) {
-  const uintptr_t address = (uintptr_t)pointer;
-  /* (An element of no bytes, a GNU C empty struct's, is the general
-   * path's: no whole number of them makes a block.) */
-  if (__builtin_expect(inArena(address) && slotTypes != NULL, 1) &&
-      !weavecRtStatsOn && element != NULL && element->size != 0) {
+uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t *size) {
+  if (__builtin_expect(inArena(address) && slotTypes != NULL, 1)) {
     const SlotRef ref = slotOf(address);
     const uint32_t word = wordOf(ref);
-    const uint32_t type =
-        __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+    if (ref.base == address && (word & WeavecRtWordState) == WeavecRtLive) {
+      *size = weavecRtLiveSize(word);
+      return __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+    }
+  }
+  return 0;
+}
+
+/*===-- Found bounds (RFC 0056 section 7) ----------------------------------===*/
+
+/* A live slot of a type, or of no type and an element whose size is no power
+ * of two: what the question's last general answers say of the slot's type.
+ * No lock and no counter; everything else is the general path's. */
+static __attribute__((noinline)) struct __weavec_rt_bounds
+boundInTyped(uintptr_t address, const struct __weavec_rt_layout *element,
+             struct __weavec_rt_question *question) {
+  const SlotRef ref = slotOf(address);
+  const uint32_t word = wordOf(ref);
+  const uint32_t type =
+      __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+  /* (An element of no bytes, a GNU C empty struct's, is the general
+   * path's: no whole number of them makes a block.) */
+  if (!weavecRtStatsOn && element->size != 0 &&
+      (word & WeavecRtWordState) == WeavecRtLive) {
     /* (A block with no type is whole elements on the pointer's
      * alignment, whatever the element.) */
-    if ((word & WeavecRtWordState) == WeavecRtLive &&
-        (type == 0 ||
-         type == __atomic_load_n(&question->type, __ATOMIC_RELAXED))) {
+    if (type == 0 ||
+        type == __atomic_load_n(&question->type, __ATOMIC_RELAXED)) {
       const uint32_t size = weavecRtLiveSize(word);
       const uint32_t offset = (uint32_t)(address - ref.base);
-      const uint32_t shift = (question->flags >> WeavecRtQuestionShift) & 0xFF;
       const uint32_t each = (uint32_t)element->size;
-      if (offset <= size &&
-          (shift != 0 ? ((offset | size) & ((1U << (shift - 1)) - 1)) == 0
-                      : offset % each == 0 && size % each == 0)) {
+      if (offset <= size && offset % each == 0 && size % each == 0) {
         const struct __weavec_rt_bounds bounds = {ref.base, ref.base + size};
         return bounds;
       }
     }
+    if (type != 0) {
+      /* (The part of an object that the question's last answer was, at the
+       * same offset of a block of the same type that is one object.) */
+      uint64_t part = __atomic_load_n(&question->part, __ATOMIC_RELAXED);
+      const uint64_t offset = address - ref.base;
+      const struct __weavec_rt_layout *layout;
+      /* (Or one that any question's was, amendment 73.) */
+      if ((part & 0xFFFF) != 0 && offset <= 0xFFFF &&
+          part >> 32 != (((uint64_t)type << 16) | offset)) {
+        const struct weavecRtPart *kept =
+            weavecRtPartFor(element, (type << 16) | (uint32_t)offset);
+        const uint64_t other = __atomic_load_n(&kept->part, __ATOMIC_RELAXED);
+        if ((__atomic_load_n(&kept->mixed, __ATOMIC_RELAXED) ^ other) ==
+            (uint64_t)(uintptr_t)element)
+          part = other;
+      }
+      if (offset <= 0xFFFF && part >> 32 == (((uint64_t)type << 16) | offset) &&
+          (layout = weavecRtTypeLayout(type)) != NULL &&
+          layout->size == weavecRtLiveSize(word)) {
+        const struct __weavec_rt_bounds bounds = {
+            ref.base + ((part >> 16) & 0xFFFF), ref.base + (part & 0xFFFF)};
+        return bounds;
+      }
+      /* (Amendment 69: it was the flexible array member's, to the block's
+       * end.) */
+      if ((part & 0xFFFF) == 0 && part >> 48 == type &&
+          (layout = weavecRtTypeLayout(type)) != NULL &&
+          layout->size < weavecRtLiveSize(word) && element->size <= 0xFFFFFFFF) {
+        const uint32_t first = (uint32_t)(part >> 16) & 0xFFFF;
+        const uint32_t each = (uint32_t)element->size;
+        const uint32_t held = weavecRtLiveSize(word) - first;
+        const uint32_t past = (uint32_t)offset - first;
+        if (offset >= first && past <= held &&
+            (each == 1 || past % each == 0)) {
+          const struct __weavec_rt_bounds bounds = {
+              ref.base + first,
+              ref.base + first + held - (each == 1 ? 0 : held % each)};
+          return bounds;
+        }
+      }
+    }
+  }
+  return weavecRtBoundSlow(address, element, question);
+}
+
+/* The short path: a live slot with no type, or whose type is the one the
+ * question's last general answer gave the whole block for (an array of the
+ * element's type, or bytes a plain scalar of the same size views), with the
+ * pointer on an element boundary. It is a leaf, whose calls are its last
+ * steps: it saves no register. */
+struct __weavec_rt_bounds
+__weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
+                  struct __weavec_rt_question *question) {
+  const uintptr_t address = (uintptr_t)pointer;
+  if (__builtin_expect(
+          inArena(address) && slotTypes != NULL && element != NULL, 1)) {
+    const SlotRef ref = slotOf(address);
+    const uint32_t word = wordOf(ref);
+    const uint32_t shift = (question->flags >> WeavecRtQuestionShift) & 0xFF;
+    const uint32_t type =
+        __atomic_load_n(typeOf(ref.region, ref.slot), __ATOMIC_RELAXED);
+    if ((word & WeavecRtWordState) == WeavecRtLive && shift != 0 &&
+        !weavecRtStatsOn &&
+        (type == 0 ||
+         type == __atomic_load_n(&question->type, __ATOMIC_RELAXED))) {
+      const uint32_t size = weavecRtLiveSize(word);
+      const uint32_t offset = (uint32_t)(address - ref.base);
+      if (offset <= size &&
+          ((offset | size) & ((1U << (shift - 1)) - 1)) == 0) {
+        const struct __weavec_rt_bounds bounds = {ref.base, ref.base + size};
+        return bounds;
+      }
+    }
+    return boundInTyped(address, element, question);
   }
   return weavecRtBoundSlow(address, element, question);
 }
@@ -3403,6 +3874,7 @@ void weavecRtUnlockAll(void) {
 /* The sweep's lock comes first, so that a fork never copies a sweep in
  * progress. */
 static void forkPrepare(void) {
+  weavecRtThreadsLock();
   weavecRtSweepLock();
   weavecRtLock(&cacheListLock);
   weavecRtLockAll();
@@ -3411,6 +3883,7 @@ static void forkParent(void) {
   weavecRtUnlockAll();
   weavecRtUnlock(&cacheListLock);
   weavecRtSweepUnlock();
+  weavecRtThreadsUnlock(0);
 }
 /* The child has one thread: the other threads' caches go back to the
  * shared lists (RFC 0037 section 2.1). */
@@ -3418,6 +3891,7 @@ static void forkChild(void) {
   ThreadCache *own = NULL;
   ThreadCache *cache;
   weavecRtUnlockAll();
+  weavecRtThreadsUnlock(1);
   if (__atomic_load_n(&cacheKeyReady, __ATOMIC_ACQUIRE))
     own = (ThreadCache *)pthread_getspecific(cacheKey);
   cache = caches;
@@ -3429,8 +3903,7 @@ static void forkChild(void) {
       caches = cache;
     } else {
       drainCache(cache, 1);
-      giveEntries(cache);
-      (void)munmap(cache, sizeof(ThreadCache));
+      dropMaps(cache);
     }
     cache = next;
   }
@@ -3499,9 +3972,20 @@ static inline void markAddress(uintptr_t value, uintptr_t holder) {
   }
 }
 
+/* RFC 0065 section 2: while the running mark looks for leaks. */
+static int leaking;
+static void reach(uintptr_t value);
+
 void weavecRtMarkWords(uintptr_t low, uintptr_t high) {
   const uintptr_t *word = (const uintptr_t *)((low + 7) & ~(uintptr_t)7);
   const uintptr_t *end = (const uintptr_t *)(high & ~(uintptr_t)7);
+  if (__builtin_expect(leaking, 0)) {
+    /* (The lowest huge block's address is the allocator's own.) */
+    for (; word < end; ++word)
+      if (word != &hugeLow)
+        reach(*word);
+    return;
+  }
   for (; word < end; ++word)
     markAddress(*word, (uintptr_t)word);
 }
@@ -3576,6 +4060,327 @@ void weavecRtMarkHeap(void) {
 }
 
 size_t weavecRtLiveBytes(void) { return liveNow(); }
+
+/*===-- Leaks at exit (RFC 0065) --------------------------------------------===*/
+
+/* A lost block that no other one points to, and what only it kept. */
+typedef struct {
+  uintptr_t base;
+  struct weavecRtLeak leak;
+} Lost;
+
+/* One mapping: a bit for each slot, by region; the blocks that are marked and
+ * not scanned; the lost ones, the arena's and then the huge ones, each part
+ * by address; the leaks. */
+static uint64_t *leakBits[WeavecRtRegionCount];
+static uintptr_t *leakWork;
+static size_t leakWorkCount;
+static Lost *lost;
+static size_t lostCount;
+static size_t lostInArena;
+static struct weavecRtLeak *leaks;
+/* The lost block whose own are being found, or none. */
+static Lost *lostNow;
+
+/* Whether `value` points into a block. (Not to its end: that is where the next
+ * slot begins, or the mapping above a huge block, whose address the loader may
+ * hold.) */
+static inline int pointsInto(uintptr_t value, uintptr_t base, size_t size) {
+  return value == base || value - base < size;
+}
+
+/* The live block that `value` points into. */
+static int liveBlockAt(uintptr_t value, SlotRef *ref, long *huge,
+                       uintptr_t *base, size_t *size) {
+  if (inArena(value)) {
+    uint32_t word;
+    *huge = -1;
+    *ref = slotOf(value);
+    if (ref->region >= __weavec_rt_heap.regions ||
+        ref->slot >= regionState[ref->region].bump)
+      return 0;
+    word = wordOf(*ref);
+    *base = ref->base;
+    *size = weavecRtLiveSize(word);
+    return (word & WeavecRtWordState) == WeavecRtLive &&
+           pointsInto(value, *base, *size);
+  }
+  if (hugeCount == 0 || value < hugeLow || value >= hugeHigh)
+    return 0;
+  *huge = hugeIndex(value);
+  if (*huge < 0 || hugeBlocks[*huge].dead != 0)
+    return 0;
+  *base = hugeBlocks[*huge].base;
+  *size = hugeBlocks[*huge].size;
+  return pointsInto(value, *base, *size);
+}
+
+/* Marks a live block: whether it was not marked before. */
+static int markLive(const SlotRef *ref, long huge) {
+  if (huge < 0) {
+    uint64_t *bits = &leakBits[ref->region][ref->slot >> 6];
+    const uint64_t bit = (uint64_t)1 << (ref->slot & 63);
+    const int first = (*bits & bit) == 0;
+    *bits |= bit;
+    return first;
+  }
+  if (hugeBlocks[huge].marked)
+    return 0;
+  hugeBlocks[huge].marked = 1;
+  return 1;
+}
+
+static Lost *lostAt(uintptr_t base) {
+  size_t low = inArena(base) ? 0 : lostInArena;
+  size_t high =
+      inArena(base) && lostInArena < lostCount ? lostInArena : lostCount;
+  while (low < high) {
+    const size_t mid = low + (high - low) / 2;
+    if (lost[mid].base == base)
+      return &lost[mid];
+    if (lost[mid].base < base)
+      low = mid + 1;
+    else
+      high = mid;
+  }
+  return NULL;
+}
+
+/* A word that the mark read. */
+static void reach(uintptr_t value) {
+  SlotRef ref;
+  long huge;
+  uintptr_t base;
+  size_t size;
+  if (!liveBlockAt(value, &ref, &huge, &base, &size))
+    return;
+  if (markLive(&ref, huge)) {
+    leakWork[leakWorkCount++] = base;
+    if (lostNow != NULL) {
+      ++lostNow->leak.below;
+      lostNow->leak.belowBytes += size;
+    }
+  } else if (lostNow != NULL) {
+    /* Found before what points to it: it is below this one. */
+    Lost *other = lostAt(base);
+    if (other != NULL && other != lostNow && other->leak.blocks != 0) {
+      lostNow->leak.below += 1 + other->leak.below;
+      lostNow->leak.belowBytes += other->leak.bytes + other->leak.belowBytes;
+      other->leak.blocks = 0;
+    }
+  }
+}
+
+static void reachAll(void) {
+  while (leakWorkCount != 0) {
+    const uintptr_t base = leakWork[--leakWorkCount];
+    SlotRef ref;
+    long huge;
+    uintptr_t start;
+    size_t size;
+    if (liveBlockAt(base, &ref, &huge, &start, &size))
+      weavecRtMarkWords(start, start + size);
+  }
+}
+
+int weavecRtLeaksBegin(void) {
+  /* (Mapped once; a later check clears the bits.) */
+  static uintptr_t mapped;
+  static size_t mappedBytes;
+  size_t slots = 0;
+  size_t words = 0;
+  size_t bytes;
+  uintptr_t at;
+  unsigned region;
+  size_t i;
+  for (region = 0; region < __weavec_rt_heap.regions; ++region) {
+    slots += regionState[region].bump;
+    words += ((size_t)regionState[region].bump + 63) / 64;
+  }
+  slots += hugeCount;
+  bytes = words * 8 +
+          slots * (sizeof *leakWork + sizeof *lost + sizeof *leaks) + pageBytes;
+  bytes = (bytes + pageBytes - 1) & ~(size_t)(pageBytes - 1);
+  if (mapped != 0) {
+    weavecRtInternalDrop(mapped);
+    (void)munmap((void *)mapped, mappedBytes);
+    mapped = 0;
+  }
+  {
+    void *map = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (map == MAP_FAILED)
+      return 0;
+    mapped = at = (uintptr_t)map;
+    mappedBytes = bytes;
+  }
+  weavecRtInternal(at, at + bytes);
+  for (region = 0; region < __weavec_rt_heap.regions; ++region) {
+    leakBits[region] = (uint64_t *)at;
+    at += ((size_t)regionState[region].bump + 63) / 64 * 8;
+  }
+  leakWork = (uintptr_t *)at;
+  at += slots * sizeof *leakWork;
+  lost = (Lost *)at;
+  at += slots * sizeof *lost;
+  leaks = (struct weavecRtLeak *)at;
+  leakWorkCount = 0;
+  lostCount = 0;
+  lostNow = NULL;
+  for (i = 0; i < hugeCount; ++i)
+    hugeBlocks[i].marked = 0;
+  leaking = 1;
+  return 1;
+}
+
+/* Visits the live blocks that are not marked, in the order of `lost`. */
+static void eachUnmarked(void (*visit)(uintptr_t base, size_t size,
+                                       uint32_t stack, uint32_t type)) {
+  unsigned region;
+  size_t i;
+  for (region = 0; region < __weavec_rt_heap.regions; ++region) {
+    const uint32_t *words = slotWords(region);
+    uint32_t slot;
+    for (slot = 0; slot < regionState[region].bump; ++slot) {
+      const uint32_t word = loadWord(&words[slot]);
+      if ((word & WeavecRtWordState) == WeavecRtLive &&
+          (leakBits[region][slot >> 6] >> (slot & 63) & 1) == 0)
+        visit(regionStart(region) +
+                  (uintptr_t)slot * __weavec_rt_heap.table[region].size,
+              weavecRtLiveSize(word),
+              allocStacks != NULL ? *allocStackOf(region, slot) : 0,
+              slotTypes != NULL ? *typeOf(region, slot) : 0);
+    }
+  }
+  lostInArena = lostCount;
+  for (i = 0; i < hugeCount; ++i)
+    if (hugeBlocks[i].dead == 0 && !hugeBlocks[i].marked)
+      visit(hugeBlocks[i].base, hugeBlocks[i].size, hugeBlocks[i].allocated,
+            hugeBlocks[i].type);
+}
+
+static void reachStaying(uintptr_t base, size_t size, uint32_t stack,
+                         uint32_t type) {
+  (void)size;
+  (void)type;
+  if (stack != WeavecRtStays)
+    return;
+  reach(base);
+  reachAll();
+}
+
+static void lose(uintptr_t base, size_t size, uint32_t stack, uint32_t type) {
+  Lost *block = &lost[lostCount];
+  const struct weavecRtLeak leak = {stack, type, 1, size, 0, 0};
+  /* (While the arena's are found, all of them are.) */
+  lostInArena = inArena(base) ? lostCount + 1 : lostInArena;
+  ++lostCount;
+  block->base = base;
+  block->leak = leak;
+  lostNow = NULL;
+  reach(base);
+  lostNow = block;
+  reachAll();
+  lostNow = NULL;
+}
+
+void weavecRtLeaksEnd(int scanned) {
+  if (scanned) {
+    reachAll();
+    eachUnmarked(reachStaying);
+    lostInArena = 0;
+    eachUnmarked(lose);
+  }
+  leaking = 0;
+}
+
+/* Whether `a` comes before `b`: by what made them, or by size. */
+static int leakBefore(const struct weavecRtLeak *a,
+                      const struct weavecRtLeak *b, int bySize) {
+  if (bySize) {
+    const size_t first = a->bytes + a->belowBytes;
+    const size_t second = b->bytes + b->belowBytes;
+    if (first != second)
+      return first > second;
+  }
+  return a->stack != b->stack ? a->stack < b->stack : a->type < b->type;
+}
+
+/* A heap sort: nothing here may allocate. */
+static void sortLeaks(size_t count, int bySize) {
+  size_t top = count / 2;
+  size_t end = count;
+  while (end > 1) {
+    struct weavecRtLeak leak;
+    size_t at;
+    if (top != 0) {
+      leak = leaks[--top];
+    } else {
+      leak = leaks[--end];
+      leaks[end] = leaks[0];
+    }
+    for (at = top; at * 2 + 1 < end;) {
+      size_t child = at * 2 + 1;
+      if (child + 1 < end &&
+          leakBefore(&leaks[child], &leaks[child + 1], bySize))
+        ++child;
+      if (!leakBefore(&leak, &leaks[child], bySize))
+        break;
+      leaks[at] = leaks[child];
+      at = child;
+    }
+    leaks[at] = leak;
+  }
+}
+
+const struct weavecRtLeak *weavecRtLeaksFound(size_t *count) {
+  size_t found = 0;
+  size_t kept = 0;
+  size_t i;
+  for (i = 0; i < lostCount; ++i)
+    if (lost[i].leak.blocks != 0)
+      leaks[found++] = lost[i].leak;
+  sortLeaks(found, 0);
+  for (i = 0; i < found; ++i) {
+    struct weavecRtLeak *last = kept != 0 ? &leaks[kept - 1] : NULL;
+    if (last == NULL || last->stack != leaks[i].stack ||
+        last->type != leaks[i].type) {
+      leaks[kept++] = leaks[i];
+      continue;
+    }
+    last->blocks += leaks[i].blocks;
+    last->bytes += leaks[i].bytes;
+    last->below += leaks[i].below;
+    last->belowBytes += leaks[i].belowBytes;
+  }
+  sortLeaks(kept, 1);
+  *count = kept;
+  return leaks;
+}
+
+void weavecRtStay(uintptr_t address) {
+  if (inArena(address)) {
+    const SlotRef ref = slotOf(address);
+    if (allocStacks != NULL &&
+        (wordOf(ref) & WeavecRtWordState) == WeavecRtLive)
+      *allocStackOf(ref.region, ref.slot) = WeavecRtStays;
+    return;
+  }
+  take(&hugeLock);
+  if (hugeCount != 0) {
+    const long index = hugeIndex(address);
+    if (index >= 0 && hugeBlocks[index].dead == 0 &&
+        address < hugeBlocks[index].map + hugeBlocks[index].mapBytes)
+      hugeBlocks[index].allocated = WeavecRtStays;
+  }
+  give(&hugeLock);
+}
+
+void weavecRtStaying(int on) {
+  ThreadCache *self = threadCache();
+  if (self != NULL && (on || self->staying != 0))
+    self->staying += on ? 1u : ~0u;
+}
 
 /* RFC 0042 section 9 (amendment 21): in a program with typed code, a
  * released block that something still refers to is cleared at the sweep, so
@@ -3666,7 +4471,7 @@ void weavecRtRecycle(struct weavecRtSweepCounts *counts, int recycle) {
     if (block->dead == 0 || block->marked || !recycle) {
       if (block->dead != 0) {
         ++counts->retained;
-        counts->retainedBytes += block->size;
+        counts->retainedBytes += heldFor(block);
       }
       block->marked = 0;
       ++i;
@@ -3674,7 +4479,7 @@ void weavecRtRecycle(struct weavecRtSweepCounts *counts, int recycle) {
     }
     weavecRtShadowClear(block->base, block->base + block->size + 16);
     (void)munmap((void *)block->map, block->mapBytes);
-    hugeDeadBytes -= block->size;
+    hugeDeadBytes -= heldFor(block);
     memmove(block, block + 1, (hugeCount - i - 1) * sizeof(HugeBlock));
     --hugeCount;
     --hugeDeadCount;

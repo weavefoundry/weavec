@@ -30,6 +30,7 @@ class Weavec < Formula
     libexec.install Dir["*"]
     bin.install_symlink libexec/"bin/weavec-cc"
     bin.install_symlink libexec/"bin/weavec-c++"
+    bin.install_symlink libexec/"bin/weavec"
     # Programs record the stable path, which an upgrade keeps (RFC 0038,
     # amendment 23), not this version's Cellar directory.
     (libexec/"lib/weavec/default-rpath").write "#{opt_libexec}/lib/weavec\n"
@@ -49,5 +50,9 @@ class Weavec < Formula
     CPP
     system bin/"weavec-c++", "-O1", "v.cpp", "-o", "v"
     assert_match "container-overflow", shell_output("./v 2>&1 || true")
+    system bin/"weavec", "new", "app"
+    cd "app" do
+      system bin/"weavec", "check", "src", "test", "--", "-Isrc", "-std=c++23"
+    end
   end
 end

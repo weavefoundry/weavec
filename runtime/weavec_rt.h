@@ -259,8 +259,9 @@ WEAVEC_RT_API void *__weavec_rt_realloc(void *p, size_t size);
 
 /* RFC 0054 section 1.1: what an object of a type is made of, for the one
  * question the runtime answers of it: is an object of type T at this
- * address? A type is named by its `identity`, a hash of its name, its
- * size and the offsets where it keeps pointers, so that two definitions
+ * address? A type is named by its `identity`: a hash of its name, in the
+ * upper half, and one of its name, its size and the offsets where it keeps
+ * pointers, so that two definitions
  * of one name that could forge a pointer from each other's bytes are two
  * types. Its parts are every base, member and array element of record type
  * inside it, at any depth, sorted by offset; a part inside a union is
@@ -270,11 +271,21 @@ enum {
    * view its bytes. */
   WeavecRtLayoutPlain = 1,
   /* A scalar type (the target of a conversion to `int *`). */
-  WeavecRtLayoutScalar = 2
+  WeavecRtLayoutScalar = 2,
+  /* RFC 0056 amendment 46: bytes of no type, which a library call reads (or
+   * clears), or writes, through a `void *`. */
+  WeavecRtLayoutBytesRead = 4,
+  WeavecRtLayoutBytesWritten = 8,
+  /* RFC 0054 amendment 39: a type that the unit does not define: `identity`
+   * has its name's half alone, and its size is not known. */
+  WeavecRtLayoutNamed = 16,
+  /* RFC 0054 amendment 42: a struct of a system header. */
+  WeavecRtLayoutSystem = 32
 };
 /* A part inside a union; a pointer (or `bool`) of the type's own bytes,
- * whose identity is 0: what a view of the bytes as a scalar must not
- * cover. */
+ * which a view of the bytes as a scalar must not cover: its identity is
+ * what it points to (RFC 0054 amendment 23), and 0 for a `bool`, a
+ * reference or a pointer to a member. */
 enum {
   WeavecRtPartUnion = 1,
   WeavecRtPartPointer = 2,
@@ -283,7 +294,13 @@ enum {
   WeavecRtPartTrailing = 4,
   /* RFC 0058 section 8: a pointer the checker calls a link (an owner's
    * member, a member of a library owner's structure). */
-  WeavecRtPartLink = 8
+  WeavecRtPartLink = 8,
+  /* A pointer part that is a `bool`: one byte, not the eight of a pointer. */
+  WeavecRtPartBool = 16,
+  /* RFC 0056 amendment 58: above this many bits, how many of the part follow
+   * one another in each element of an array member (`struct { char name[16]; }
+   * e[4]`: 16); 0 for one. */
+  WeavecRtPartInnerShift = 8
 };
 struct __weavec_rt_part {
   uint64_t identity;
@@ -293,6 +310,11 @@ struct __weavec_rt_part {
   uint32_t elements;
   uint32_t flags;
 };
+static inline uint32_t
+weavecRtPartInner(const struct __weavec_rt_part *part) {
+  const uint32_t inner = part->flags >> WeavecRtPartInnerShift;
+  return inner == 0 ? 1 : inner;
+}
 struct __weavec_rt_layout {
   uint64_t identity;
   uint64_t size;
@@ -319,7 +341,76 @@ struct __weavec_rt_type {
   uint64_t cache;
   const struct __weavec_rt_layout *layout;
   uint64_t type;
+  /* RFC 0062 section 2: the types that its blocks hold, a bit each; and
+   * WeavecRtHoldsAliased. */
+  uint64_t holds;
 };
+/* RFC 0068 section 1: a block of the type holds an object that others may
+ * have pointers to, in a register or on a stack too. It is never pooled again:
+ * each release waits for a sweep. */
+#define WeavecRtHoldsAliased (UINT64_C(1) << 63)
+
+/* RFC 0062 section 4: the types that the calling thread's functions borrow
+ * by a path that no rule follows while what they called runs, which sets and
+ * restores them: `types`, whatever releases them, and `globals`, if it may
+ * have found them through a global. A typed release of a block that holds one
+ * waits for a sweep. */
+struct __weavec_rt_held_t {
+  uint64_t types;
+  uint64_t globals;
+  /* RFC 0056 amendment 51: grows whenever the thread ends or resizes a block,
+   * and after what may show it that another thread did. A bound found before
+   * is not one now. */
+  uint64_t ended;
+  /* RFC 0054 amendment 35: how many unions the calls that are running were
+   * lent. */
+  uint64_t lent;
+  /* RFC 0054 amendment 52: how many of its running functions' locals the
+   * thread records, and the records. The one before the first is no record: its
+   * address says where the stack was when the first was made. */
+  uint64_t recorded;
+  struct __weavec_rt_local *locals;
+  /* RFC 0055 amendment 17: the type that the function called `allocator` (a
+   * hash of its name) is to allocate for, which it takes when it starts. */
+  struct __weavec_rt_type *allocates;
+  uint64_t allocator;
+};
+struct __weavec_rt_local {
+  uintptr_t address;
+  uint64_t size;
+  const struct __weavec_rt_layout *layout;
+};
+/* A thread records so many, each nearer to the stack pointer than so many
+ * bytes when the next is made: the code that records one itself knows both. */
+enum { WeavecRtLocals = 1024, WeavecRtNearby = 1 << 20 };
+WEAVEC_RT_API extern __thread struct __weavec_rt_held_t __weavec_rt_held;
+/* What a thread that recorded none has for `locals`. */
+extern struct __weavec_rt_local weavecRtNoLocals[2];
+/* What each struct leads to, by the number of its type's bit, for the units
+ * that do not define it: the types of the blocks that it owns; all that it
+ * and they hold; and all that is changed through what they refer to. Each
+ * unit adds its own as the program starts. */
+struct __weavec_rt_leads_t {
+  uint64_t owned[64];
+  uint64_t below[64];
+  uint64_t beyond[64];
+};
+WEAVEC_RT_API extern struct __weavec_rt_leads_t __weavec_rt_leads;
+/* Some types, and those that the table says of some structs. */
+struct __weavec_rt_types {
+  uint64_t bits;
+  uint64_t owned;
+  uint64_t below;
+  uint64_t beyond;
+};
+struct __weavec_rt_lead {
+  uint64_t type; /* Its bit; 0: the unit's globals (`below` alone). */
+  struct __weavec_rt_types owned;
+  struct __weavec_rt_types below;
+  struct __weavec_rt_types beyond;
+};
+WEAVEC_RT_API void __weavec_rt_add_leads(const struct __weavec_rt_lead *leads,
+                                         size_t count);
 /* RFC 0055 section 7: a fast safe unit's typed allocation of `size` bytes
  * and its typed release (`size` SIZE_MAX when the release is not sized):
  * `how` is the form (WeavecRtFormMalloc, WeavecRtFormNew,
@@ -337,6 +428,19 @@ WEAVEC_RT_API void __weavec_rt_give(void *p, size_t size, unsigned how,
  * `operator delete`: the short paths stay off (its allocations are its
  * own). */
 extern int weavecRtForeign;
+/* The shadow or the heap could not be reserved: nothing records what is
+ * allocated. */
+extern int weavecRtUnrecorded;
+/* weavec_host.c (RFC 0038 amendment 31): whether the program is one that
+ * weavec-cc did not link, whose calls to `free` the runtime takes; looks at the
+ * images loaded since the last time; and whether one of them has guarded code,
+ * whose accesses to the program's heap are not checked. */
+extern int weavecRtInHost;
+void weavecRtScanHost(void);
+int weavecRtHostIsGuarded(void);
+/* The function that the process's calls of `name` reach; null if there is
+ * none. */
+void *weavecRtProcessSymbol(const char *name);
 /* RFC 0055 section 3: a fast unit's `realloc` (D3): the old block's type
  * wins, from its type's pool; `type`, the site's, gives a null or untyped
  * block its type; `site` as `realloc_at`'s (a typed one returns the old
@@ -359,7 +463,59 @@ WEAVEC_RT_API void __weavec_rt_note_type(const void *block,
 WEAVEC_RT_API uint64_t __weavec_rt_cast(const void *address,
                                         const struct __weavec_rt_layout *target,
                                         const struct __weavec_rt_site *site);
+/* Amendment 58: the same of a block that the call just returned, for a size
+ * that may be 0: a block of no bytes is an array of no objects, and 0 is
+ * returned. */
+WEAVEC_RT_API uint64_t
+__weavec_rt_cast_new(const void *address,
+                     const struct __weavec_rt_layout *target,
+                     const struct __weavec_rt_site *site);
+/* RFC 0054 amendment 32: a safe function makes a `void *` of a pointer to
+ * `type`: a block that nothing gave a type holds that, if `type` is a scalar
+ * without pointers or the size of the block. */
+WEAVEC_RT_API void __weavec_rt_opens(const void *address,
+                                     const struct __weavec_rt_layout *type);
+/* RFC 0054 amendment 40: an allocation of a size that says nothing of `type`
+ * is to be one, which other structs begin with: in a block with no type yet
+ * and room for more, one of those may be what it was made for. The first
+ * conversion to one says so. */
+WEAVEC_RT_API void __weavec_rt_begins(const void *address,
+                                      const struct __weavec_rt_layout *type);
+/* RFC 0054 amendment 32: a function that is not safe gives out the bytes at
+ * `address`. At the start of a block of plain bytes, the block has no type yet;
+ * inside a block, code that is not safe divides it among objects, and what a
+ * safe function converts a pointer into it to is believed from now on. */
+WEAVEC_RT_API void __weavec_rt_divides(const void *address);
+/* RFC 0054 amendment 32: a safe function has the C library write `bytes` bytes
+ * through a `void *`: of any value (`how` 0); copies of those at `from`, in an
+ * object of `source` if the program says so (1); the object's own elements, of
+ * `bytes` bytes each, in another order (2); or zeroes (3). `bad-cast` when that
+ * would make a pointer of them. A block with no type then holds what it was
+ * given, `text` for bytes. */
+WEAVEC_RT_API void
+__weavec_rt_written(const void *to, uint64_t bytes, uint32_t how,
+                    const void *from, const struct __weavec_rt_layout *source,
+                    const struct __weavec_rt_layout *text,
+                    const struct __weavec_rt_site *site);
+/* RFC 0054 amendment 51: a call's result was converted, which has `run` bytes
+ * of the type after `__weavec_rt_cast`; its declaration says `count` elements
+ * of `element` bytes. Returns their bytes where the memory has no record that
+ * knows better. */
+WEAVEC_RT_API uint64_t __weavec_rt_sized(const void *address, uint64_t run,
+                                         uint64_t count, uint64_t element);
+/* RFC 0074 section 4: a safe C++ function reads the value at `value` through
+ * an iterator of a list, a map or a set: `iterator-end` unless it is `offset`
+ * bytes into a node, a heap block of the type `node`. The end is links in the
+ * container's own object. With `elsewhere`, an allocator of the program's own
+ * may have put the nodes in its memory: only what is of another type, or on a
+ * stack, is none. */
+WEAVEC_RT_API void __weavec_rt_element(const void *value,
+                                       const struct __weavec_rt_layout *node,
+                                       uint64_t offset, int elsewhere,
+                                       const struct __weavec_rt_site *site);
 /* The C++ downcast's check failed (the class's own test said no). */
+/* Whether `address` is on the calling thread's stack. */
+int weavecRtOnStack(uintptr_t address);
 WEAVEC_RT_API void __weavec_rt_cast_fail(const void *address,
                                          const struct __weavec_rt_layout *target,
                                          const struct __weavec_rt_site *site);
@@ -376,6 +532,29 @@ struct __weavec_rt_member {
 WEAVEC_RT_API void __weavec_rt_union_fail(uint64_t tag,
                                           const struct __weavec_rt_member *member,
                                           const struct __weavec_rt_site *site);
+/* Amendment 35: a call is lent `member`, a place in a tagged union: gives how
+ * many the thread's calls were lent before, which the caller puts back when the
+ * call has returned. */
+WEAVEC_RT_API uint64_t __weavec_rt_lend_union(const void *member,
+                                              const struct __weavec_rt_site *site);
+/* `size` bytes at `address` are written, a tagged union or a struct with one
+ * (all ones: what is left of its block): `union-member` when a union there is
+ * lent. */
+WEAVEC_RT_API void __weavec_rt_lent_check(const void *address, uint64_t size,
+                                          const struct __weavec_rt_site *site);
+/* RFC 0043 amendment 49: `n->next = l->head`, where `n->next` still owns
+ * `block` (`owner-leak`). Amendment 70: `l->head = n->next`, which takes `node`
+ * (null for the other) out of `place`, where `place` owns `block` and not the
+ * node. Amendment 117: `free(node)`, where its member `place` still owns
+ * `block` (`released`: 1). RFC 0064 section 2: `free(node)`, where its member
+ * `place` counts `block` owners, more than one (`owner-count`; `released`: 2).
+ * RFC 0043 amendment 372: a loop has ended that empties the object whose member
+ * `place` still owns `block` (`released`: 3).
+ */
+WEAVEC_RT_API void __weavec_rt_link_fail(const void *block, const char *place,
+                                         const char *node,
+                                         const struct __weavec_rt_site *site,
+                                         uint32_t released);
 /* RFC 0054 section 1.2: a local of a safe function whose address leaves
  * it (`size` bytes: an array of `layout`'s type), recorded for its scope:
  * push gives the depth to pop back to. */
@@ -390,12 +569,23 @@ WEAVEC_RT_API void *__weavec_rt_alloc_typed(size_t size, unsigned form,
                                             struct __weavec_rt_type *type);
 WEAVEC_RT_API void *__weavec_rt_calloc_typed(size_t count, size_t size,
                                              struct __weavec_rt_type *type);
+/* `strdup` and `strndup`: a block of `type`, which is `char`. */
+WEAVEC_RT_API char *__weavec_rt_strdup_typed(const char *s,
+                                             struct __weavec_rt_type *type);
+WEAVEC_RT_API char *__weavec_rt_strndup_typed(const char *s, size_t count,
+                                              struct __weavec_rt_type *type);
 /* C++'s `operator new` and `operator new[]` (`how`: WeavecRtNewArray,
  * WeavecRtNewNothrow), which throw or return null as theirs do. */
 enum { WeavecRtNewArray = 1, WeavecRtNewNothrow = 2 };
 WEAVEC_RT_API void *__weavec_rt_new_typed(size_t size,
                                           struct __weavec_rt_type *type,
                                           unsigned how);
+/* RFC 0041 amendment 20: the result of a safe C function points to a local
+ * of its own, or holds a pointer that does (`stack-escape`); `local` is empty
+ * for a compound literal. */
+WEAVEC_RT_API void
+__weavec_rt_local_escape(const char *function, const char *local,
+                         const struct __weavec_rt_site *site);
 /* RFC 0045 (Y4): a safe function's result `address` points into its own
  * frame, or a frame it called (`stack-escape`). */
 WEAVEC_RT_API void __weavec_rt_frame_escape(uintptr_t address,
@@ -415,8 +605,87 @@ __weavec_rt_division(const struct __weavec_rt_site *site, unsigned bits);
 /* RFC 0051 section 7: the calling thread's alternate signal stack, on which
  * the fault handler reports a full stack (`stack-exhaustion`): made when
  * the thread has none, given back when it ends. */
+/* RFC 0067 section 6 (weavec_threads.c): safe code is about to start a thread
+ * that it lends `object` to, or shares it with (null: neither). */
+WEAVEC_RT_API void __weavec_rt_lend(const void *object);
+/* The call that was to start it is back, with `status` (0: it runs), and its
+ * handle; and so is one that joined a thread. */
+WEAVEC_RT_API void __weavec_rt_lent(int status, uintptr_t handle);
+WEAVEC_RT_API void __weavec_rt_joined(int status, uintptr_t handle);
+/* Section 7: how many of the threads that safe code started run; and what safe
+ * code calls that found one where it asked for none: `what`, "'verbose' is
+ * changed" (`use-while-shared`). */
+WEAVEC_RT_API extern uint32_t __weavec_rt_running;
+WEAVEC_RT_API void __weavec_rt_not_alone(const char *what,
+                                         const struct __weavec_rt_site *site);
+/* RFC 0046 amendment 43: stops the program if another thread runs, whoever
+ * started it: `what`, "'setenv' is called". */
+WEAVEC_RT_API void __weavec_rt_alone(const char *what,
+                                     const struct __weavec_rt_site *site);
+/* A thread is started by another, and ends (`handle`: on Darwin, which tells
+ * of each, its pthread_t; on Linux 0). */
+void weavecRtBegins(uintptr_t handle);
+void weavecRtEnds(uintptr_t handle);
+/* Section 5: a pointer in the struct that a thread is given, `offset` bytes
+ * into it, and how much it says that it reaches: `count` elements of `size`
+ * bytes, or as many as the integer of `width` bytes says that is `count` bytes
+ * into the struct (or up to the pointer there). */
+struct __weavec_rt_lent_part {
+  const char *name;
+  uint64_t offset;
+  uint64_t count;
+  uint64_t width;
+  uint64_t size;
+  uint64_t flags;
+};
+enum {
+  WeavecRtLentWrites = 1,
+  WeavecRtLentSigned = 2,
+  WeavecRtLentEnded = 4
+};
+/* The parts of arrays that `object` says it has, before a thread is given it
+ * (`starts`) or a function is: no other thread may change them, nor use what
+ * is changed through them (`overlap-while-shared`). */
+WEAVEC_RT_API void __weavec_rt_parts(const void *object,
+                                     const struct __weavec_rt_lent_part *parts,
+                                     uint32_t count, uint32_t starts,
+                                     const struct __weavec_rt_site *site);
+/* The call that starts it (`handle`, where the platform tells of the thread
+ * apart from the call): a number for what it is given (0: nothing that is
+ * watched); the thread, as it begins; as it ends, or was not started. */
+unsigned weavecRtGive(uintptr_t handle);
+unsigned weavecRtGivenTo(uintptr_t handle);
+void weavecRtGiven(unsigned number);
+void weavecRtGiveBack(unsigned number);
+/* Whether another thread runs that was given something in the `size` bytes at
+ * `low`; how many run. */
+int weavecRtIsGiven(uintptr_t low, size_t size);
+/* The records of the locals of the calling thread and of those it was started
+ * from, copied for a thread that it starts (null: none); given back; and what
+ * the calling thread was started with (weavec_types.c). */
+struct weavecRtInherited;
+struct weavecRtInherited *weavecRtCopyRecords(void);
+void weavecRtDropRecords(struct weavecRtInherited *records);
+void weavecRtInherit(const struct weavecRtInherited *records);
+/* Around a fork, whose child has one thread. */
+void weavecRtThreadsLock(void);
+void weavecRtThreadsUnlock(int child);
+extern unsigned weavecRtThreadsGiven;
+
 void weavecRtAltStack(void);
 void weavecRtAltStackDrop(void);
+
+/* RFC 0055 amendment: mappings of one size that ended threads leave to the
+ * ones that start (a mapping of its own for each costs the kernel's lock on
+ * the address space, and its pages). No lock: a child of a fork may take and
+ * give. */
+enum { WeavecRtKept = 16 };
+struct weavecRtKept {
+  void *maps[WeavecRtKept];
+};
+/* One of `bytes` bytes, as it was given; NULL when none can be mapped. */
+void *weavecRtMapKept(struct weavecRtKept *kept, size_t bytes);
+void weavecRtUnmapKept(struct weavecRtKept *kept, void *map, size_t bytes);
 /* RFC 0045 section 9: called by each fast safe C++ unit's constructor: the
  * container annotations of every unit are ignored. */
 WEAVEC_RT_API void __weavec_rt_fast_program(void);
@@ -464,7 +733,8 @@ WEAVEC_RT_API size_t __weavec_rt_size(const void *p);
  * (free, operator delete, operator delete[]: weavecRtReleaseName) of `size`
  * bytes, SIZE_MAX when not sized, called from `caller` (or null); the form a
  * release called from `caller` checks (any, from Darwin's shared cache:
- * amendment 1); a block another allocator's call returned recorded as
+ * amendment 1; for `free`, from a library with an `operator delete` of its
+ * own: amendment 21); a block another allocator's call returned recorded as
  * `form`; an invalid release by another form (`size` SIZE_MAX) or size. */
 void *weavecRtAllocForm(size_t size, size_t alignment, unsigned form);
 /* (RFC 0040 section 5.5: `site` is a guarded call's, or null.) */
@@ -480,7 +750,12 @@ void weavecRtSetForm(void *p, unsigned form);
 /* RFC 0040 section 5.5: a bad release of `p` by `by` (free, realloc,
  * operator delete[...]): `why` it is no live block's start (null: inside
  * one); the allocation's form, or (`size`) a sized release's size. */
-enum { WeavecRtDoubleFree, WeavecRtInvalidFree, WeavecRtMismatch };
+enum {
+  WeavecRtDoubleFree,
+  WeavecRtInvalidFree,
+  WeavecRtMismatch,
+  WeavecRtShared /* RFC 0067: another thread was given it, and runs. */
+};
 struct weavecRtRelease {
   unsigned kind;
   const char *by;
@@ -506,14 +781,34 @@ struct weavecRtHeapObject {
   uint32_t released;
   /* RFC 0054 section 1.2: the index + 1 of its type (0: none). */
   uint32_t type;
+  /* RFC 0036 amendment 12: it is a mapping, which the program unmapped. */
+  int mapping;
 };
 struct weavecRtHeapObject weavecRtHeapObjectAt(uintptr_t address);
+/* The type of the live block that starts at `address`, and its size; 0 when
+ * there is none, or it has none. */
+uint32_t weavecRtTypeOfWhole(uintptr_t address, uint64_t *size);
+void weavecRtOpens(const void *address, const struct __weavec_rt_layout *type);
 /* The end of the arena slot `address` lies in (the bytes after it are
  * another slot's, whatever their shadow says), or 0 outside the arena. */
 uintptr_t weavecRtHeapSlotEnd(uintptr_t address);
+/* RFC 0035 amendment 17: whether [address, address + n) lies in one live
+ * block, none of whose bytes the program poisoned itself: then every byte is
+ * addressable, whatever `n` is. */
+int weavecRtInOneBlock(uintptr_t address, uint64_t n);
+/* The program poisons bytes of [begin, end) itself, through ASan's
+ * interface. */
+void weavecRtPoisonsIn(uintptr_t begin, uintptr_t end);
 /* RFC 0054 section 1: the block's type (index + 1 in the table of types),
  * set once an allocation or a conversion gives it one. */
 void weavecRtSetBlockType(uintptr_t base, uint32_t type);
+/* RFC 0054 amendment 32: the type of a block that is divided among objects;
+ * and gives a block `type` (0, or this) in place of its own, out of any pool. */
+#define WEAVEC_RT_DIVIDED UINT32_MAX
+/* RFC 0054 amendment 40: added to the type of a block whose object was only
+ * begun: a struct that others begin with, in a block with room for more. */
+#define WEAVEC_RT_BEGUN 0x40000000U
+void weavecRtRetypeBlock(uintptr_t base, uint32_t type);
 /* The table of types (weavec_types.c): a layout's index + 1, made on first
  * use (0 when the table is full), and the layout and name of an index. */
 uint32_t weavecRtTypeIndex(const struct __weavec_rt_layout *layout);
@@ -540,7 +835,8 @@ enum {
    * block to its pool. */
   WeavecRtSiteTyped = 16,
   /* Section 10: verify mode's monitor of a believed access, which a released
-   * heap block passes (its pointer reaches memory of its type). */
+   * heap block passes (its pointer reaches memory of its type); and a pointer
+   * that is copied, not used (RFC 0056 amendment 74). */
   WeavecRtSiteBelieved = 32,
   /* RFC 0056 section 5: a found bound's conversion to a declared one
    * (`bounds-conversion`). */
@@ -884,11 +1180,6 @@ __weavec_rt_convert_string(uintptr_t address, uintptr_t hi,
 /* RFC 0042 section 9: called by each typed unit's constructor; the
  * program records no heap stacks unless WEAVEC_RT_HEAP_STACKS says so. */
 WEAVEC_RT_API void __weavec_rt_typed_program(void);
-/* RFC 0041 section 5: a safe function's escaping parameter must not point
- * into the calling thread's stack (`stack-escape`). */
-WEAVEC_RT_API void
-__weavec_rt_escape_check(uintptr_t address,
-                         const struct __weavec_rt_site *site);
 
 /* RFC 0039 section 6: a failed check of the C++ library (libc++'s trap,
  * libstdc++'s assertion function, libc++'s verbose abort), reported as
@@ -957,8 +1248,9 @@ int weavecRtFrameKnown(const struct __weavec_rt_frame *frame);
  * `[low, high)` is the run: the largest range around the pointer that the
  * record of what holds it shows to be whole objects of the element's type,
  * one after another, with the pointer at the start of one of them (or one
- * past the last). Memory with no record is one object, a released block
- * and null are empty. */
+ * past the last). Memory with no record is one object, or, outside the
+ * thread's stack, for a pointer to bytes the string there, if there is one
+ * (amendment 41); a released block and null are empty. */
 struct __weavec_rt_bounds {
   uintptr_t low;
   uintptr_t high;
@@ -985,10 +1277,33 @@ struct __weavec_rt_question {
   int64_t declaration;
   uint64_t asked;
   struct __weavec_rt_question *next;
+  /* The last answer that was a part of one object: four numbers of 16 bits,
+   * the block's type (0: none yet), the offset asked for, and the part's
+   * first and end offsets; or (amendment 69) a flexible array member's: the
+   * type, 0, the member's offset, and 0. */
+  uint64_t part;
 };
 WEAVEC_RT_API struct __weavec_rt_bounds
 __weavec_rt_bound(const void *pointer, const struct __weavec_rt_layout *element,
                   struct __weavec_rt_question *question);
+/* RFC 0056 amendment 73: the answers that were a part of one object, for every
+ * question: `question->part` is only the last of one that is asked at several
+ * offsets by turns. An entry's words are written apart, by any thread: `mixed`
+ * is the element's layout exclusive-or'ed with `part`, so that two halves of
+ * different entries answer nobody. */
+struct weavecRtPart {
+  uint64_t mixed;
+  uint64_t part;
+};
+#define WeavecRtPartCount 512U
+extern struct weavecRtPart weavecRtParts[WeavecRtPartCount];
+static inline struct weavecRtPart *
+weavecRtPartFor(const struct __weavec_rt_layout *element, uint32_t place) {
+  const uint64_t key = ((uint64_t)(uintptr_t)element >> 3) ^ place;
+  return &weavecRtParts[(key * UINT64_C(0x9E3779B97F4A7C15)) >> 55];
+}
+/* Forgets them: a layout may be another one's at its address (`dlclose`). */
+void weavecRtForgetParts(void);
 /* The general path (weavec_types.c): every row of section 3's table. */
 struct __weavec_rt_bounds
 weavecRtBoundSlow(uintptr_t address, const struct __weavec_rt_layout *element,
@@ -1031,7 +1346,9 @@ void weavecRtFailForeign(const char *function, uint64_t bytes,
 /* Section 3.1: the objects a unit defines that have no redzone (a string
  * literal, a constant the linker may merge, a global with a section): each
  * record is the object's address as an offset from the record, and its
- * size. */
+ * size; with WeavecRtExtentFar in the size, the offset is that of a pointer to
+ * the object, which another image may define (amendment 71). */
+#define WeavecRtExtentFar (UINT64_C(1) << 63)
 struct __weavec_rt_extent {
   int64_t address;
   uint64_t size;
@@ -1048,6 +1365,9 @@ __weavec_rt_extents_unregister(const struct __weavec_rt_extent *extents,
  * that object. */
 int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
                       const struct __weavec_rt_global **global);
+/* Changes whenever what the units registered does. */
+uint64_t weavecRtDefinedGeneration(void);
+void weavecRtDefinedChanged(void);
 /* An object the runtime records for the process: the program's arguments
  * and environment. */
 void weavecRtAddExtent(uintptr_t address, uint64_t size);
@@ -1072,6 +1392,13 @@ int weavecRtDynamicLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size);
 /* RFC 0040 sections 5.5, 9: a guarded call's release, with its site. */
 WEAVEC_RT_API void __weavec_rt_free_at(void *p,
                                        const struct __weavec_rt_site *site);
+/* C23's: they work with a C library that has none, too. */
+WEAVEC_RT_API void
+__weavec_rt_free_sized_at(void *p, size_t size,
+                          const struct __weavec_rt_site *site);
+WEAVEC_RT_API void
+__weavec_rt_free_aligned_sized_at(void *p, size_t alignment, size_t size,
+                                  const struct __weavec_rt_site *site);
 WEAVEC_RT_API void *__weavec_rt_realloc_at(void *p, size_t size,
                                            const struct __weavec_rt_site *site);
 WEAVEC_RT_API void *
@@ -1132,6 +1459,22 @@ enum { WeavecRtReportFrames = 32 };
 /* The calling thread's number (T<n>; the main thread is T0) and stack. */
 unsigned weavecRtThread(void);
 void weavecRtOwnStack(uintptr_t *low, uintptr_t *high);
+/* Whether `address` is in the process's arguments and environment, as the
+ * kernel put them on the main thread's stack: the arrays of pointers, or
+ * (`*text`) the strings above them. */
+int weavecRtInArguments(uintptr_t address, int *text);
+/* Whether the byte at `at` can be read. */
+int weavecRtReadable(uintptr_t at);
+/* RFC 0056 amendment 43: what the program maps and unmaps, `size` bytes at
+ * `low`, and the mapping that holds `address`. */
+void weavecRtAddMapping(uintptr_t low, uint64_t size);
+void weavecRtDropMapping(uintptr_t low, uint64_t size);
+int weavecRtMappingAt(uintptr_t address, uintptr_t *base, uint64_t *size);
+/* RFC 0036 amendment 12: the pages of a mapping that was unmapped, which stay
+ * reserved until a sweep finds no pointer into them. */
+int weavecRtReserve(uintptr_t low, size_t bytes);
+int weavecRtReserved(uintptr_t low, uintptr_t high);
+void weavecRtUnreserve(uintptr_t low, uintptr_t high);
 /* Up to `max` call addresses from the frame records at `fp`, after `pc`
  * (a faulting instruction) or else past the runtime's own frames. */
 unsigned weavecRtUnwind(uintptr_t *frames, unsigned max, uintptr_t fp,
@@ -1147,6 +1490,9 @@ unsigned weavecRtStackGet(uint32_t id, uintptr_t *frames, unsigned max,
 void weavecRtStoreStats(size_t *entries, size_t *bytes);
 /* The frames a heap block's stack keeps (WEAVEC_RT_HEAP_STACKS; 0: none). */
 extern unsigned weavecRtHeapStacks;
+/* Whether the variable said so: a program with a safe function keeps none
+ * by default (RFC 0042 section 9). */
+extern int weavecRtHeapStacksSet;
 /* A mapping of the runtime's that neither the sweep nor a core dump reads. */
 void weavecRtExcluded(void *p, size_t bytes);
 
@@ -1172,7 +1518,7 @@ void weavecRtSymbolize(const uintptr_t *pcs, unsigned count,
 /* The library's interface version (libweavec_rt.so.<abi>,
  * libweavec_rt.<abi>.dylib), raised whenever an entry point, the shadow
  * encoding or a site record changes. */
-#define WEAVEC_RT_ABI 54
+#define WEAVEC_RT_ABI 55
 
 /*===-- Internal -----------------------------------------------------------===*/
 
@@ -1217,6 +1563,43 @@ void weavecRtMarkHeap(void);
 /* RFC 0045 section 9: calls `visit` with each live heap block's start and
  * size (a late fast unit clears what containers marked). */
 void weavecRtEachLive(void (*visit)(uintptr_t base, size_t size));
+
+/* RFC 0065: leaks at exit. `WEAVEC_RT_LEAKS=1` was set. */
+extern int weavecRtLeaks;
+/* Has the check run when the process ends. */
+void weavecRtReadyLeaks(void);
+/* The stack of a block that is meant to stay (`__lsan_ignore_object`): no
+ * stack has this id. */
+enum { WeavecRtStays = 0xFFFFFFFFu };
+/* Lost blocks with one allocation stack and one type; `below` are those that
+ * only they point to. */
+struct weavecRtLeak {
+  uint32_t stack;
+  uint32_t type;
+  size_t blocks;
+  size_t bytes;
+  size_t below;
+  size_t belowBytes;
+};
+/* Reports what is lost now: 1 if anything is, 0 if nothing is, -1 if the
+ * threads could not be stopped or the memory not read (weavec_sweep.c). */
+int weavecRtFindLeaks(void);
+/* The mark's side (weavec_alloc.c), with every thread stopped: maps what it
+ * needs (0: it could not); then weavecRtMarkWords marks what the roots reach;
+ * the last marks the rest of what is reached and finds what is lost. */
+int weavecRtLeaksBegin(void);
+void weavecRtLeaksEnd(int scanned);
+/* With the threads running: the lost blocks, as `count` leaks, the largest
+ * first. */
+const struct weavecRtLeak *weavecRtLeaksFound(size_t *count);
+/* Marks the block that `address` is in as one that stays; what the calling
+ * thread allocates between the two calls stays as well. */
+void weavecRtStay(uintptr_t address);
+void weavecRtStaying(int on);
+/* The reports (weavec_report.c). */
+void weavecRtReportLeaks(const struct weavecRtLeak *leaks, size_t count);
+/* Ends the program after a report of leaks. */
+void weavecRtLeaksExit(void);
 /* RFC 0042 section 9: clears the marked released blocks, in a program with
  * typed code (weavecRtTypedProgram). */
 extern int weavecRtTypedProgram;
@@ -1267,6 +1650,7 @@ enum {
   WeavecRtStatBoundsNone,
   /* RFC 0058 section 10: typed releases that found a mark. */
   WeavecRtStatReferenced,
+  WeavecRtStatHeld, /* RFC 0062. */
   WeavecRtStatCount
 };
 extern unsigned long long weavecRtStats[WeavecRtStatCount];

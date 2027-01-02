@@ -36,7 +36,7 @@ At a link, the same flag prints what the safe files agreed on, and ends with `cl
 ```json
 {
   "schema": "weavec-ledger",
-  "version": 18,
+  "version": 19,
   "producer": { "name": "weavec-cc", "version": "%VERSION%" },
   "units": [
     {
@@ -103,7 +103,7 @@ A file that fails to compile still writes a ledger of what was checked, with `"p
 ## The audit
 
 ```sh
-weavec-cc --weavec-audit build/ledger/
+weavec audit build/ledger/
 ```
 
 The audit reads ledgers, or directories of them, and prints what the program's safe code trusts:

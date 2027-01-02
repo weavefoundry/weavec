@@ -22,7 +22,7 @@ struct node {
 // as one of Safe C++ does (it calls no `tests_released`); since RFC 0058
 // §9 a checked unit does not tell the runtime otherwise either (a pooled
 // slot is a block nobody referenced): only a unit in verify mode does.
-// CHECK-DAG: @[[TYPE:__weavec.type[.0-9]*]] = private global { i64, i64, ptr, i64 } { i64 {{-?[0-9]+}}, i64 0, ptr @__weavec.layout.{{[0-9A-F]+}}, i64 0 }, align 16
+// CHECK-DAG: @[[TYPE:__weavec.type[.0-9]*]] = private global { i64, i64, ptr, i64, i64 } { i64 {{-?[0-9]+}}, i64 0, ptr @__weavec.layout.{{[0-9A-F]+}}, i64 0, i64 {{-?[0-9]+}} }, align 16
 // CHECK-DAG: @[[TYPED:__weavec.site[.0-9]*]] = private unnamed_addr constant { i64, i32, i16, i16 } {{.*}}, i16 16 }
 // CHECK-LABEL: define {{.*}} @make.weavec.safe(
 // CHECK: call noalias ptr @__weavec_rt_take(i64 16, ptr @__weavec.type{{[.0-9]*}}, i32 0)
@@ -45,7 +45,8 @@ void drop(struct node *WEAVEC_OWNED n) { free(n); }
 // FULL-LABEL: define {{.*}} @grow(
 // FULL-NOT: realloc_typed
 // FULL: call ptr @__weavec_rt_realloc_at(
-struct node *WEAVEC_OWNED grow(struct node *WEAVEC_OWNED nodes, size_t n) {
+struct node *WEAVEC_OWNED grow(struct node *WEAVEC_OWNED_IF(return != NULL) nodes,
+                               size_t n) {
   return realloc(nodes, n * sizeof *nodes);
 }
 

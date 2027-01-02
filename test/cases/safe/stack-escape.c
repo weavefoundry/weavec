@@ -1,18 +1,15 @@
-// RFC 0041 §5: an escaping parameter must not point into the stack; RFC
-// 0048 §7: its entry checks it, at the call that passes it.
+// RFC 0041 §6, amendment 20: what a safe function returns does not point to a
+// local of its own, however the address got there.
 // FLAGS: -O1
 #include <weavec.h>
 
-struct node { struct node *next; int v; };
-static struct node *head;
+struct node { int *at; };
 
-WEAVEC_SAFE void push(struct node *WEAVEC_ESCAPES n) {
-  n->next = head;
-  head = n;
-}
+WEAVEC_SAFE struct node made(int x) {
+  int v = x;
+  struct node n = {0};
+  n.at = &v;
+  return n;
+} // TRAP: stack-escape
 
-int main(void) {
-  struct node mine = {0, 1};
-  push(&mine); // TRAP: stack-escape
-  return head->v;
-}
+int main(void) { return *made(3).at; }

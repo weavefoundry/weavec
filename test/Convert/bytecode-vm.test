@@ -1,0 +1,3 @@
+# A bytecode compiler and its virtual machine in several files: a scanner, a
+# parser that writes chunks of code, a table of interned strings and a stack.
+# RUN: %convert %S/Inputs/bytecode-vm

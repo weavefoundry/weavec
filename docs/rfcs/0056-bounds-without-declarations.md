@@ -277,8 +277,7 @@ WEAVEC_SAFE const char *skip(const char *p) {
 ### Accepted stops
 
 - **Memory with no record, indexed through a pointer with no
-  declaration**: a mapped file kept in a field with no annotation, a
-  buffer a library that WeaveC did not compile hands to a callback. The
+  declaration** (a mapping has one: amendment 43): a buffer a library that WeaveC did not compile hands to a callback. The
   program stops at the first index past one object, and the report says
   that the address has no record and that the declaration needs a bound.
   The same code is a compile error today.
@@ -318,7 +317,7 @@ hands to something that reads past its first object has a bound, a range
    (§3).
 
 A pointer declared `WEAVEC_NULL_TERMINATED` is a string as before, with
-`string-index` and `string-write`. A `char *` with no annotation is not a
+`string-write` (and `string-index`: amendment 40). A `char *` with no annotation is not a
 string: its found bound is its object's bytes, which may be read and, if
 the pointer is not to `const`, written.
 
@@ -661,7 +660,7 @@ weavec: the bounds were found: <the object's paragraph, as a guard's report give
 or, with no record,
 
 ```
-weavec: the pointer has no declared bound and <address> has no record (memory WeaveC did not allocate or define): one object; declare the bound of '<declaration>'
+weavec: the pointer has no declared bound and <address> has no record (memory WeaveC did not allocate or define): one object, or one string; declare the bound of '<declaration>'
 ```
 
 or, for a released block, `weavec: the bounds were found: the block was
@@ -783,8 +782,6 @@ int main(void) {
 
 ## Future work
 
-- **Declared strings indexed** (`string-index`): the found bound of the
-  string's object could replace the `strlen` the rule asks for.
 - **Variadic functions of the program** (499 errors): a call checked
   against a `format` attribute, as the library's rows are.
 - **A bound for a result**, passed back as §6 passes parameters, if the
@@ -805,7 +802,8 @@ Accepted as drafted on 2026-12-03.
   type that the runtime's records show (§3), asked once for an arrival
   whose bound is needed (§2). `index-single` and `call-args` are narrowed
   to what §10 says.
-- **D3. No record is one object**, never believed, and the report says
+- **D3. No record is one object** (or one string: amendment 41), never
+  believed, and the report says
   what to declare.
 - **D4. Declarations keep their meaning and are never required.**
 - **D5. A safe caller passes the bounds it holds** to a safe body through
@@ -1055,6 +1053,542 @@ building it and from what S0 and the gates found. They override the body.
     and stopped on Darwin, where the call is the library's. A safe function's call of such a definition now gets the
     row's guards at the call, which the bounds it holds or finds replace
     (`guardLibraryCalls`, `test/Guards/found-bounds-members.c`).
+39. **A member's bound holds at a constant offset, from an element and in a
+    library call** (with RFC 0042 amendment 24). Three gaps of amendment 29.
+    LLVM's own walk to a pointer's base goes through `__weavec.object`,
+    whose argument is `returned`, so a guard at a constant distance past a
+    member of a global, a local or a reference (`int *p = g.a; p[2]`) was
+    proved inside the whole object and removed; the passes' walk now stops
+    at an object the bytes are not inside (`strippedBase`). `&s->a[i]` had no
+    mark, as `s->a[i]` has its index check, and so reached past `a` when
+    moved; it is now bounded by the array it names an element of, the whole
+    one for `&m[0][0]`, which C code walks. And a member passed to a library
+    function is marked too: the field limit covers only the first argument a
+    call writes, and only when LLVM still names the member (a global's
+    address is a constant that does not); the limit is now the rest of the
+    marked object where there is one. A row passed to a library function
+    (`memset(m[0], 0, sizeof m)`) is bounded by the whole array.
+40. **A declared string that is indexed has a found bound.** Adding
+    `WEAVEC_NULL_TERMINATED` to a parameter made `s[i]` and
+    `s += strspn(s, " ")` errors that the same code without it did not
+    have, so an annotation could only cost. A declared string is now an
+    arrival when the function indexes or steps it by a variable or backward,
+    with no `strlen` of it before; one that is read at constant offsets and
+    stepped forward by constants is a string as before, and asks nothing.
+    `string-index` remains under
+    `-fweavec-safe-bounds=declared`, and for what `c_str()` returns
+    (amendment 37: the library's object is not in the records).
+41. **A string with no record reaches to its end** (D3 narrowed). The
+    strings the C library keeps (`strerror`, `ctime`, `setlocale`,
+    `localeconv()->decimal_point`) are in no record, so `strlen` of one, or
+    `message[i]`, stopped a correct program at the string's second byte.
+    Where a pointer to bytes (`char`, `unsigned char`) points into memory
+    with no record, its bound is one past the zero byte that ends the string
+    there, when one comes before memory that is poisoned or not mapped, and
+    one byte otherwise. That is what every library function that takes a
+    string reads. The thread's own stack is left out: a local that is one
+    `char` has no record (§4), and one byte is its bound. (One whose address
+    is kept is on the heap, one of a guarded frame ends at its redzone, and
+    every global of a unit WeaveC compiled has a record: §3.1.) There only a declared string, which was
+    found to end where it arrived, and a result whose row says `ptr:str`
+    (`WeavecRtQuestionString`) reach to their end. The report says "one
+    object, or one string". Any other pointer into such memory still has one object.
+    Bytes that are not a string and have no record are bounded by the first
+    zero byte that follows them: declare the size of those.
+42. **`held` passes no bound a joined pointer has from one object (§6).** A
+    pointer believed to point to one object (a call's result with no declared
+    bound) is not held for a callee: the records may know more. A pointer
+    that joins such a result with null or, in a loop, with its own previous
+    value was held with that one object's bound, and the callee stopped at a
+    correct access (`while ((row = strsep(&rest, "\n")) != NULL)
+    length_of(row);`). What a joined pointer derives from is followed now
+    also where its bounds are already made. Test
+    `test/Guards/found-bounds-joined.c`.
+43. **A mapping is a record** (§3). A file mapped by `mmap` and kept in a
+    `const char *` stopped at its second byte. The runtime's `mmap` (a
+    checked version in the library table) keeps the range it returned, and
+    `munmap` takes what it unmaps out of it; pages mapped again inside a
+    range the program reserved (`MAP_FIXED`) stay part of it. The bound of a
+    pointer into one is the whole elements that fit, as for a block with no
+    type. A report calls it "the 8192-byte mapping". What a library maps
+    itself has no record, as before.
+44. **A conversion from `void *` to a plain type asks the same.** Where the
+    records answer neither yes nor no (RFC 0054 §2: the conversion is
+    believed), the bound was one object of the type, so
+    `unsigned char *p = mmap(…)` could read one byte. It is now what a
+    question about a pointer of that type there would find: the rest of the
+    mapping, the untyped block or the local it is in, or a string.
+45. **A pointer stepped in memory arrives (§2.1).** `l->p++` and `l->n += 4`
+    read a pointer from memory, and the read is no expression of its own in
+    Clang's tree, so it was not marked: in a lexer's `while (*l->p == ' ')
+    l->p++;` the pointer's bound was the one byte the function had read
+    through it, and the step's store stopped with `bounds-conversion`. The
+    step is made as `l->p = l->p + 1`, with the place evaluated once and the
+    value it holds marked, in C, for any place but a local variable (whose
+    value is followed from where it arrived). A parameter is such a place too:
+    in `while (n--) sum += *p++;` nothing else reads it, and the loop stopped
+    at the second element. Test
+    `test/Guards/found-bounds-step.c`.
+46. **A library call's `void *` has a found bound (§1, §3).** `strcpy(xmalloc(
+    strlen(x) + 1), x)`, `memcmp(a, b, n)` of two `const void *`: the rows
+    access bytes through a pointer to nothing that has a size, and the call
+    was an error (`call-args`, "its 0 bytes"). The runtime is now asked for
+    the bytes around such a pointer, with one of two elements of its own:
+    bytes that are read (or cleared: a row that fills with a constant zero)
+    run to the ends of the object, and bytes that are written to the nearest
+    pointers of the object's type (or its `bool`s), since bytes would forge
+    one; a member that holds none after them, and the padding, may be
+    written. Memory with no record is bounded by the shadow, as the guard
+    of the call would have it: a `void *` says nothing of one object. In a
+    guarded frame's local, which has no type recorded, the whole local is
+    the run. Bytes written through a parameter or a member keep the error,
+    which now says that nothing gives their number (and names a call, where
+    a macro made one, by its function): the declared bound
+    (`WEAVEC_SIZED_BY(n)`) is what holds a safe caller to objects without a
+    pointer (`pointer-bytes`). A pointer part of a layout says that it is a
+    `bool`, one byte and not eight. A C library function that glibc defines
+    in its headers (a fortified `strcpy`) is read by its row here too. Tests
+    `test/Safe/found-bounds.c`, `test/Guards/found-bounds-bytes.c`.
+47. **The first element's address (§2).** `&p[0]` was taken for a member of
+    the first object, so `memmove(&v->data[0], &v->data[1], n)`, a list's
+    removal of its first element, stopped as a write past one element. It is
+    `p`: a library call through it, or a step from it, needs `p`'s bound.
+    Test `test/Guards/found-bounds-first.c`.
+48. **A pointer made from a reference or `this` arrives (§2).** A fast
+    unit's accesses inside the object of a reference need no check, and
+    those at a computed offset or of a computed size (`std::memcpy(out, &r,
+    n)`, `reinterpret_cast<const char *>(&r)[n]`) read the shadow, which
+    says nothing when the object is a caller's local in a plain frame (RFC
+    0048 §5.2): they ran past it with no stop. `&r`, an array of `r`, and
+    `this` where it is converted are now marked as the other pointers are,
+    with the type of the object, and asked about where such an access needs
+    the bound. What a library class's member gives (`&v[0]`) is not
+    (amendment 37). `test/Guards/reference-bytes.cpp`.
+49. **Ends and cursors without a declaration (B3).** `while (r->cur < r->end)
+    c = *r->cur++;` is how C reads a buffer, and with nothing declared it
+    stopped: `r->end = buf + n` and the last `r->cur++` leave a pointer that
+    points to no element, where a pointer to one was believed.
+    `range(a, a + 3)`, a search that returns its `end`, and a token that
+    starts where the text ends stopped the same way, and nothing in the
+    report said that an end was meant. `WEAVEC_ENDED_BY` on a member, which
+    the rules accept, meant one object too.
+
+    A pointer to a number (an integer, a floating-point number, an `enum`, a
+    vector) or to `void`, with no declared bound, is now a **position**: it is
+    null, inside its object, or where the object's elements end. A safe
+    function believes nothing else of it. Every access through one, that of
+    its first element included, is compared with the bound found (§2) or held
+    by the caller (§6), and one through an end stops with
+    `pointer-out-of-bounds` where it is made. Where a position is stored,
+    passed or returned the function checks that it stayed with its object
+    (`bounds-conversion`, "is outside the object it was made from"), so that
+    the bound found for it next is that object's and not a neighbor's. A
+    declaration alone decides what is a position, so that units agree with
+    nothing to compare: a parameter, a result, a member and a global by their
+    type; a place with no declaration of its own (`*out`, an element, an
+    argument of an indirect call) by the type of what is stored, which the
+    checker marks (`__weavec.position`).
+
+    A pointer to a struct or to a pointer is believed as before: links are
+    most of what a program loads, and a cursor over an array of structs is
+    rare. Its end is declared: `struct token *WEAVEC_ENDED_BY(end) cur;`
+    makes a position of a member of any type, and of the member it names;
+    `WEAVEC_COUNTED_BY(0)` is an end alone. The report of an end that is
+    stored undeclared names both. `weavec fix --bounds` writes the first where
+    a function compares `cur < end`, in a loop or not, as certain: a cursor
+    over structs that declares nothing stops, and the annotation on a member
+    is no bound that a use could break (`test/Driver/found-cursor.c`).
+
+    In C++ a reference is never an end: `f(*p)` through a position is checked
+    where the reference is made.
+
+    What it costs is a question for an access that had none (`*c->slot`, one
+    object behind a member), and the bound a caller holds for `int *out`.
+    What it saves: a question about a pointer that the function stepped from
+    one it asked about has that answer, once the optimizer keeps the member
+    in a register, so a lexer's loop over `l->cur` asks once and not at each
+    byte.
+
+    What is lost: the end of a member array is where the next member starts.
+    `f(s.a + 4)` with `int a[4]; int b[4];` stopped where it was passed; now
+    `f` is given a position, and where no bound comes with it (a call through
+    a pointer, a stored cursor) a read through it is a read of `b[0]`, an
+    object of the same type in the same struct. A member of another type
+    after it stops, as does the end of the struct, and a direct call passes
+    the bound of `a` (§6).
+
+    A step of a local whose address the function gives away (`q += n;
+    use(&q)`) is checked where it is stored too; it was not, and `use` then
+    asked about whatever the pointer had reached. Tests
+    `test/Guards/positions.c`, `positions-inside.c`.
+50. **A generic container's bytes (§5, §10).** `qsort(v->data, v->length,
+    v->elem_size, compare)` writes bytes through a `void *` member. That was
+    `call-args`, as its declaration should say how many there are. It cannot:
+    the count is a product, and no annotation names one. What is behind the
+    member is now asked when the call runs, and counts as amendment 46's bytes
+    written do: no pointer of a typed object is among them. A parameter keeps
+    the rule, as its count is another parameter. Test
+    `test/Guards/found-bounds-generic.c`.
+51. **The last answer is kept (§6).** An interpreter reads `vm->ip` and
+    `vm->stack_top` from its struct at each instruction, and a lexer its
+    cursor at each character; each read arrives, and each arrival asked the
+    runtime. A bytecode interpreter of six files took 13 times clang's time,
+    most of it in 272 million questions. A function now keeps, for each
+    declaration it asks about in a loop or more than once, the last answer
+    and asks again only when the pointer is not to an element of that run, or
+    when a block may have ended since. What ends one:
+
+    - A release, a `realloc` that keeps its block among them. The runtime
+      counts them for the thread (`__weavec_rt_held.ended`), and the count is
+      compared with the one read when the question was asked, in a function
+      that calls something.
+    - Another thread's release. The thread that uses the block afterwards has
+      synchronized with the other, or the program has a data race: an atomic
+      operation stronger than `relaxed`, a function of the C or C++ library or
+      foreign code. The function that does it asks again, and counts it, for
+      its callers.
+    - A local whose space another one takes. A run of more than one element is
+      an array's, so a function that has none ignores this; one that has
+      asks again after the start of each local's lifetime.
+
+    A question about a string is not kept, nor one in a function that is not
+    optimized. With the marks that amendment 22 of RFC 0058 ends and the two
+    changes below, the interpreter's questions went from 272 million to 23,
+    and its time from 2.83 s to 1.00 s (clang's is 0.22). Tests
+    `test/Guards/found-bounds-kept.c`, `ir-found-bounds.c`.
+
+    A fast unit's guards are priced by the inliner as they were in C++ (RFC
+    0039, amendment 13), so that a stack's push is still inlined. And a
+    parameter that is a struct passed in two registers is now one parameter
+    (RFC 0043, amendment 17, gave up on such a function: `push(VM *vm, Value
+    value)` had no entry of its own, and its body used the shadow). The
+    checker says how many arguments a parameter is, from the C ABIs of x86-64
+    and AArch64, and says nothing where it does not know them (an over-aligned
+    or packed struct, a `long double` or a vector in it). Test
+    `test/Guards/safe-split-arguments.c`.
+52. **A byte after each literal (§3.1).** `c = *r->p++; if (c == '\0')
+    r->p--;` stopped with `bounds-conversion` in a correct program: the
+    linker lays string literals out one after another, so that a pointer one
+    past `"[abc"` is the first byte of the next literal, whose record answered
+    for it (amendment 49 rests on a pointer one past an object being in no
+    other). A mergeable constant that a unit records keeps one byte after it
+    now, which its record does not count. The linker no longer merges equal
+    literals of different units. Tests
+    `test/Guards/found-bounds-literal.c`, `found-bounds-table.c`.
+53. **Answers about globals are kept too (§3).** A question about a string
+    literal or a table searches the registered globals, which is the slowest
+    row (G3), and the answer does not change until an image is unloaded. Each
+    thread keeps the last 128 such answers, by address and element type, with
+    the number of the registry's changes. They are in the mapping that holds
+    the thread's recorded locals: the thread-local storage of a library that a
+    program loads with `dlopen` is too small for them.
+
+    Two more locals stay out of the runtime's way. One whose address the
+    compiler takes for its own comparison (RFC 0043, amendment 70) is no longer
+    recorded for it, so that a loop that frees a list pushes no record. And an
+    argument of a function with `...` is matched with its parameter again, so
+    that `char line[32]; snprintf(line, sizeof line, …)` stays on the stack;
+    since amendment 51 such a function's arguments matched nothing, and the
+    buffer was a heap block. Tests `test/Guards/ir-plain-frames.c`,
+    `found-bounds-kept.c`.
+54. **One of several arrivals is an arrival (B3).** A pointer that a function
+    stores, passes or returns is checked where arithmetic made it. A merge of
+    pointers (`b->lends ? b->lent : b->own`) counted as arithmetic, so each
+    call of such an accessor asked for a bound that its caller then asked for
+    again. Now a merge is checked only if one of its pointers was stepped.
+    Printing with cJSON, whose buffer is chosen this way, asked 71 million
+    questions in a benchmark and asks 32 million, in 0.73 of the time. Test
+    `test/Guards/ir-found-bounds.c`.
+56. **A struct that runs on has no next one (§1, B-A2).** With `struct text {
+    int *next; char bytes[]; }` and a block of `sizeof(struct text) + 16`, safe
+    code could write 16 characters into `p->bytes` and read `p[1].next`: both are
+    inside the block, and a pointer was made of text. `char bytes[1]`, the older
+    form, did the same with two structs from `calloc`. A pointer to a struct that
+    holds a pointer and whose last member may run on (an array of no size, or of
+    at most one element, its own or its last member's) is now not indexed,
+    stepped or offset, whatever its bound: `index-single` (`runsOn`). Such
+    structs are kept apart in every program we know, since each has its own size.
+    A struct with no pointer in it is not affected, nor is one whose last array
+    has two elements or more, which cannot run on. (Amendment 55 is the Safe C++
+    work's.) Test `test/Safe/trailing-array-step.c`.
+57. **What a hook allocates (§1).** `void *WEAVEC_SIZED_BY(size) my_malloc(size_t
+    size) { return hook(size); }`, where `hook` is a function pointer whose type
+    says nothing of its result, was `call-args` (_points to one object_), though
+    a `void *` with no declared bound is found everywhere else. The bytes at a
+    `void *` that must have a bound are now asked for when the program runs: a
+    hook that gives too few stops where it is returned or stored. Test
+    `test/Guards/found-bounds-hook.c`.
+58. **Arrays inside an array's elements, and in a union (§3).** A type's record
+    names its members, with an array member as its elements. An array in each
+    element of an array member (`struct { char name[16]; } e[4]`) had no part of
+    its own, and what is in a union was left out, since the record cannot say
+    which member is there. A pointer to such characters was then bounded by one:
+    `length(t->e[1].name)` stopped a correct program at the second character
+    where `length` is in another file (a caller in the same file passes what it
+    knows). In C++ this was every `std::string` of at most 15 characters in a
+    block of the heap, whose characters lie in a union with its capacity.
+
+    A part now says how many of it follow one another in each element, and a
+    question about characters or numbers is answered from a union's arrays as
+    well. The pointer was made where the tag, or the library, said that the
+    array is there, so only its extent is in question. Members of several types
+    may lie at one address: the answer is the longest array in which no pointer
+    lies or, where there is one in each, the shortest. A pointer in a union is
+    still one object. Tests `test/Guards/found-bounds-nested.c`,
+    `found-bounds-short-strings.cpp`.
+59. **An array inside a library object, or in a temporary** (§4). `int length(const
+    char *p)`, which steps through `p`, called as `length(name.c_str())` for a
+    local `std::string` with a short text, stopped at the second character: the
+    text is inside the local, whose frame in a fast unit is a plain one (RFC 0048
+    §5.2), and only a local of the program's own types was recorded. So did
+    `std::to_string(n).c_str()`, a `std::string` passed by value, and the `data()`
+    of a `std::array`. A record is kept for a named local with an array of the
+    program's; for any other local that has an array or a union in it, the
+    compiler now follows its address, and what is loaded from it or returned by a
+    call that is given it, and if any of them reaches a safe function that is
+    called, the local is laid out in a guarded frame, where the question finds
+    its extent. One that reaches none is in a plain frame as before; TinyXML,
+    which passes strings everywhere, takes the same time. In `boundAsked`
+    (`GuardExpand.cpp`). Test `test/Guards/found-bounds-library-arrays.cpp`.
+60. **A safe caller reaches the body of a safe function of another file** (§6).
+    Every function of the program that other files call has two forms: its
+    entry, which looks at the shadow for what each argument points to, and its
+    body, which believes it. A caller in the same file calls the body with the
+    bounds it holds; one in another file called the entry, unless the header
+    said `WEAVEC_SAFE` (RFC 0042 §6), and each call asked what the caller knew.
+    A caller cannot know that the function is safe, but the linker can:
+
+    - The file that defines a safe function also gives its body a hidden name,
+      `f.weavec.link.<hash>`, whose hash is of the declaration's bounds and of
+      the function's type (`linkName` in `GuardSafe.cpp`).
+    - A safe caller calls that name, and defines it weakly as a function that
+      calls `f`. Where `f`'s file is a safe one, compiled in the fast mode, and
+      declares the same bounds, the linker takes its body; else, and where `f`
+      is in a shared library, the weak one stays and `f` is called as before.
+      Two declarations that differ have two names, and never meet.
+    - The caller compares each argument with what the declaration says of it, as
+      for a function of its own file. Where one does not cover it, the call is
+      of `f`, whose entry looks at the shadow and reports as it did.
+    - The bounds go along (`held`), so that the body asks for none that a safe
+      caller had; for the address of one member (`&path->exact`) that is the
+      member. The array they are in is the compiler's, and does not make the
+      caller's frame a guarded one.
+
+    A call that may throw is the same. Neither `verify` nor the checked build
+    does this. The hidden switch is `-mllvm -weavec-linked-bodies=0`. A store of
+    keys and values in five files (a B-tree over pages) reads a key in 0.13 s
+    instead of 0.20 s, this amendment and RFC 0058's amendment 26 together.
+    Tests `test/Guards/linked-bodies.c`, `linked-bodies-cxx.cpp`.
+61. **The text after a header (B2).** `char *text = (char *)(h + 1);`, where `h`
+    came from a function and its block is `sizeof *h + n` bytes, was bounded by
+    the one `*h` unless `n` was a multiple of its size. The bound of a pointer to
+    a header that holds no pointer, in a block with one of them, is the end of
+    the block: the bytes after it are its data. Tests
+    `test/Guards/found-bounds-header.c`, `cast-begun.c`.
+62. **A string on the stack of other code (§3, amendment 41).** Bytes with no
+    record are one string wherever they are, the thread's own stack included,
+    where they were one byte. A safe library that takes a `const char *` with no
+    annotation stopped with `unterminated-string` when a caller that another
+    compiler compiled gave it a local array. A `char` of a safe C++ function
+    whose address is taken, and a struct with one that is passed on, has a
+    record now, as it has in C, so its bound is still one byte through a pointer
+    to a function. The flag of a question that said that its pointer is a string
+    (`WeavecRtQuestionString`) is gone. Other types keep one object: declare the
+    bound of a pointer to `int` that such callers give. Test
+    `test/Guards/plain-callers.c`.
+63. **An element that owns is an arrival too.** `memcmp(slots[i].key, …)`, where
+    `key` is an owner, reads an element that the call may take (RFC 0043
+    amendment 136), which has a mark of its own. The read was therefore not
+    marked as an arrival, and the pointer was believed to point to one `char`: a
+    correct hash table stopped with `pointer-out-of-bounds`. A pointer stored in
+    a local first was not affected. The read is now asked about as any other.
+    Test `test/Guards/found-bounds-owned-element.c`.
+64. **An element of an array of structs is asked about once.** `b[i].x + b[i].y`
+    compared each member with the bound: the end was that of the bytes read, so
+    no comparison said anything of the next, and a loop over an array of structs
+    had as many as it read members. Where the pointer is a whole number of
+    elements from its root (`b[i]`, `b[1]`, a pointer that a loop steps), what
+    is compared is now the element, `sizeof *b` bytes from its start, whichever
+    member is read. The answers of the records are whole elements, and so is
+    what a declared count gives, so that this stops where the comparison of the
+    bytes did. It is stricter only where an array ends within an element: a
+    struct read from the last bytes of a buffer that has no room for it. The
+    object at the root itself is compared as before, for a block may be shorter
+    than its struct (`malloc(offsetof(struct text, bytes) + n)`). A simulation
+    of five bodies took 1.45 times as long as Clang's, and takes 1.03. Tests
+    `test/Guards/ir-whole-elements.c`, `whole-elements.c`.
+65. **A string in a struct literal.** (2026-12-27) `l->items[n] = (struct
+    entry){name, directory};`, with a member `name` that says
+    `WEAVEC_NULL_TERMINATED`, stopped a correct program with
+    `unterminated-string`: the parameter `name` says nothing of its bound, and
+    the initializer of a member that needs one was no use of it that asks. An
+    initializer in a list is one now, as an assignment to the member is. Test
+    `test/Guards/string-in-struct.c`.
+66. **The flexible array at the end of a struct, in a call.** `memcpy(s->chars,
+    text, n)` compared `n` with what the conversion `(struct string
+    *)new_object(...)` had proved: one `struct string`, whose flexible array has
+    no bytes. An optimized build stopped a correct program with
+    `intra-object-overflow`. The bytes of a flexible array are those to the end
+    of the block, which the guard of the call asks the shadow for; the member
+    has no limit of its own. Accesses had this rule already. Test
+    `test/Guards/flexible-member-calls.c`.
+67. **What is no evidence of a bound (§8).** The fixer's `--bounds=likely` wrote
+    `const char *WEAVEC_COUNTED_BY(2) p` from `p[1]` for a pointer that the
+    function also gives to another one, which reads further, and
+    `WEAVEC_COUNTED_BY(0)` from a comparison with 0. Programs that worked
+    stopped. A constant index is evidence only for a pointer that goes nowhere
+    else, and only a positive number is a count. Test
+    `test/Driver/safe-fix-bounds-evidence.c`.
+68. **Evidence against a bound** (§6). `weavec fix --bounds` took a loop's count
+    for the bound of a pointer though another access went beyond it, and bytes
+    that are compared with 0 for a text. An index that the function computes
+    from the count but that may pass it (`2 * i`, `n + 1`) is evidence against
+    that count now, and so is an access that no loop covers; indexes that stay
+    below it (`n / 2`, `n - 1`, `n >> k`) are not. A pointer with constant
+    indexes and an integer parameter right after it that is compared with a
+    constant is bounded by that parameter. Test
+    `test/Driver/safe-fix-not-owners.c`.
+69. **What ends a kept answer** (§6, amendment 51). A script language's virtual
+    machine, converted by an agent, still asked for the bound of its instruction
+    pointer and its stack at each call and each return, 21 million times in
+    `fib(32)`, though it released nothing. Three causes. Any local that began
+    ended every answer in a function that had an array, even one of a path that
+    did not run, an array of the optimizer's (the padding of a struct) or the
+    array in which a caller passes the bounds it holds: an answer now ends where
+    the lifetime of an array ends whose address the function gives away, because
+    only its space can be another's afterwards. The runtime's checks were taken
+    for functions that may release: those that only look end nothing, and the
+    ones that may give a block a type (`__weavec_rt_cast`, `__weavec_rt_opens`)
+    count it in `__weavec_rt_held.ended`, as a release does. And the elements of
+    a flexible array member (a string object's `char chars[]`) had no short
+    answer, because each block has another size: a question keeps the member's
+    offset now, and the block's size gives the end. The machine's questions went
+    from 35 million to 14 in `fib(32)`. Test
+    `test/Guards/found-bounds-interpreter.c`.
+70. **A number after an array of its type.** In `struct { uint8_t registers[48];
+    uint8_t step; }`, `&s->step` is also where the array ends, and the records
+    gave it the bound of the array: `++*p` in a function that was given it
+    stopped. Nothing says which of the two was meant, so the bound holds both:
+    the pointer may use the member, and the elements before it. A pointer that
+    came there by stepping over the array may use the member too, and nothing
+    after it. Test `test/Guards/byte-after-array.c`.
+71. **Globals that another image may define.** The list of extents (amendment
+    52) holds the address of each global as an offset from the list. The loader
+    has no such relocation for a global that another image may define, and
+    refused a library built with `-fPIC` that has a class with virtual functions
+    or an inline variable: `unexpected reloc type`. Its entry is the offset of a
+    pointer to it now, which the loader fills, and says so in the top bit of the
+    size. A class's tables are not in the list any more: no program asks about
+    them. Test `test/Driver/shared-virtual.cpp`.
+72. **What the fixer takes for a string or a count.** A byte at a variable index
+    that is compared with 0 made `weavec fix --bounds=likely` write
+    `WEAVEC_NULL_TERMINATED`, also on `const uint8_t *colors`; now it does for
+    `char`, or where the comparison ends a loop. And the count may be the
+    parameter before the pointer: `int argc, char **argv` is
+    `WEAVEC_COUNTED_BY(argc)`, and not the largest constant index. Test
+    `test/Driver/safe-fix-evidence.c`.
+73. **Answers for every question.** A question keeps the last answer that was a
+    part of one object (section 7, amendment 69), and one that is asked at
+    several offsets by turns, `*pair(cpu, op)` for a function that returns a
+    pointer to one of the registers, went the long way each time: 300 ns in a
+    struct of 60 members. The process now keeps 512 more of these answers, by
+    the element's layout, the block's type and the offset. An entry's two words
+    are written without a lock, one of them mixed with the other, so that a
+    half-written entry answers nobody; they are forgotten when an image is
+    unloaded, whose layouts another may replace. The same call takes 10 ns.
+74. **Pointers that may stand where an array ends.** A fast unit believes a
+    pointer to a struct that it reads from memory (RFC 0048 §2.1): what was
+    stored there was compared. That holds for a member, a global and an element,
+    and not for what no declaration of the program describes: a local that a
+    lambda captured, a reference to a pointer, what a pointer to a pointer leads
+    to, the parts of a `std::pair`. Each holds what a local holds, which may be
+    the end of an array of structs, and `[&] { return end->name; }` read what
+    follows the array. If the array is a member of an object, what follows are
+    the object's other members, and no shadow tells.
+
+    A place is now asked what it is (`PointerPlaces`,
+    `lib/Frontend/SafePositions.cpp`). A member of the program's class, a
+    global, and an element of an array, of an owned block or of a container of
+    the library are *declared to be objects*: a pointer to a struct that is
+    stored there is null or points to one, and is compared where it is stored,
+    also where a function of the library stores it (`v.push_back(p)`,
+    `std::fill(first, last, p)`, `std::make_unique<T>(p)`, `T(p)` in a
+    constructor's initializer). Every other place may hold an end: a pointer
+    that is read from one is compared where it is used, by the shadow, or by a
+    question (section 2) if some class of the unit has an array of the struct as
+    a member; and where it is stored in a place of the first kind, passed or
+    returned. The table says `positions` of the library's classes that hold
+    pointers as a local does: `std::pair`, `std::tuple`, `std::optional`,
+    `std::variant`, `std::expected`, the maps (whose elements are pairs),
+    `std::reference_wrapper`, `std::atomic`, the futures, and `std::span`, which
+    may be made over one local.
+
+    The comparison of a pointer that is only copied asks where it points, not
+    whether what is there is alive: `items[i] = items[--n]` after
+    `free(items[i])` is right though the last item is the one that was freed,
+    and the pointer reaches the bytes of its own dead block alone (RFC 0058). In
+    a checked unit every access is compared with the shadow, and copies are not.
+
+    The type of an arrival is that of what the pointer is to. For `part =
+    &cases.back().text` it was also given to the object that the member is in,
+    whose bound was then asked with the member's type; it stops at the member
+    now. Tests: `test/Guards/array-ends.cpp`, `array-ends.c`,
+    `array-ends-held.cpp`.
+75. **Members that walk an array** (amends 49 and 74). A cursor over structs
+    (`cur`, `end`; a stack's `top`; an iterator's `at_` and `end_`) had to say
+    `WEAVEC_ENDED_BY(end)`, or stopped where it was given its end: a member that
+    is a pointer to a struct was taken to point to one. What the code of the
+    same file as the struct does with a member says otherwise: it steps it
+    (`p->cur++`, `at_ += n`), gives it a pointer that it stepped or a sum
+    (`end_(data + size)`), or compares it with one of those. Such a member is a
+    position (`lib/Frontend/SafeSteps.cpp`): any pointer into the array or its
+    end may be stored there, and it is compared with the array's bound where it
+    is read through, or is copied to where a declaration says that it points to
+    an object. Every file that has the struct has read the same code, so all of
+    them agree. A struct in a header whose member only a `.c` file steps has to
+    say it, as before, and the report names the declaration.
+
+    In a checked unit a copy is compared too now. Amendment 74 left it to the
+    accesses, which ask the shadow; but an array that is a member of a larger
+    object ends at its other members, of which the shadow says nothing. For the
+    same reason a function of a checked C++ unit that only reads through such a
+    pointer is compared with bounds, as one that indexes is (RFC 0047 §1.2).
+    Tests: `test/Guards/stepped-members.c`, `stepped-members.cpp`,
+    `test/Driver/found-cursor.c`.
+76. **Arrays inside a C++ local** (amends 25 and 44). A pointer to an array that
+    is a member of a local struct (`Walk w(table)`, whose constructor keeps
+    `table.slots`; `Range r{table.slots, 4}`; `v.push_back(table.name)`) was
+    compared with nothing once it had left the function's sight: the local was
+    recorded only where it was passed to a function of the program that is no
+    constructor, and what has no record was read up to the redzone after the
+    whole local, over its other members. (An array that is the whole local ends
+    at its redzone, and C code records a local wherever an address of it is
+    taken.) In C++ a local that has an array in it is recorded now where a
+    pointer or a reference to it, or to a part, is made and goes anywhere but to
+    a function that only reads through it: what a constructor or a braced list
+    is given, a member or another variable, a capture by reference, a function
+    of the library that takes a reference to the pointer (`make_tuple(p, n)`),
+    passes its arguments on (`emplace_back(table)`) or gives the pointer back
+    (`std::begin(table.slots)`, `std::find`, `table.slots.data()`). A
+    `std::array` is such an array, as a member and by the arrays in its
+    elements. The rows of a matrix (`int m[4][4]`) are one run, as before. Test:
+    `test/Guards/local-arrays.cpp`.
+77. **What the caller held is a part of the question** (to amendment 49; test
+    `test/Guards/held-rows.c`). A question about a pointer that the function has
+    asked about before has that answer, but not where the callers of two inlined
+    functions held different bounds for it: `sum(m.at[0], 3)` was given a row,
+    and `sum(&m.at[0][0], 9)` beside it the matrix, and the second was compared
+    with the row. Two questions are now one only if `held` is too.
+78. **An answer about one number ends with it too** (§6, amendment 69).
+    Amendment 69 ended the kept answers where the lifetime of an array ends. A
+    function that takes a `const void *`, inlined, may be given the address of a
+    number (`put(b, &length, 1)`), and its question then has the number's bound
+    for an answer. In a large frame, whose locals share their space, the next
+    local at that address may be a larger array (`put(b, (uint8_t[]){1, 2},
+    2)`), which was compared with the bound of one byte: a false
+    `pointer-out-of-bounds`. The lifetime of a local that a question of the
+    function is about ends the answers now, whatever its type. Test
+    `test/Guards/found-bounds-scope.c`.
 
 ## Measured gates
 

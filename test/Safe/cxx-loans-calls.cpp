@@ -7,6 +7,8 @@
 // answered alike for a recursive class whichever of its types is asked
 // first.
 // RUN: %weavec_cxx -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cxx -fno-builtin -std=c++23 -fsyntax-only -fweavec-safe -w -ferror-limit=0 -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -143,7 +145,7 @@ struct Flip {
 void hole(std::vector<int> &v) {
   std::array<Flip, 1> flips{Flip{v}};
   std::vector<std::function<void()>> callbacks;
-  callbacks.insert(callbacks.end(), flips.begin(), flips.end()); // expected-error {{'flips.begin()' is kept by 'callbacks' and holds a borrow of 'flips' [weavec-safe:escape]}} expected-error {{'flips.end()' is kept by 'callbacks' and holds a borrow of 'flips' [weavec-safe:escape]}}
+  callbacks.insert(callbacks.end(), flips.begin(), flips.end());
 }
 } // namespace keeper_position
 

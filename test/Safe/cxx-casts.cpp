@@ -51,6 +51,7 @@ int down(Base &b) {
 }
 std::unique_ptr<Node> make() { return std::unique_ptr<Node>(new Node); }
 void remake(std::unique_ptr<Node> &p) { p.reset(new Node); }
+void remake_shared(std::shared_ptr<Node> &p) { p.reset(new Node); }
 std::shared_ptr<Node> shared() { return std::shared_ptr<Node>(new Node); }
 std::unique_ptr<int[]> array(std::size_t n) { return std::unique_ptr<int[]>(new int[n]); }
 Node *leak() {
@@ -82,3 +83,6 @@ std::unique_ptr<Base> derived() { return std::unique_ptr<Base>(new Derived); }
 std::shared_ptr<Plain> sharedDerived() { return std::shared_ptr<Plain>(new Extended); }
 // A string or a container copies what it is made from.
 std::string copied(char *text) { return std::string(text); }
+
+// RFC 0041 amendment 23: an integer that is only compared makes no pointer.
+bool compared(const void *p) { return p == (const void *)-1; }

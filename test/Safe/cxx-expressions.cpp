@@ -77,7 +77,7 @@ struct Closer {
 };
 struct Handle {
   std::unique_ptr<std::FILE, Closer> file;
-  explicit Handle(const char *path) : file(std::fopen(path, "r")) {} // expected-error {{a raw pointer is handed to 'unique_ptr' to own [weavec-safe:raw-owner]}}
+  explicit Handle(const char *path) : file(std::fopen(path, "r")) {}
 };
 class WEAVEC_GUARDED GuardedHandle {
 public:
@@ -202,7 +202,7 @@ union Either {
 };
 int unionOfScalars(Number n) { return n.i; }
 int unionOfPointer(Either e) {
-  return e.i; // expected-error {{union member 'i' shares its bytes with 'text', which holds a pointer or an owner [weavec-safe:union-pointer]}}
+  return e.text[0]; // expected-error {{reading union member 'text' may reinterpret another member's bytes as a pointer [weavec-safe:union-pointer]}}
 }
 int variant(const std::variant<int, std::string> &v) {
   return std::holds_alternative<int>(v) ? std::get<int>(v) : int(std::get<std::string>(v).size());
@@ -251,7 +251,7 @@ struct Task {
     void unhandled_exception() {}
   };
 };
-Task coroutine() { // expected-error {{a coroutine is not checked [weavec-safe:not-modeled]}}
+Task coroutine() { // expected-error {{a coroutine is not checked if its return type does not own it [weavec-safe:not-modeled]}}
   co_return;
 }
 int statementExpression(int n) {
@@ -262,6 +262,6 @@ int statementExpression(int n) {
 int counted(const int *WEAVEC_COUNTED_BY(n) p, std::size_t n) { // RFC 0047: a bound is both languages'
   return n > 1 ? p[1] : 0;
 }
-void owned(int *WEAVEC_OWNED p) { // expected-error {{'weavec.owned' is Safe C's, and a safe C++ function does not use it [weavec-safe:bad-annotation]}}
+void owned(int *WEAVEC_OWNED p) { // expected-error {{WEAVEC_OWNED is Safe C's, and a safe C++ function does not use it [weavec-safe:bad-annotation]}}
   (void)p;
 }

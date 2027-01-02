@@ -1,5 +1,7 @@
 // RFC 0041 §3, rules no-asm and unsafe-block, and bad-annotation.
 // RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+// (RFC 0041 amendment 48.)
+// RUN: %weavec_cc -fno-builtin -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
 #include <weavec.h>
 #include <setjmp.h>
 #include <stddef.h>
@@ -34,7 +36,7 @@ WEAVEC_SAFE int typo(const int *WEAVEC_COUNTED_BY(m) v, size_t n) { // expected-
 #define SLOTS 8
 WEAVEC_SAFE int slots(const int *WEAVEC_COUNTED_BY(SLOTS) v) { return v[SLOTS - 1]; }
 
-#define WINDOW (2 * 30 + 1)
+#define WINDOW (2 * unknown(30) + 1)
 WEAVEC_SAFE int window(const int *WEAVEC_COUNTED_BY(WINDOW) v) { // expected-error {{'WINDOW' in the bound names no integer parameter of 'window' [weavec-safe:bad-annotation]}}
   return v[0];
 }

@@ -89,16 +89,12 @@ weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes at 0x76c780000010
 Copy the log to a machine with the toolchain and the same binaries at the same paths, and name them there:
 
 ```console
-$ weavec-cc --weavec-symbolize weavec.log
+$ weavec symbolize weavec.log
 weavec: heap-buffer-overflow at vec.c:9:43: read of 4 bytes at 0x76c780000010
     #0 0x55cc35694494 in get vec.c:9:43
 ```
 
-This reads the text form. A JSON report from such a machine has the `module` and `offset` of each frame, and no names. Give those to `addr2line` or `llvm-symbolizer` ([issue 109](https://github.com/weavefoundry/weavec/issues/109)):
-
-```sh
-addr2line -Cfe server 0x1494
-```
+A log of JSON reports works the same way: each frame's `function`, `file`, `line` and `column` are filled in from its `module` and `offset`, and the rest of the line stays as it was.
 
 So keep the unstripped binary of every release. On macOS keep its `.dSYM` too.
 

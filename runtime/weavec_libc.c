@@ -24,6 +24,7 @@
 #include "weavec_rt.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -696,17 +697,65 @@ int __weavec_rt_strncasecmp(const char *a, const char *b, size_t n,
 void *__weavec_rt_mmap(void *address, size_t length, int protection,
                        int flags, int fd, long long offset,
                        const struct __weavec_rt_site *site) {
-  void *mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
+  void *mapped;
   (void)site;
-  if (mapped != MAP_FAILED)
+  /* RFC 0036 amendment 12: an address that the program names is its to use
+   * again. */
+  if (address != NULL)
+    weavecRtUnreserve((uintptr_t)address, (uintptr_t)address + length);
+  mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
+  if (mapped == MAP_FAILED && errno == ENOMEM) {
+    /* (What is reserved may be what no room is left for.) */
+    weavecRtSweep();
+    mapped = mmap(address, length, protection, flags, fd, (off_t)offset);
+  }
+  if (mapped != MAP_FAILED) {
     weavecRtShadowClear((uintptr_t)mapped, (uintptr_t)mapped + length);
+    weavecRtAddMapping((uintptr_t)mapped, length);
+  }
   return mapped;
 }
 
 int __weavec_rt_munmap(void *address, size_t length,
                        const struct __weavec_rt_site *site) {
-  const int result = munmap(address, length);
-  (void)site;
+  int result;
+  /* (A block of the heap, or a length that reaches into it: what is mapped
+   * there next would be two things at once.) */
+  const uintptr_t low = (uintptr_t)address;
+  const uintptr_t heap = __weavec_rt_heap.base;
+  if (length != 0 && __weavec_rt_heap.bytes != 0 &&
+      low < heap + __weavec_rt_heap.bytes &&
+      (low >= heap || length > heap - low)) {
+    const struct weavecRtRelease bad = {
+        WeavecRtInvalidFree, "munmap", address, "memory of the heap", 0, 0,
+        site};
+    weavecRtFailRelease(&bad);
+  }
+  /* RFC 0036 amendment 12: what the program mapped is mapped again only when
+   * nothing points to it. */
+  {
+    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    const uintptr_t high = (low + length + page - 1) & ~(page - 1);
+    uintptr_t base = 0;
+    uint64_t size = 0;
+    if (length != 0 && low % page == 0 && low < high) {
+      if (weavecRtReserved(low, high))
+        return 0;
+      /* (Of whole pages, whatever length the program asked for.) */
+      if (weavecRtMappingAt(low, &base, &size) &&
+          high <= ((base + size + page - 1) & ~(page - 1))) {
+        weavecRtDropMapping(low, length);
+        if (weavecRtReserve(low, high - low)) {
+          weavecRtShadowClear(low, high);
+          return 0;
+        }
+      }
+    }
+    weavecRtUnreserve(low, low + length);
+  }
+  /* (Before: what is unmapped may be mapped again at once.) */
+  weavecRtDropMapping(low, length);
+  result = munmap(address, length);
   if (result == 0)
     weavecRtShadowClear((uintptr_t)address, (uintptr_t)address + length);
   return result;

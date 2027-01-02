@@ -28,7 +28,7 @@
 #define WEAVEC_H
 
 #define WEAVEC_H_VERSION_MAJOR 3
-#define WEAVEC_H_VERSION_MINOR 6
+#define WEAVEC_H_VERSION_MINOR 7
 
 #if defined(__has_attribute)
 #if __has_attribute(annotate)
@@ -63,7 +63,7 @@
  *
  * A safe function is checked against Safe C's rules when it is compiled and
  * rejected with an error naming the rule and the fix when it breaks one
- * (`weavec-cc --weavec-explain <rule>` explains each); once accepted, its
+ * (`weavec explain <rule>` explains each); once accepted, its
  * accesses are checked against the bounds its pointers carry. The bounds of
  * struct fields are believed where pointers are loaded and checked where
  * they are stored (RFC 0042), and the owners a function holds are followed
@@ -119,7 +119,12 @@
 #ifndef WEAVEC_TYPE_ANNOTATE_
 #define WEAVEC_TYPE_ANNOTATE_(...) [[clang::annotate_type(__VA_ARGS__)]]
 #endif
+/* (The spelling that C++ takes after a member function's parameters too.) */
+#if defined(__cplusplus) && __cplusplus >= 201103L
+#define WEAVEC_LIFETIMEBOUND [[clang::lifetimebound]]
+#else
 #define WEAVEC_LIFETIMEBOUND __attribute__((lifetimebound))
+#endif
 #else
 #ifndef WEAVEC_TYPE_ANNOTATE_
 #define WEAVEC_TYPE_ANNOTATE_(...)
@@ -153,12 +158,41 @@
  * also after the `&` of a reference parameter, and after a member
  * function's parameter list for `this` (RFC 0048): a caller's local whose
  * address it is given lives in typed memory for its scope.
+ *
+ * With WEAVEC_OWNED, in C (`void append(struct node *parent, struct node
+ * *WEAVEC_OWNED WEAVEC_ESCAPES n)`): the function takes the block, and
+ * always leaves it below another argument, or in the block that it returns
+ * unless that is null, so that the caller may go on using it until something
+ * changes that one.
  */
 #define WEAVEC_ESCAPES WEAVEC_TYPE_ANNOTATE_("weavec.escapes")
+/**
+ * RFC 0069. After the `*` of a parameter: the function keeps the pointer in a
+ * WEAVEC_BORROWED member of what the parameter `p` points to, and nowhere
+ * else (`void lexer_init(struct lexer *lx, const char *WEAVEC_KEPT_BY(lx)
+ * text)`). A caller may give what it only borrows, and uses its struct while
+ * that is there. One that is kept by several names each: WEAVEC_KEPT_BY(key)
+ * WEAVEC_KEPT_BY(value). Before the name of a struct given by value, it says so
+ * of what the struct's WEAVEC_BORROWED members point to.
+ */
+#define WEAVEC_KEPT_BY(p) WEAVEC_TYPE_ANNOTATE_("weavec.kept_by", #p)
 /**
  * After the `*` of a field's type: the field may hold a borrowed pointer
  * (a safe function's parameter) when its struct is a local variable; a
  * pointer loaded from it is borrowed.
+ *
+ * On a parameter that is a struct with owners, passed by value (RFC 0064 §4,
+ * `void show(struct value WEAVEC_BORROWED v)`): the caller keeps them.
+ *
+ * In C++, on a view passed by value or on a reference (RFC 0053, amendments
+ * 108 and 145, `std::string_view intern(std::string_view WEAVEC_BORROWED
+ * text)`): the function keeps nothing of what it views or names, in what it
+ * returns either; on a reference or a pointer to an
+ * object of a WEAVEC_ALIASED class, it does not keep its address; and after a
+ * member function's parameter list (amendment 116, `std::unique_ptr<Node>
+ * clone() const WEAVEC_BORROWED`), it keeps nothing of its object, neither the
+ * address nor a view of a part, and a value that it returns is at most a borrow
+ * of what the object refers to (amendment 268, `Token next() WEAVEC_BORROWED`).
  */
 #define WEAVEC_BORROWED WEAVEC_TYPE_ANNOTATE_("weavec.borrowed")
 /**
@@ -169,26 +203,100 @@
  */
 #define WEAVEC_OWNED WEAVEC_TYPE_ANNOTATE_("weavec.owned")
 /**
+ * RFC 0063. On a parameter in place of WEAVEC_OWNED: the function takes the
+ * block if the condition over its result holds, and leaves it to the caller
+ * if not. On what a parameter points to: the function leaves a block there
+ * if it holds, and nothing if not.
+ *
+ *   int list_add(struct list *l, struct item *WEAVEC_OWNED_IF(return == 0) i);
+ *   int read_file(const char *path, char *WEAVEC_OWNED_IF(return == 0) *out);
+ *
+ * On a struct that a parameter points to: the function leaves what it owns in
+ * the struct if the condition holds, and nothing if not.
+ *
+ *   int parser_init(struct parser WEAVEC_OWNED_IF(return != 0) *p);
+ *
+ * With WEAVEC_DROPS after the `*`, a destructor that may refuse: it releases
+ * what the struct owns, but not if the condition holds.
+ *
+ *   int stream_end(struct stream WEAVEC_OWNED_IF(return != 0) *WEAVEC_DROPS s);
+ *
+ * On a struct that is passed by value: the function takes what it owns if the
+ * condition holds, and leaves that to the caller if not.
+ *
+ *   bool items_push(struct items *v, struct item WEAVEC_OWNED_IF(return) i);
+ *
+ * The condition is `return`, `!return`, or `return` compared with 0, NULL,
+ * true, false or an enumerator that is zero. The body is checked against it,
+ * and each caller tests the result.
+ */
+#define WEAVEC_OWNED_IF(condition)                                             \
+  WEAVEC_TYPE_ANNOTATE_("weavec.owned", #condition)
+/**
  * After the `*` of a parameter: the function releases every owner below
  * what the parameter points to and leaves them null (a destructor of a struct
  * the caller keeps, `void vec_free(struct vec *WEAVEC_DROPS v)`). After any
- * other call given such a pointer, its owners may hold blocks.
+ * other call given such a pointer, its owners may hold blocks. On a pointer to
+ * an owner, `struct num *WEAVEC_OWNED *WEAVEC_DROPS n`, what `*n` owns.
  */
 #define WEAVEC_DROPS WEAVEC_TYPE_ANNOTATE_("weavec.drops")
 /**
+ * RFC 0066. After the `*` of a parameter: the function leaves the blocks that
+ * what the parameter points to owns where a caller may go on using them. It
+ * releases none of them but tables of pointers, which it may move to a larger
+ * one (`struct node *node_new(struct arena *WEAVEC_PRESERVES a)`).
+ */
+#define WEAVEC_PRESERVES WEAVEC_TYPE_ANNOTATE_("weavec.preserves")
+/**
+ * RFC 0067. After the `*` of a parameter that points to a struct with a lock:
+ * the caller holds the lock when it calls the function, and still does when
+ * the function returns
+ * (`struct job *WEAVEC_OWNED take(struct queue *WEAVEC_LOCKED q)`).
+ */
+#define WEAVEC_LOCKED WEAVEC_TYPE_ANNOTATE_("weavec.locked")
+/**
+ * RFC 0067. After the `*` of a parameter: no other thread has what it points
+ * to while the function runs, which needs no lock for it. A function that
+ * makes or destroys the lock of its parameter says so
+ * (`void queue_init(struct queue *WEAVEC_UNSHARED q)`).
+ */
+#define WEAVEC_UNSHARED WEAVEC_TYPE_ANNOTATE_("weavec.unshared")
+/**
+ * RFC 0064. On an integer member of a struct (`int WEAVEC_REFCOUNT refs;`): it
+ * counts the struct's owners. Each WEAVEC_OWNED pointer to such a struct is a
+ * share of the block: `p->refs++` counts one more, which the next owner that is
+ * given `p` takes, and `--p->refs` gives up the one that `p` is, which owns the
+ * whole block if the count is zero then.
+ */
+#define WEAVEC_REFCOUNT WEAVEC_ANNOTATE_("weavec.refcount")
+/**
+ * RFC 0064 §3. After the `*` of a parameter's type: the function counts one
+ * more share of the block, which its caller has when it returns
+ * (`void obj_incref(struct obj *WEAVEC_SHARES o)`).
+ */
+#define WEAVEC_SHARES WEAVEC_TYPE_ANNOTATE_("weavec.shares")
+/**
  * C++ only (RFC 0046 §8). After the type of a parameter that is a
- * type-erased callable (`std::function<void()> WEAVEC_SENDS task`): the
+ * type-erased callable (`std::function<void()> WEAVEC_SENDS task`), or a
+ * struct or a container that holds one: the
  * function may keep the callable and run it on another thread, so a safe
  * caller passes one that captures by value only what may be sent.
  */
 #define WEAVEC_SENDS WEAVEC_TYPE_ANNOTATE_("weavec.sends")
 /**
- * C++ only (RFC 0047 §5). After `class` or `struct` in a class definition
+ * RFC 0047 §5. After `class` or `struct` in a definition
  * (`class WEAVEC_ALIASED Env { ... };`): objects of the class, and of the
  * classes derived from it, are changed through pointers other objects keep
- * and through std::shared_ptr. Such a class owns no std::variant, std::any or
- * std::function, and a borrow of what it owns is not followed across a call
- * that may reach it that way: the checked build finds it.
+ * and through std::shared_ptr. A pointer or a reference to one is kept and
+ * passed as those are (RFC 0068): a call does not end it, and after the object
+ * was released it reads zeros. A borrow of what an object owns ends at a change
+ * of another that may be the same; one that a call reaches through a pointer
+ * of its own is not followed: the checked build finds it. Such a class owns no
+ * std::variant, std::any or std::function, and is held in none.
+ *
+ * In C (RFC 0068, amendment 1) it says so of a struct, and of those that have
+ * one as a member: `struct WEAVEC_ALIASED obj { ... };` for what the objects of
+ * a collected heap begin with, which one list owns and all else refers to.
  */
 #define WEAVEC_ALIASED WEAVEC_ANNOTATE_("weavec.aliased")
 
@@ -216,9 +324,11 @@
 /** After a field of union type (or the closing brace of an anonymous
  * union): `tag`, a field of integer or enumeration type of the same struct,
  * says which member is live; `WEAVEC_TAGGED_BY(tag, mask)` compares the tag
- * after `& mask`. */
+ * after `& mask`, a constant. Several unions of a struct may have one tag. */
 #define WEAVEC_TAGGED_BY(...)                                                  \
-  WEAVEC_ANNOTATE_ARGS_("weavec.tagged_by", #__VA_ARGS__)
+  WEAVEC_ANNOTATE_ARGS_("weavec.tagged_by", #__VA_ARGS__,                      \
+                        WEAVEC_TAG_MASK_(__VA_ARGS__, -1, 0))
+#define WEAVEC_TAG_MASK_(tag, mask, ...) (mask)
 /** After a member of a tagged union: the constant values of the tag the
  * member is for. A member without one is never used by safe code. */
 #define WEAVEC_WHEN(...) WEAVEC_ANNOTATE_ARGS_("weavec.when", __VA_ARGS__)
@@ -267,6 +377,28 @@
 #ifndef WEAVEC_FOREIGN_FIELD
 #define WEAVEC_FOREIGN_FIELD(type, field, ...)                                 \
   typedef int weavec_foreign_field_unused_
+#endif
+
+/**
+ * RFC 0043 amendment 71: `scheme = weavec_leak(copy);`: the block that `copy`
+ * owns lives until the program ends. The result is a plain pointer to it, of
+ * the same type, that any place may hold, and nothing releases.
+ */
+#if !defined(__cplusplus) && defined(__GNUC__)
+#if defined(__WEAVEC__) && defined(__SANITIZE_ADDRESS__)
+/* (RFC 0065: a program that looks for leaks finds none here.) */
+extern void __lsan_ignore_object(const void *__p);
+#define WEAVEC_STAYS_(block) __lsan_ignore_object(block)
+#else
+#define WEAVEC_STAYS_(block) ((void)0)
+#endif
+WEAVEC_GUARDED static __inline__ void *weavec_leak(void *WEAVEC_OWNED block) {
+  WEAVEC_STAYS_(block);
+  return block;
+}
+#define weavec_leak(block) ((__typeof__(block))weavec_leak(block))
+#elif !defined(__cplusplus)
+#define weavec_leak(block) (block)
 #endif
 
 #endif /* WEAVEC_H */

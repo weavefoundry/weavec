@@ -45,10 +45,15 @@ void retagThrough(struct value *v) {
 
 struct twice {
   int kind;
-  union { long n WEAVEC_WHEN(0); char *p WEAVEC_WHEN(1); } a WEAVEC_TAGGED_BY(kind); // expected-error {{'kind' is the tag of two unions [weavec-safe:bad-annotation]}}
-  union { long n WEAVEC_WHEN(0); char *p WEAVEC_WHEN(1); } b WEAVEC_TAGGED_BY(kind); // expected-error {{'kind' is the tag of two unions [weavec-safe:bad-annotation]}}
+  union { long n WEAVEC_WHEN(0); char *p WEAVEC_WHEN(1); } a WEAVEC_TAGGED_BY(kind);
+  union { long n WEAVEC_WHEN(0); char *p WEAVEC_WHEN(1); } b WEAVEC_TAGGED_BY(kind);
 };
-int useTwice(struct twice *t) { return t->kind; }
+long useTwice(struct twice *t) { return t->kind == 0 ? t->a.n + t->b.n : 0; }
+void storeTwice(struct twice *t) {
+  t->a.n = 1; // expected-error {{'n' is stored before 'kind' is set, and the store of 'kind' clears it [weavec-safe:union-pointer]}}
+  t->b.n = 1; // expected-error {{'n' is stored before 'kind' is set, and the store of 'kind' clears it [weavec-safe:union-pointer]}}
+  t->kind = 0;
+}
 
 // A long tag with a negative value.
 struct wide {

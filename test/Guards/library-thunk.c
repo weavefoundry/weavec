@@ -2,6 +2,8 @@
 // or in a global's initializer, is replaced there by a thunk whose call is
 // guarded, so a call through the pointer is checked.
 // RUN: %weavec_cc -O2 -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
+// (glibc's fortified `memcpy` is then a function with a body here.)
+// RUN: %weavec_cc -O2 -fno-builtin -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
 // RUN: %weavec_cc -O2 -fweavec-checks=report -c %s -o %t.o
 // RUN: %weavec_cc -O2 %s -o %t
 // RUN: %t 8

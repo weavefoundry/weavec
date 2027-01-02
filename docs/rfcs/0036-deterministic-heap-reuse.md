@@ -634,6 +634,46 @@ override the body.
     `/dev/hugepages`); a sweep that cannot read every root (on Linux,
     `/proc/self/maps`; on Darwin, the walk of the address space ends early)
     recycles nothing, as one that cannot stop every thread does (A7).
+11. **A stop interrupts no wait (§3.4).** `SA_RESTART` restarts `read` and
+    `sem_wait`, but the kernel ends `poll`, `select`, `epoll_wait`,
+    `nanosleep`, `sem_timedwait`, `pause`, and a `recv` with a timeout with
+    `EINTR` whenever a handler runs, and a server whose code never expected a
+    signal dropped connections under load (tinyproxy: 96 to 216 of 480 requests
+    failed). Before it stops a thread, the sweeper reads
+    `/proc/self/task/<tid>/syscall`, which says what the thread waits in and
+    with which arguments; the handler, when the interrupted code is at that
+    place with `-EINTR`, goes on with the wait itself once the sweep is over,
+    and gives its result in place of `EINTR`. It waits for what is left of the
+    time, where the kernel or the arguments say it, and at most once more for
+    the whole of it where nothing does (`poll`, `usleep`). The program's
+    signals are unblocked for the wait (by `ppoll` and the like, in one step):
+    one that arrived meanwhile ends it with `EINTR`, as it would have, and so
+    does `pthread_cancel`. Where `/proc` cannot be read, or the thread began to
+    wait after the sweeper looked, the registers have all but one word of the
+    call: its number on x86-64, which the instruction before says, and its first
+    argument on arm64, which one of the few instructions before moved there from
+    a register that has it still. In code that does neither `EINTR` stays. Test
+    `test/Guards/sweep-waits.c`.
+
+12. **Pages that the program unmapped are kept until no pointer leads there.**
+    `munmap` cleared the shadow, and the kernel gave the pages to the next
+    `mmap` at once: a stale pointer into an arena or a file that was unmapped
+    read another mapping, with no report, though a block of the heap never did
+    that. The runtime's `munmap` now keeps the pages it takes away from a
+    mapping that it knows, without access (`PROT_NONE`) and without memory,
+    until a sweep finds no pointer into them; then the kernel has them. A stale
+    access faults, and the report says which mapping it was and where it was
+    unmapped. A mapping kept so counts toward the quarantine for a part of its
+    size, as its pages cost nothing but addresses. An address that the program
+    names in `mmap` is given back first, so that a program which maps again
+    where it unmapped (a database that grows its file) works as before; and when
+    the kernel has no addresses left, the runtime sweeps and asks again. 20,000
+    maps and unmaps of 1 MiB take 0.38 s, against 0.08 s without WeaveC. Test
+    `test/Guards/unmapped-memory.c`.
+13. **The local that a report names.** Locals that are never alive together
+    share a frame's bytes (§2). A report about an address in such bytes names
+    the one that is alive, by the shadow, and not the one that the frame's
+    description lists first.
 
 ## Measured gates
 
@@ -733,7 +773,6 @@ does it; a later RFC starts from that budget.
 - **ASan's macros off by default**: QuickJS then keeps its own small-block
   allocator, whose objects the guards cannot tell apart; this RFC prefers
   the detection and measures its cost (G6).
-
 ## Prior art
 
 - **MarkUs** (Ainsworth and Jones, S&P 2020) and **MineSweeper** (Erdős et

@@ -14,7 +14,9 @@ constexpr long K = 0x1111111111111111L;
 
 // p54, p55, p55b: into an argument of a type that holds the result
 std::string &first(V &b) { return std::get<std::string>(b); }
-std::string &pick(V &, V &b) { return std::get<std::string>(b); }
+std::string &pick(V &, V &b);
+// (Amendment 250: this body says which.)
+std::string &second(V &, V &b) { return std::get<std::string>(b); }
 void fromHelper() {
   V a = std::string("a"), b = std::string("hello");
   std::string &r = first(b);
@@ -23,6 +25,10 @@ void fromHelper() {
   std::string &q = pick(a, b);
   a = K;
   q[0] = 'Z'; // expected-error {{'q' points into 'a', which 'operator=' may have changed [weavec-safe:stale-borrow]}}
+  a = std::string("a");
+  std::string &s = second(a, b);
+  a = K;
+  s[0] = 'Z';
 }
 // `lifetimebound` says which.
 std::string &picked(V &, V &b WEAVEC_LIFETIMEBOUND) {

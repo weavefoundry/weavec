@@ -756,6 +756,41 @@ building it and from what S0 and the gates found. They override the body.
     (506 against 397). RFC 0044's port and the Safe C port are 1.21 and
     1.22 times Clang with the heap at parity. The gates of §10 that compare
     with Clang are reported below as measured.
+16. **Threads that start and end (§4).** (2026-12-30) A thread that ended gave
+    its block of entries back as a fresh mapping of 12 MB, and the next one
+    touched it again: with its cache, its alternate stack and what it was
+    started with, a thread cost the kernel eight changes of the address space,
+    under one lock for all threads, and some 30 page faults. A call that starts
+    three threads and joins them took 430 µs, and 73 µs without WeaveC.
+
+    The runtime keeps up to 16 of each of the three small mappings for the
+    threads that start next. A thread knows the highest pool that it used
+    (`usedPools`); if that is 64 or less, its block of entries has those zeroed
+    and stays mapped, and a thread's end looks at no other pool. Its stale slots
+    are never read, and the sweep does not see them (6). A thread that used more
+    pools gives the memory back as before.
+
+    The unwinder asked the system for the alternate stack whenever the frame
+    register held no frame, as it does in a library without frame pointers. It
+    asks only while it runs on one.
+
+    The same call takes 81 µs. Test `entries-of-ended-threads` of `rt_test`.
+17. **Allocations through a function of the program (§1, §2).** Nearly every C
+    program has an `xmalloc`. What it allocates had no type, because only its
+    caller knows it: no block came from a pool or went back to one, each waited
+    for a sweep, and the loop of the jq trial that allocates and releases 20
+    million nodes took 1.69 s where plain `malloc` takes 0.29 s. A function that
+    returns a `void *WEAVEC_OWNED` may be one that allocates. A safe caller
+    leaves the record of the type that Clang infers from the call (its `sizeof`,
+    or the conversion of the result) in two new words of the thread's
+    (`__weavec_rt_held`), with a number made of the function's name. A function
+    that returns what it allocates, as its code shows, takes the record when it
+    starts if the number is its own, clears it, and allocates for that type, or
+    hands it on to the function of the kind that it calls. Where none was left
+    (a caller that is not safe), it allocates as before. What is recorded is
+    only what the runtime's checks compare, as it is for a `malloc`: a wrong
+    guess is a block of another type's pool, never a belief. The loop takes 0.41
+    s. Test `test/Guards/allocation-wrappers.c`.
 
 ## Measured gates
 

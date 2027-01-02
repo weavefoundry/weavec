@@ -15,7 +15,14 @@ Some habits help:
 - **Do not hide standard error.** If your runner does, set [`WEAVEC_RT_REPORT_LOG`](/reference/runtime/#weavec_rt_report_log).
 - **Test the error paths.** Memory bugs gather where a function cleans up early.
 
-This build can replace an AddressSanitizer job, with one loss: ASan on Linux also reports leaks. Keep LeakSanitizer if you rely on that, and keep ThreadSanitizer and MemorySanitizer, since WeaveC does not look for races or uninitialized reads in guarded code. A program cannot use WeaveC's runtime and one of these at once, so give each its own build.
+<!-- since 0.26.0 -->
+
+- **Look for leaks.** With [`WEAVEC_RT_LEAKS=1`](/reference/runtime/#weavec_rt_leaks) in its environment, a program reports the heap blocks it lost when it ends, and exits with status 23. No rebuild is needed.
+
+Version %VERSION% does not look for leaks. Keep a LeakSanitizer build for that.
+<!-- /since -->
+
+This build can replace an AddressSanitizer job. Keep ThreadSanitizer and MemorySanitizer, since WeaveC does not look for races or uninitialized reads in guarded code. A program cannot use WeaveC's runtime and one of these at once, so give each its own build.
 
 ## Fuzzing
 
@@ -43,14 +50,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 }
 ```
 
-libFuzzer comes with Clang, not with WeaveC's release, so take its library from a Clang 23 installation. On Ubuntu that is `libclang-rt-23-dev` from [apt.llvm.org](https://apt.llvm.org/):
+Build it with `-fsanitize=fuzzer`, which adds libFuzzer and its `main`:
 
 ```sh
-weavec-cc -g -O1 -fsanitize=fuzzer-no-link -c fuzz_header.c
-weavec-c++ fuzz_header.o \
-  /usr/lib/llvm-23/lib/clang/23/lib/linux/libclang_rt.fuzzer-x86_64.a -o fuzz_header
+weavec-cc -g -O1 -fsanitize=fuzzer fuzz_header.c -o fuzz_header
 ./fuzz_header corpus/
 ```
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not come with libFuzzer. Take its library from a Clang 23 installation: compile with `-fsanitize=fuzzer-no-link`, and link `libclang_rt.fuzzer-x86_64.a` with `weavec-c++`.
+<!-- /since -->
 
 It finds the header in a few seconds:
 
@@ -59,8 +69,6 @@ weavec: heap-buffer-overflow at fuzz_header.c:12:16: write of 1 bytes at 0x76978
 ...
 artifact_prefix='./'; Test unit written to ./crash-31c58ed9388cb2126ada36eea78a95b68b271cfc
 ```
-
-A WeaveC built against a full LLVM installation has the library already. There, `-fsanitize=fuzzer` is enough.
 
 ## Replay an input
 

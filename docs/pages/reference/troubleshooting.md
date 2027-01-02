@@ -103,10 +103,10 @@ The program and one of its libraries were built by different versions. Rebuild b
 ### The program's allocator is not WeaveC's
 
 ```text
-weavec: note: the program's allocator is not WeaveC's (…): heap accesses are not checked; preload …/libweavec_rt.so.49 to check them
+weavec: note: the program's allocator is not WeaveC's (…): accesses to its own blocks are not checked; preload …/libweavec_rt.so.55 to check them
 ```
 
-On Linux, a program WeaveC did not link has loaded a library that it did, such as a Python extension module. Preload the runtime, as the note says, to check the heap too. `WEAVEC_RT_NOTES=0` silences it.
+On Linux, a program WeaveC did not link has loaded a guarded library that it did, such as a Python extension module. (A library of safe code gives no note: its checks do not depend on the program's heap.) What the library allocates is checked; what the program allocates and gives to the library is not. Preload the runtime, as the note says, to check that too. `WEAVEC_RT_NOTES=0` silences it.
 
 ### The shadow memory could not be reserved
 
@@ -124,7 +124,7 @@ A limit on virtual memory, usually `ulimit -v`, is smaller than the range of add
 weavec: pointer-out-of-bounds at lexer.c:7:18: read of 2 bytes at 0x7fe8efbb2912
 ```
 
-On Linux, the macros of `<ctype.h>` index a table inside the C library, and `main` [does not know its size](https://github.com/weavefoundry/weavec/issues/110). Compile with `-D__NO_CTYPE`, which makes them function calls. Version 0.25.0 and guarded code are not affected.
+The character is not one. On Linux, the macros of `<ctype.h>` index a table with one entry for each value from -128 to 255, and the C standard only defines them for `EOF` and the values of an `unsigned char`. A larger number, such as a Unicode code point, reads outside the table. Compare it with 127 first.
 
 ### The program holds more memory than before
 

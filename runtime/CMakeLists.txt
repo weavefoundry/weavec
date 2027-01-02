@@ -21,12 +21,14 @@ add_library(
   weavec_alloc.c
   weavec_asan.c
   weavec_guard.c
+  weavec_host.c
   weavec_libc.c
   weavec_malloc.c
   weavec_report.c
   weavec_stack.c
   weavec_sweep.c
   weavec_symbolize.c
+  weavec_threads.c
   weavec_types.c
   weavec_rt.h)
 # RFC 0039: what the library and the archive (WEAVEC_RT_ARCHIVE) define

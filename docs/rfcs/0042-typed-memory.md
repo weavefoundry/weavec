@@ -1019,6 +1019,310 @@ bytes at <address>` (the destination is not named); its object line is
     with a large count reach an absolute address. A count that bounds two
     pointers and grows alone is checked against the shadow for each of
     them, not only the first.
+24. **A struct's first count (§3).** `v->data = calloc(cap, …); if (!v->data)
+    { free(v); return NULL; } v->cap = cap;` was rejected: the test is
+    between the two. A struct that starts as zero, in the block that
+    declares it (a local, or a pointer to an allocation), is given its count
+    once in any statement of that block, before or after its pointer. The
+    pair is never wrong in between, since 0 is true of any pointer and a
+    null pointer has no elements whatever its count, and nothing is believed:
+    a count stored after its pointer grows alone (amendment 2), and a
+    pointer stored after its count is compared with it (§6).
+25. **The last array of a struct inside another ends where it says
+    (issue 99).** Clang's default (`-fstrict-flex-arrays=0`) takes every
+    last array of a struct as one that may run on, so that `o->in.name[i]`
+    with a constant size of eight had no index check, and its guard let it
+    overwrite the member of `*o` that follows `in`, a pointer included. A
+    unit with safe code is now compiled at level 1, where only an array of
+    one element, of none or of no size may run on, unless its command says
+    otherwise. Such an array is compared with its own bytes too where
+    something follows its struct in the object the access names: a member
+    that is not the outer struct's last, an element of an array, a base of a
+    class with members of its own (`memberBounded` in `SafeTypes.cpp`). One
+    reached through a pointer to its own struct alone (`struct one *in =
+    &o->in; in->name[i]`) keeps its guard only: nothing at the access says
+    what follows. Tests `test/Guards/nested-arrays.c`, `nested-arrays.cpp`.
+26. **Positions from a string's end and from a library call (§3
+    `string-index`, §8).** A string's length was known only for a variable
+    never assigned after its first value, so `text++;` before
+    `text + strlen(text)`, `s + n - k` and `text += strspn(text, " ")` were
+    rejected. Now:
+    - `strlen(s)` measures `s` where nothing changes `s` between the call and
+      the use, as the source reads, nor in a loop around the use that does
+      not measure it again. What is stepped from a measured string is
+      measured (`s + n - k`), as is `s + strlen(s)`, and a local that is only
+      given such pointers (or null), however it is then moved.
+    - A step to where a library call stopped in the same string is accepted:
+      a row whose integer result is no more than its string argument's length
+      (`strlen`, `strnlen`, and a scan's, `strspn` and `strcspn`;
+      `LibraryEntry::stopsWithin`), written in the step or held by a
+      variable given nothing else.
+    - The pass follows both. The bounds of a measured string go to the
+      accesses whose pointer is made from it by any steps, phis and selects,
+      and to each access alone (they were kept with the pointer, whose other
+      accesses may not come after the `strlen`). A step to where a library
+      call stopped is a string position (§8). An access the pass cannot
+      compare keeps its guard.
+
+    Tests: `test/Safe/string-index.c`, `test/Guards/string-ends.c`,
+    `LibrarySpecTest.IntegerResultsThatStopInAString`.
+27. **`&s->field` as an out parameter (§3 `field-address`).** The rule kept
+    the address of every pointer field in its function, though `&local` could
+    leave it. `entry->size = parse(text, &entry->error)` is ordinary C, and
+    nothing is at risk where the parameter says of the pointer exactly what
+    the field does and neither names an owner or a count: the callee stores
+    what its own rules let it store in memory (a borrow it was given is
+    `escape` there), and there is no count to leave behind. Such an argument
+    of a direct call of the program is accepted. An owner, a counted field, a
+    tagged union's member, the library and foreign code are as before, and so
+    is keeping the address in a variable, a field or a result. Test
+    `test/Safe/field-address.c`.
+28. **A struct cut short (§5, §6).** `readdir`'s entry is only as long as
+    its name, and the C library's last one in its buffer ends before 280
+    bytes: the check of the whole object at the call, a store and a call's
+    argument stopped every directory loop of a checked build. The library
+    table says which structs may be cut (`class dirent : cut;`). A pointer to
+    one is one to an object of unknown size, as to an incomplete type: it is
+    not validated as a whole, nor believed, so its accesses keep their
+    guards, in both builds (`objectSize` in `SafeCheck.cpp`; test
+    `test/Guards/short-entry.c`).
+29. **A field's address that is only read, or takes a string's end (§3).**
+    `execvp(c->argv[0], c->argv)`, with `argv` an array member, and
+    `strtod(p->at, &p->at)` were `field-address`. A parameter `T *const *`
+    cannot assign the field: it is given the address, if the field is no
+    owner and the parameter believes nothing of the pointer that the field
+    does not say. A library function whose row stores a pointer into a string
+    it is given (`into(aN)`) stores what the assignment `p->at = end` would,
+    and is held to the rule of that (`escape`). Test
+    `test/Safe/field-reads.c`.
+30. **A string that is given away (§3, `string-write`).** In C, a string goes
+    where the parameter takes its block over (`void *WEAVEC_OWNED`, as a map's
+    value), as to `free`. The new owner may write each byte of it. A string that
+    still points into the block ends at the zero byte after it (W3).
+31. **`&s->owner` for a parameter that takes the place of an owner
+    (amendment 27).** `push(&l->head, n)`, with `T *WEAVEC_OWNED *head`, is
+    how C changes a list wherever its head is, and `&local` was accepted
+    there. Where the parameter and the field say the same, and neither names
+    a count, the address may be given for the call; what the call does to the
+    owner is RFC 0043's (its amendment 51). Test
+    `test/Safe/ownership-slots.c`.
+32. **A definition means what its declaration says (§3).** A definition that did
+    not repeat its header's annotations was `bad-annotation`, and its body was
+    checked as if the header had none: two errors for one omission, and the
+    second one's fix wrote `WEAVEC_OWNED` on the header a second time. People and
+    agents write annotations once, in the header. A pointer parameter or a result
+    on which a later declaration says nothing, at any level, now has the type of
+    the first declaration that does (`inheritAnnotations` in `SafeInherit.cpp`,
+    before the function's code is made). A bound names parameters: it is read
+    with the names of the declaration that wrote it and carried over to the
+    later one's, `WEAVEC_COUNTED_BY(count)` to `n`. The other way round, a header
+    that says nothing and a definition that does, stays an error: a caller in
+    another file reads the header alone. So does a later declaration that says
+    something else. Test `test/Safe/inherited-annotations.c`.
+33. **A pointer to another type points elsewhere (§3, `escape`).** What a
+    function returns from a `WEAVEC_LIFETIMEBOUND` parameter was a borrow of
+    that parameter, so that `struct entry *e = find(s, v); s->newest = e;` was
+    `escape`, with `WEAVEC_ESCAPES` on `s` as a certain fix, which then asked
+    for it of every caller. The rule keeps the address of an object that may
+    be on a stack out of memory. An object of `s`'s type holds no `struct
+    entry`, so `e` points into a block that `s` owns or refers to, and may be
+    stored as any reference may. The types must be complete structs, neither a
+    part of the other, and `s`'s has no `WEAVEC_BORROWED` member (`elsewhere`).
+    Test `test/Safe/ownership-view-of-itself.c`.
+34. **Pairs in a literal (§6).** `use(&(struct part){in, f(), n})` stores a
+    pointer and its count with a call between them, so they are no pair, and the
+    first was compared with what the memory of the literal held before: a false
+    `bounds-conversion`. An object that an expression makes, and that has such a
+    store, is now zeroed where the expression starts, as a local is where it is
+    declared. What the checker asks between the two stores (`__weavec.alone`,
+    `__weavec.arrival`, `__weavec.cast`) no longer parts them.
+35. **A string that was just made (§6, §8).** `m->key = strdup(key)` looked up
+    the bound of the new block and searched it for its zero byte. The rows of
+    `strdup` and `strndup` say that the result is a string (`ptr:owned:str`),
+    and it goes where a string is declared as it is, if nothing can have
+    written to it since: on the way there the function only compared it, read
+    it, or chose between it and null. Any other use, and the end is searched for
+    as before. The checked build always searches. Test
+    `test/Guards/made-string.c`.
+36. **The address of an element of an array of pointers.** `&s->slots[i]`, of an
+    array in a struct whose elements say what the parameter's pointer says, may
+    be given to a call, as `&s->first` may, and so may `s->slots` itself. In a
+    tagged union it may where the program can watch the union during the call
+    (RFC 0054 amendment 35).
+37. **Comparisons leave their loops** (§7, and what amendment 1 left). Before
+    the vectorizer, an innermost loop of a safe function in which every
+    iteration compares an offset or an index with a bound gets a second version
+    (`lib/Frontend/GuardCompares.cpp`). What is compared must move by one step,
+    which the loop does not change and which may be no constant (`a[i * width +
+    j]`), and the bound must not change; then it holds in every iteration if it
+    does in the first and in the last, and if what moves does not wrap on the
+    way. The preheader computes the last from the most iterations that the loop
+    can run, in 64 bits and with overflow tests, and asks all of it; the version
+    without the comparisons runs if every answer is yes and there are at least
+    12 iterations. The loop as it was runs otherwise, and stops where it did,
+    after the same effects. Conversions of narrower numbers, which may wrap (RFC
+    0051 makes them), are asked about too. The most iterations come from LLVM's
+    analysis, or, where a loop goes on while `i <= n` or `p >= start`, for which
+    it has no answer because `i` may wrap, from the distance and a question
+    whether one step from the bound is still a number. A loop with other exits
+    (`break`) has an upper bound, which is enough. Nothing in a comparison can
+    change during the loop: the bounds are values of the function, not of
+    memory. Verify mode keeps every comparison. Measured against plain Clang on
+    small kernels: a matrix product 1.82 to 1.01, a grid 2.20 to 0.94, a longest
+    common subsequence 1.55 to 1.08, base64 1.78 to 1.23. A random program
+    generator compared 3400 runs of such loops, with extreme starts, steps and
+    ends, with the unoptimized build: the same results, and the same stops.
+38. **A mark between the two stores of a pair** (§3). The stores of a counted
+    pointer and its count are one step in either order. With the count first,
+    the mark that RFC 0058 puts at the store of the pointer stood between them,
+    so the old pointer was compared with the new count, and a correct program
+    stopped with `bounds-conversion`. Marks are passed over now. Test
+    `test/Guards/typed-pair-count-first.c`.
+39. **A found object is kept by the struct it was found in** (§6). `ld->entry =
+    symbol_find(ld, id);` is accepted, as `ld` owns the symbol. A member of the
+    struct that is `WEAVEC_BORROWED` made it an error, whatever that member led
+    to, since the symbol could have been of what the caller only lent. It is one
+    now only if the type of such a member leads to an object of the type stored,
+    or to a `void`. Test: `test/Safe/found-entry-kept.c`.
+40. **What a call returns of another object.** `n->name =
+    arena_strdup(&g->arena, text);` was an `escape`: a pointer that a function
+    returns with a `WEAVEC_LIFETIMEBOUND` parameter is a borrow of it, and `n`
+    was not seen to be in the same arena. For a pointer to a struct the rules
+    had asked whether the object could be in the bytes of what was given (then
+    it is a borrow of those) or is memory of its own (then it is a reference,
+    whose block waits: RFC 0058). They ask the same of pointers to numbers, to
+    pointers and to strings now. It stays a borrow where the object given has
+    numbers of that size or pointers of that type in its own bytes, in a member
+    or an array, or a `WEAVEC_BORROWED` member that may lead to them, for those
+    may be in a frame. A `char *` that is not declared a string may point to the
+    bytes of anything, and stays a borrow. In C only. Test
+    `test/Safe/views-of-other-objects.c`.
+41. **A pair in a struct that was just cleared.** `*v = (struct vec){0};` makes
+    every pair of `*v` true, as `calloc` does, so that the count may be stored
+    away from its pointer there, after a test of the allocation: `v->items =
+    calloc(n, sizeof *v->items); if (v->items == NULL) return false; v->capacity
+    = n;`. This holds in the block that has the statement, for the only count
+    that it stores and while `v` itself does not change. Test
+    `test/Safe/counted-pair-zeroed.c`.
+42. **A pair in an element.** `t->rows[i].text = p; t->rows[i].length = n;` was
+    a pair of two structs, since the two elements were not known to be the same,
+    so that a table's fields could be written only through a pointer to the
+    element or a struct literal. Two elements are one where the arrays are, and
+    where the indexes are spelled alike and are made of literals, variables and
+    members (`i`, `t->count - 1`), as nothing runs between the two assignments.
+    The code that stores the pair compares the count with the pointer as it does
+    for a member. Tests `test/Safe/counted-pair-elements.c`,
+    `test/Guards/element-pairs.c`.
+43. **Sizes held in locals, and those of flexible arrays.** `size_t size = n *
+    sizeof *v; memset(v, 0, size);` clears whole objects: a local of the type
+    `size_t` that is only read is what it was set to. So does `memset(t, 0,
+    sizeof *t + n * sizeof t->items[0])`, where the last member of `*t` is a
+    flexible array of such elements. Any other size may leave half a pointer and
+    stays `pointer-bytes`. Test `test/Safe/sizes-in-locals.c`.
+44. **What may stand between a pointer and its count** (§3, `counted-pair`).
+    (2026-12-30) `g->buf = next; g->end = cap - tail; g->cap = cap;`, which a
+    gap buffer does when it grows, was an error, although the pass that checks
+    the pair looks past other stores (§6). An assignment or a step of a number
+    may stand between the two now, if it calls nothing, names neither the
+    pointer nor the count, and does not change which struct they are of (`i++`
+    between `blocks[i].data` and `blocks[i].len`; any number that is stored
+    through a pointer, if that is read from memory). Tests
+    `test/Safe/counted-pair-between.c`, `test/Guards/counted-pair-between.c`.
+45. **A block that is used before its count is set.** (2026-12-30) In a struct
+    that starts as zero the count may be set later (amendment 41), so `e->text =
+    malloc(n); memcpy(e->text, t, n); e->len = n;` compiled and always stopped
+    when it ran: the bound was still 0. It is a `counted-pair` error at the
+    first use of the pointer between the two: an element, a dereference, an
+    argument that the library reads or writes, or one whose parameter is
+    counted. A test, a release, and a call of the program that is given the
+    struct are none. Test `test/Safe/counted-pair-between.c`.
+46. **A pointer that walks along links may be lent by its address.** `Node **at
+    = &root; while (*at) at = &(*at)->next; append(at, n);` gives a function the
+    address of a pointer field, which §5 allows where the parameter says of the
+    pointer what the field's declaration says. `at` may name one of several
+    fields by then (`root`, and each `next`), and it was refused for that. It is
+    accepted where each of the fields that `at` may name says what the parameter
+    says; one that says something else is `field-address`, as before. Test:
+    `test/Safe/ownership-pushed-before.c`.
+47. **The address that a `?:` chooses.** `put(key < n->key ? &n->left :
+    &n->right, key)` is what a recursive function on a tree writes, and it was
+    `field-address`, while `put(&n->left, key)` was not (amendments 27 and 31).
+    Each value has to be one that could be given alone. What the call does to
+    either is what RFC 0043, amendment 272 says. Test:
+    `ownership-address-of-either.c`.
+48. **A count that visibly shrinks (`counted-pair`).** `if (n < s->n) s->n = n;`
+    was an error, though `s->n -= k` was none: a count assigned alone is
+    compared with what it was when the program runs, and one that grew against
+    the object (amendment 2), so the rule only has to tell a slip from a
+    decrease. An assignment is one now if its value is made from the count
+    (`s->n = s->n - k`, `s->n /= 2`), if it is the smaller of the two (`k < s->n
+    ? k : s->n`), or if a test that every way to it goes through compared the
+    same value with the count (around it, or before it with a way out). Another
+    struct's count, or a test the other way round, stays an error. Tests:
+    `test/Safe/counted-pair-shrinks.c`, `test/Guards/count-shrinks.c`.
+49. **What a new object's pointer holds before it is set (§3).** A store into a
+    pointer whose count is not written yet waits for the count, and is compared
+    with it then. Where the count came first, the pair is compared at the
+    pointer, and the old pointer may be read for it. A constructor, or a
+    function that returns a struct in its caller's memory, has memory that
+    nobody wrote yet: a debug build compared with what was there before, and an
+    optimized one took the read for undefined and dropped the code that
+    followed. The pointers and the counts of such an object that the function
+    stores by themselves are zeroed where it starts, unless each is stored
+    before it can be read.
+50. **A count that is set under a test of its block (§3, `counted-pair`).** In a
+    struct that starts as zero the count may be set after other statements
+    (amendment 41), but only in the list of statements that started the struct:
+    `v->p = calloc(n, …); if (!v->p) return false; v->n = n;` was accepted, and
+    the same with `else { v->n = n; … }`, `if (v->p) v->n = n;`, or a struct
+    made in an outer block was an error. The rule looks in every list around the
+    assignment now. What makes it right is as before: a count of 0 is true of
+    any pointer, a use before the count is set is an error (amendment 45), and
+    the store of the count is compared with the block. Test:
+    `test/Safe/counted-pair-blocks.c`.
+51. **A pointer and its count that stand apart (§3, `counted-pair`).** `v->at =
+    at; memset(v->at + v->n, 0, (cap - v->n) * sizeof *at); v->cap = cap;` is
+    how a table that grows is often written, and amendment 44 allows only steps
+    and stores of numbers between the two. A block of a safe C function that
+    sets a pointer and the count that bounds it is now read, and compiled, as if
+    the two stood side by side (`joinPairs` in `lib/Frontend/SafePairs.cpp`):
+    the later goes up to the earlier, or else the earlier down to the later, if
+    no statement between them can tell. Such a statement does not leave the
+    block; names no member that the one that moves reads or sets; changes no
+    local that it reads; writes no memory that could be what it reads; and calls
+    only the C library's functions, with no function and with no pointer to a
+    struct that has one of those members. (Nothing points to a count, or to a
+    pointer that one bounds: `field-address`.) What one of the two does is then
+    at most seen earlier or later by nobody. Tests
+    `test/Safe/counted-pair-apart.c`, `test/Guards/counted-pair-apart.c`.
+52. **A count that bounds several pointers (§6).** `t->keys = k; t->cap = cap;`,
+    where `cap` bounds `t->values` too, was taken for a pair that is complete,
+    and nothing compared the new count with the block of `values`: a fast unit
+    then believed it, and wrote past a block that had stayed small. A count is
+    now paired with each pointer that it bounds for itself: one that is stored
+    next to it, before it or after it, is compared with the new count, and the
+    block of every other one has to have the new count where it grows, as
+    amendment 2 says of a count that is stored alone. The same shows in the
+    other order: `t->cap = cap; t->keys = k; t->values = v;` compared the new
+    count with the blocks that were released, and stopped a program that is
+    right. Test `test/Guards/count-of-two.c`.
+53. **A test that ends the process between a pointer and its count (§3).**
+    `t->at = calloc(n, sizeof *t->at); if (!t->at) abort(); t->n = n;` was an
+    error: a statement that leaves the block may not stand between the two
+    (amendment 51). Where it leaves by `abort`, `_exit` or a failed `assert`,
+    nothing of the program runs after it that could tell whether the count was
+    set, so that the two are read side by side. `exit` and functions of the
+    program stay: a handler of `atexit`, or one that is reached by `longjmp`,
+    may walk over the object by its count. Test
+    `test/Safe/counted-pair-aborts.c`.
+54. **Annotations in the type of a pointer to a function (amendment 32).** `void
+    vec_init(vec *v, void (*release)(void *item)) { … }` takes over what its
+    header says, `void (*release)(void *WEAVEC_OWNED item)`, as it takes over
+    the annotations of its own parameters: a definition may leave out all that
+    the declaration has, or has to say the same. Before, the two were
+    `bad-annotation`, which `weavec fix` could not repair. The calls through the
+    parameter in the body are of the type that the header gives (`(*release)(p)`
+    too).
 
 ## Measured gates
 

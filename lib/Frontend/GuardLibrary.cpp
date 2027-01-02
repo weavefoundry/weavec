@@ -37,6 +37,7 @@
 
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/Support/xxhash.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -83,30 +84,45 @@ struct LibraryCall {
   [[nodiscard]] llvm::Value *writtenField() const {
     if (match.entry->wide)
       return nullptr;
-    if (match.entry->wrapper ? !wrapperTakesLimit()
+    if (match.entry->wrapper ? !match.entry->wrapperTakesLimit()
                              : !isSafe(module(), function))
       return nullptr;
-    const std::optional<unsigned> index = firstWritten();
+    const std::optional<unsigned> index = match.entry->firstWritten();
     if (!index)
       return nullptr;
     const llvm::Value *pointer = argument(*index);
     if (pointer == nullptr || !pointer->getType()->isPointerTy())
       return nullptr;
+    if (llvm::Value *rest = restOfMember(argument(*index)))
+      return rest;
     const std::optional<std::uint64_t> limit =
         fieldLimit(pointer, function.getParent()->getDataLayout());
     return limit ? llvm::ConstantInt::get(context.i64, *limit) : nullptr;
   }
 
-  /// The row argument the call writes first: the one a field's limit and a
-  /// fortified form's object size are of (and no other).
-  [[nodiscard]] std::optional<unsigned> firstWritten() const {
-    const std::vector<core::LibraryParam> &params = match.entry->params;
-    for (unsigned index = 0; index < params.size(); ++index)
-      if (params[index].type == core::LibraryParam::Type::Pointer &&
-          (params[index].access == core::LibraryParam::Access::Write ||
-           params[index].access == core::LibraryParam::Access::ReadWrite))
-        return index;
-    return std::nullopt;
+  /// RFC 0056 amendment 29: the bytes from `pointer` to the end of the
+  /// member its extent marker (`__weavec.extent`) says it is computed from,
+  /// or to the end of what a checked conversion found, or null. (A
+  /// conversion's marker has the size of one object too: a buffer converted
+  /// to `char *` is more than one `char`.)
+  [[nodiscard]] llvm::Value *restOfMember(llvm::Value *pointer) const {
+    llvm::Value *base = pointer;
+    while (auto *gep = llvm::dyn_cast<llvm::GEPOperator>(base)) {
+      // (A flexible array runs past the one object that was found.)
+      if (trailing(*gep, true) || trailing(*gep, false))
+        return nullptr;
+      base = gep->getPointerOperand();
+    }
+    llvm::Value *bytes = checkedExtent(*base);
+    if (bytes == nullptr)
+      return nullptr;
+    if (base == pointer)
+      return bytes;
+    llvm::IRBuilder<> builder(&call);
+    return builder.CreateBinaryIntrinsic(
+        llvm::Intrinsic::usub_sat, bytes,
+        builder.CreateSub(builder.CreatePtrToInt(pointer, context.i64),
+                          builder.CreatePtrToInt(base, context.i64)));
   }
 
   /// A call of a C library's fortified inline definition (glibc's
@@ -165,16 +181,6 @@ struct LibraryCall {
     return bytes;
   }
 
-  /// Whether the row's wrapper takes a limit: some fortified form of the
-  /// row passes an object size, or the row says so (`wrapper(N, limit)`,
-  /// a buffer its caller gives without a size).
-  [[nodiscard]] bool wrapperTakesLimit() const {
-    return (match.entry->wrapper && match.entry->wrapper->limit) ||
-           llvm::any_of(match.entry->chk, [](const core::LibraryChk &chk) {
-             return chk.sizeArgument >= 0;
-           });
-  }
-
   /// RFC 0036 §6: `bytes` written at `pointer` within the object size.
   void checkLimit(llvm::Value *pointer, llvm::Value *bytes,
                   llvm::Value *limit) const {
@@ -203,6 +209,22 @@ struct LibraryCall {
            params[index].null != core::LibraryParam::Null::Forbidden;
   }
 
+  /// RFC 0050, amendment 14: whether safe C++ code got `pointer` from the
+  /// library's own string as its text, which has its end.
+  [[nodiscard]] bool givenText(const llvm::Value &pointer) const {
+    if (match.entry->wide || module().verify() || !fastCxxUnit(module()) ||
+        fastCodeOf(module(), *call.getFunction()) != FastCode::Safe)
+      return false;
+    const auto *made = llvm::dyn_cast<llvm::CallBase>(&pointer);
+    const llvm::Function *callee =
+        made != nullptr ? made->getCalledFunction() : nullptr;
+    if (callee == nullptr)
+      return false;
+    llvm::StringRef symbol = callee->getName();
+    symbol.consume_back(TrustedSuffix);
+    return module().options.safe->givenTexts.contains(symbol);
+  }
+
   /// The checked length of the string at `pointer`, at most `bound`; a
   /// literal's is a constant. `flags` are the marker's (`MarkerNullOk`).
   llvm::Value *stringLength(llvm::IRBuilder<> &builder, llvm::Value *pointer,
@@ -219,6 +241,13 @@ struct LibraryCall {
     if (bound == nullptr)
       bound = llvm::ConstantInt::get(module().i64,
                                      std::numeric_limits<std::uint64_t>::max());
+    if (givenText(*pointer))
+      return builder.CreateBinaryIntrinsic(
+          llvm::Intrinsic::umin,
+          builder.CreateCall(module().module.getOrInsertFunction(
+                                 "strlen", module().i64, module().ptr),
+                             {pointer}),
+          bound);
     // RFC 0037 §5: a wide string is scanned by the runtime, in elements.
     if (match.entry->wide) {
       (void)record("string");
@@ -384,6 +413,8 @@ struct LibraryCall {
     module().insertRange(&call, pointer, bytes, flags, record("range"));
   }
 
+  void guardRequest(const core::LibraryEntry &entry) const;
+  void askAlone(const core::LibraryEntry &entry) const;
   /// The arguments of a constant `printf` or `scanf` format (section 2.5).
   void guardFormat(const core::LibFormat &format) const;
 
@@ -542,7 +573,7 @@ void LibraryCall::guardScan(unsigned index) const {
 void LibraryCall::guardArguments() const {
   const core::LibraryEntry &entry = *match.entry;
   llvm::Value *const limit = objectSize();
-  const std::optional<unsigned> limited = firstWritten();
+  const std::optional<unsigned> limited = match.entry->firstWritten();
   // RFC 0057 §8: the table's rows are held to the platform's headers; a
   // contract the program declares is checked by nothing, so the monitor
   // watches what it says is only read too (a `const` that is wrong).
@@ -643,6 +674,46 @@ void LibraryCall::guardArguments() const {
   }
   for (const unsigned index : scans)
     guardScan(index);
+  guardRequest(entry);
+  askAlone(entry);
+}
+
+/// RFC 0046 amendment 43: a function that changes what others of the library
+/// read, or in C++ one with state of its own that nothing takes the place of,
+/// is called while no other thread runs.
+void LibraryCall::askAlone(const core::LibraryEntry &entry) const {
+  const SafeUnit *unit = module().options.safe.get();
+  if (unit == nullptr || !isSafe(module(), *call.getFunction()) ||
+      !(entry.alone ||
+        (unit->cxx && entry.unshared && entry.unsharedForm.empty())))
+    return;
+  llvm::IRBuilder<> builder(&call);
+  builder.CreateCall(
+      module().runtime("alone", llvm::FunctionType::get(
+                                    llvm::Type::getVoidTy(module().context),
+                                    {module().ptr, module().ptr}, false)),
+      {module().text("'" + entry.name + "' is called"),
+       module().site(call.getDebugLoc(), 0)});
+}
+
+/// RFC 0057 amendment 26: what a request names is passed through `...`. The
+/// table says its type, not its size: every one has the bytes of an `int`, and
+/// where they are there, so is the object of a type.
+void LibraryCall::guardRequest(const core::LibraryEntry &entry) const {
+  const auto passed = static_cast<unsigned>(entry.params.size());
+  if (entry.requests.empty() || call.arg_size() <= passed)
+    return;
+  const auto *given = llvm::dyn_cast<llvm::ConstantInt>(
+      call.getArgOperand(entry.requestArgument));
+  llvm::Value *pointer = call.getArgOperand(passed);
+  if (given == nullptr || !pointer->getType()->isPointerTy())
+    return;
+  const std::uint64_t number = given->getValue().zextOrTrunc(32).getZExtValue();
+  for (const core::LibraryEntry::Request &each : entry.requests)
+    if (each.number == number) {
+      guardBytes(pointer, llvm::ConstantInt::get(module().i64, 4), each.writes);
+      return;
+    }
 }
 
 void LibraryCall::guardFormat(const core::LibFormat &format) const {
@@ -838,7 +909,7 @@ static bool redirect(LibraryCall &call, bool late) {
           : call.site(false);
   // RFC 0036 §6: the object size of a fortified form, or no limit.
   llvm::Value *limit = nullptr;
-  if (call.wrapperTakesLimit()) {
+  if (entry.wrapperTakesLimit()) {
     limit = call.objectSize();
     if (limit == nullptr)
       limit = llvm::ConstantInt::getAllOnesValue(module.i64);
@@ -981,6 +1052,8 @@ static bool callsLibrary(const llvm::Function &callee) {
 std::optional<core::LibraryMatch>
 libraryRow(const ModuleContext &module, llvm::StringRef name,
            std::optional<unsigned> arguments) {
+  if (module.options.safe && module.options.safe->ownFunctions.contains(name))
+    return std::nullopt;
   std::optional<core::LibraryMatch> match =
       core::LibrarySpec::shipped().lookup(name, arguments);
   if ((!match || match->entry == nullptr) && module.options.safe &&
@@ -998,13 +1071,146 @@ const SafeUnit::Contract *contractOf(const ModuleContext &module,
                                                        : &found->second;
 }
 
+bool namesStandardLibrary(llvm::StringRef name) {
+  if (!name.consume_front("_Z"))
+    return false;
+  if (name.consume_front("N"))
+    name = name.ltrim("rVK"); // (A member's qualifiers.)
+  return name.size() > 1 && name[0] == 'S' &&
+         llvm::StringRef("tabsiod").contains(name[1]);
+}
+
+/// RFC 0039 amendment 20: a call of a function that the standard library's
+/// shared object defines, with no row: each reference it takes, and its
+/// object, is a live object of the size its type says (`dereferenceable`,
+/// which Clang gives a reference parameter and `this` at every level). The
+/// callee is not guarded, so a dangling one is read, or written, there.
+static void guardReferences(ModuleContext &module, llvm::CallBase &call,
+                            const llvm::Function &callee) {
+  for (unsigned index = 0; index < call.arg_size(); ++index) {
+    llvm::Value *pointer = call.getArgOperand(index);
+    const std::uint64_t bytes = call.getParamDereferenceableBytes(index);
+    // (Not a result's memory, nor an argument passed by value, which the
+    // caller makes for the call.)
+    if (bytes == 0 || !pointer->getType()->isPointerTy() ||
+        call.paramHasAttr(index, llvm::Attribute::StructRet) ||
+        call.isByValArgument(index))
+      continue;
+    if (namedObject(pointer, bytes, module.layout) != nullptr)
+      continue;
+    // RFC 0045 §4: a reference a fast unit's code was given is believed
+    // here as it is where the code accesses it.
+    const llvm::Function &function = *call.getFunction();
+    const bool believed = believedAccess(module, function, pointer, bytes);
+    const unsigned record = module.row(
+        function, call.getDebugLoc(), ("call:" + callee.getName()).str(), bytes,
+        believed ? LedgerRow::Outcome::Proven : LedgerRow::Outcome::Guarded,
+        believed ? "believed" : "range");
+    if (believed && !module.verify())
+      continue;
+    const unsigned flags = believed ? MarkerProven | MarkerBelieved : 0;
+    // (A big object, a random engine's state, is a range the runtime walks.)
+    if (bytes > 113)
+      module.insertRange(&call, pointer,
+                         llvm::ConstantInt::get(module.i64, bytes), flags,
+                         record);
+    else
+      module.insertGuard(&call, pointer, bytes, llvm::Align(1), flags, nullptr,
+                         record);
+  }
+}
+
+/// Whether evaluating `term` reads no string.
+static bool readsNoString(const core::LibTerm &term) {
+  return term.kind != core::LibTerm::Kind::StringLength &&
+         term.kind != core::LibTerm::Kind::Pointee &&
+         llvm::all_of(term.operands, readsNoString);
+}
+
+WrittenBytes writtenBytes(ModuleContext &module, llvm::Function &function,
+                          llvm::CallBase &call, unsigned written) {
+  if (const auto *copy = llvm::dyn_cast<llvm::MemTransferInst>(&call))
+    return {.bytes = copy->getLength(), .from = copy->getRawSource()};
+  if (const auto *set = llvm::dyn_cast<llvm::MemSetInst>(&call))
+    return {.bytes = set->getLength()};
+  const llvm::Function *callee = call.getCalledFunction();
+  if (callee == nullptr)
+    return {};
+  llvm::StringRef name = libraryName(callee->getName());
+  name.consume_back(".inline");
+  const std::optional<core::LibraryMatch> match =
+      libraryRow(module, name, call.arg_size());
+  if (!match || match->entry == nullptr)
+    return {};
+  const int row = match->rowArgument(written);
+  const core::LibraryEntry &entry = *match->entry;
+  if (row < 0 || static_cast<std::size_t>(row) >= entry.params.size())
+    return {};
+  const LibraryCall library{.context = module,
+                            .function = function,
+                            .call = call,
+                            .match = *match,
+                            .name = entry.name};
+  llvm::IRBuilder<> builder(&call);
+  WrittenBytes out;
+  if (const auto &term = entry.params[static_cast<std::size_t>(row)].bytes;
+      term && readsNoString(*term))
+    out.bytes = library.evaluate(*term, builder);
+  if (entry.firstWritten() == static_cast<unsigned>(row)) {
+    if (entry.copies)
+      out.from = library.argument(*entry.copies);
+    if (entry.permutes && readsNoString(*entry.permutes))
+      out.element = library.evaluate(*entry.permutes, builder);
+  }
+  return out;
+}
+
+/// `call` with the bundle that says it is a trusted function's. (One the
+/// optimizer does not know would be taken to change memory: what the call may
+/// do is said at the call.)
+static void trustCall(llvm::CallBase &call) {
+  llvm::SmallVector<llvm::OperandBundleDef, 1> bundles;
+  bundles.emplace_back(TrustedBundle.str(), llvm::ArrayRef<llvm::Value *>());
+  llvm::CallBase *trusted =
+      llvm::CallBase::Create(&call, bundles, call.getIterator());
+  trusted->setMemoryEffects(call.getMemoryEffects());
+  trusted->takeName(&call);
+  call.replaceAllUsesWith(trusted);
+  call.eraseFromParent();
+}
+
+/// Takes the bundles off, and returns the calls that had one.
+static llvm::SmallPtrSet<const llvm::CallBase *, 8>
+trustedCalls(llvm::Function &function) {
+  std::vector<llvm::CallBase *> calls;
+  for (llvm::Instruction &instruction : llvm::instructions(function))
+    if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
+        call != nullptr && call->getOperandBundle(TrustedBundle).has_value())
+      calls.push_back(call);
+  llvm::SmallPtrSet<const llvm::CallBase *, 8> trusted;
+  for (llvm::CallBase *call : calls) {
+    llvm::CallBase *plain = llvm::CallBase::removeOperandBundle(
+        call, call->getOperandBundle(TrustedBundle)->getTagID(),
+        call->getIterator());
+    plain->takeName(call);
+    call->replaceAllUsesWith(plain);
+    call->eraseFromParent();
+    trusted.insert(plain);
+  }
+  return trusted;
+}
+
 void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
                        bool late) {
+  const llvm::SmallPtrSet<const llvm::CallBase *, 8> trusted =
+      late ? trustedCalls(function)
+           : llvm::SmallPtrSet<const llvm::CallBase *, 8>();
   std::vector<llvm::CallBase *> calls;
   for (llvm::BasicBlock &block : function)
     for (llvm::Instruction &instruction : block)
       if (auto *call = llvm::dyn_cast<llvm::CallBase>(&instruction);
-          call != nullptr && !llvm::isa<llvm::CallBrInst>(call))
+          call != nullptr && !llvm::isa<llvm::CallBrInst>(call) &&
+          !trusted.contains(call))
         if (const llvm::Function *callee = call->getCalledFunction();
             callee && ((callsLibrary(*callee) ||
                         (!late && callee->hasFnAttribute(
@@ -1027,8 +1233,13 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
     }
     const std::optional<core::LibraryMatch> match =
         libraryRow(module, name, call->arg_size());
-    if (!match || match->entry == nullptr)
+    if (!match || match->entry == nullptr) {
+      const llvm::Function &callee = *call->getCalledFunction();
+      if (!late && callee.isDeclarationForLinker() &&
+          namesStandardLibrary(callee.getName()))
+        guardReferences(module, *call, callee);
       continue;
+    }
     // RFC 0057 §5.1: a report at the call names its declared contract.
     if (const SafeUnit::Contract *contract =
             contractOf(module, match->entry->name))
@@ -1054,6 +1265,18 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
     // the optimizer), which redirects it or guards it inline; the late pass
     // touches nothing else.
     const bool deferred = match->entry->wrapper && onlyReads(*match->entry);
+    // RFC 0050, amendment 13: what a trusted function reads, it may.
+    if (!late && !module.verify() && onlyReads(*match->entry) &&
+        llvm::all_of(match->entry->params,
+                     [](const core::LibraryParam &param) {
+                       return param.effect ==
+                              core::LibraryParam::Effect::Borrow;
+                     }) &&
+        fastCodeOf(module, function) == FastCode::Trusted) {
+      if (deferred)
+        trustCall(*call);
+      continue;
+    }
     if (deferred && !late) {
       // What the optimizer may make of the call before then (`strcmp(s,
       // "")` becomes a load of `s[0]`): a string has at least its
@@ -1095,7 +1318,10 @@ void guardLibraryCalls(ModuleContext &module, llvm::Function &function,
 
 void thunkLibraryAddresses(ModuleContext &module, llvm::Module &ir) {
   for (llvm::Function &function : llvm::make_early_inc_range(ir)) {
-    if (!function.isDeclaration() || function.isIntrinsic() ||
+    // (A header's fortified `memcpy` has a body here under `-fno-builtin`.)
+    const bool wrapped = function.hasAvailableExternallyLinkage() &&
+                         function.hasFnAttribute(llvm::Attribute::AlwaysInline);
+    if ((!function.isDeclaration() && !wrapped) || function.isIntrinsic() ||
         function.isVarArg() || ModuleContext::isRuntimeName(function.getName()))
       continue;
     const llvm::StringRef name = libraryName(function.getName());
@@ -1173,6 +1399,8 @@ void dropUnsafeBoundsChecks(const ModuleContext &module,
                                     : branch->getSuccessor(0);
       if (other == handler)
         continue;
+      // (The list holds blocks of the function.)
+      // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
       handler->removePredecessor(predecessor);
       // The block owns the branch it is inserted in.
       // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)

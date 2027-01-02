@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 /*===-- Deciding (section 2.3) ---------------------------------------------===*/
 
@@ -201,6 +202,10 @@ static int onStack(uintptr_t address, uintptr_t here) {
   return address >= here && address < top;
 }
 
+int weavecRtOnStack(uintptr_t address) {
+  return onStack(address, (uintptr_t)__builtin_frame_address(0));
+}
+
 /* A color mismatch is decided exactly where it can be (the heap) and by
  * color where it cannot (frames, globals). A root outside any object (one
  * past it, before it, released) cannot be compared. */
@@ -299,6 +304,10 @@ WEAVEC_RT_SLOW void __weavec_rt_null(uintptr_t address,
   weavecRtFail("null-dereference", address, 0, site);
 }
 
+/* From how many bytes on a range is first looked for in the heap: a tokenizer
+ * that is given the rest of its input at each call asks about all of it. */
+enum { LongRange = 1024 };
+
 /* Whether every byte of [address, address + n) is addressable, for a
  * range inside the window whose shadow is contiguous: every granule's
  * shadow byte but the last is 0, read eight at a time, and the last holds
@@ -333,7 +342,9 @@ void __weavec_rt_range(uintptr_t address, uint64_t n,
                        const struct __weavec_rt_site *site) {
   uintptr_t bad;
   unsigned char value;
-  if (weavecRtQuickOk(address, n) || allAddressable(address, n))
+  if (weavecRtQuickOk(address, n) ||
+      (n >= LongRange && weavecRtInOneBlock(address, n)) ||
+      allAddressable(address, n))
     return;
   weavecRtCount(WeavecRtStatRanges);
   if (firstUnaddressable(address, n, &bad, &value,
@@ -344,7 +355,9 @@ void __weavec_rt_range(uintptr_t address, uint64_t n,
 int __weavec_rt_range_ok(uintptr_t address, uint64_t n) {
   uintptr_t bad;
   unsigned char value;
-  if (weavecRtQuickOk(address, n) || allAddressable(address, n))
+  if (weavecRtQuickOk(address, n) ||
+      (n >= LongRange && weavecRtInOneBlock(address, n)) ||
+      allAddressable(address, n))
     return 1;
   weavecRtCount(WeavecRtStatRanges);
   return !firstUnaddressable(address, n, &bad, &value,
@@ -631,6 +644,8 @@ void __weavec_rt_globals_unregister(const struct __weavec_rt_global *globals,
   size_t i;
   (void)frames;
   (void)m;
+  ++__weavec_rt_held.ended;
+  weavecRtForgetParts();
   weavecRtLock(&unitLock);
   for (i = 0; i < unitCount; ++i)
     if (units[i].globals == globals) {
@@ -726,6 +741,7 @@ void __weavec_rt_extents_unregister(const struct __weavec_rt_extent *extents,
                                     uint64_t n) {
   size_t i;
   (void)n;
+  weavecRtForgetParts();
   weavecRtLock(&unitLock);
   for (i = 0; i < extentListCount; ++i)
     if (extentLists[i].extents == extents) {
@@ -747,6 +763,84 @@ void weavecRtAddExtent(uintptr_t address, uint64_t size) {
     __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
   }
   weavecRtUnlock(&unitLock);
+}
+
+/* What the program mapped (RFC 0056 amendment 43), in no order. */
+typedef struct {
+  uintptr_t low;
+  uintptr_t high;
+} Mapping;
+static Mapping *mappings;
+static size_t mappingCount;
+static size_t mappingRoom;
+static WeavecRtLock mappingLock;
+
+static void addMapping(uintptr_t low, uintptr_t high) {
+  if (low < high && growTable((void **)&mappings, &mappingRoom, mappingCount,
+                              sizeof(Mapping))) {
+    mappings[mappingCount].low = low;
+    mappings[mappingCount].high = high;
+    __atomic_store_n(&mappingCount, mappingCount + 1, __ATOMIC_RELAXED);
+  }
+}
+
+/* Takes `[low, high)` out of the mappings; what is left of one on either
+ * side of it stays one. */
+static void cutMappings(uintptr_t low, uintptr_t high) {
+  size_t i = 0;
+  while (i < mappingCount) {
+    const Mapping old = mappings[i];
+    if (old.high <= low || old.low >= high) {
+      ++i;
+      continue;
+    }
+    /* (The last one takes its place, and is looked at next; the pieces go
+     * to the end, and are outside the range.) */
+    mappings[i] = mappings[mappingCount - 1];
+    __atomic_store_n(&mappingCount, mappingCount - 1, __ATOMIC_RELAXED);
+    addMapping(old.low, low);
+    addMapping(high, old.high);
+  }
+}
+
+void weavecRtAddMapping(uintptr_t low, uint64_t size) {
+  const uintptr_t high = low + size;
+  size_t i;
+  weavecRtLock(&mappingLock);
+  /* (Pages mapped inside a range the program reserved stay part of it.) */
+  for (i = 0; i < mappingCount; ++i)
+    if (mappings[i].low <= low && high <= mappings[i].high)
+      break;
+  if (i == mappingCount) {
+    cutMappings(low, high);
+    addMapping(low, high);
+  }
+  weavecRtUnlock(&mappingLock);
+}
+
+void weavecRtDropMapping(uintptr_t low, uint64_t size) {
+  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  weavecRtLock(&mappingLock);
+  cutMappings(low, (low + size + page - 1) & ~(page - 1));
+  weavecRtUnlock(&mappingLock);
+}
+
+int weavecRtMappingAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
+  int found = 0;
+  size_t i;
+  if (__atomic_load_n(&mappingCount, __ATOMIC_RELAXED) == 0)
+    return 0;
+  weavecRtLock(&mappingLock);
+  for (i = 0; i < mappingCount; ++i)
+    /* One past the end is its end, unless another starts there. */
+    if (address >= mappings[i].low && address <= mappings[i].high &&
+        (!found || address != mappings[i].high)) {
+      *base = mappings[i].low;
+      *size = mappings[i].high - mappings[i].low;
+      found = 1;
+    }
+  weavecRtUnlock(&mappingLock);
+  return found;
 }
 
 /* The index: every registered global and extent, sorted by address, made
@@ -836,9 +930,12 @@ static const DefinedIndex *definedNow(void) {
   for (i = 0; i < extentListCount; ++i)
     for (j = 0; j < extentLists[i].n; ++j) {
       const struct __weavec_rt_extent *extent = &extentLists[i].extents[j];
-      index->entries[at].address =
+      uintptr_t address =
           (uintptr_t)((intptr_t)(uintptr_t)extent + (intptr_t)extent->address);
-      index->entries[at].size = extent->size;
+      if ((extent->size & WeavecRtExtentFar) != 0)
+        address = *(const uintptr_t *)address;
+      index->entries[at].address = address;
+      index->entries[at].size = extent->size & ~WeavecRtExtentFar;
       index->entries[at].global = NULL;
       ++at;
     }
@@ -854,6 +951,14 @@ static const DefinedIndex *definedNow(void) {
   __atomic_store_n(&definedIndex, index, __ATOMIC_RELEASE);
   weavecRtUnlock(&unitLock);
   return index;
+}
+
+uint64_t weavecRtDefinedGeneration(void) {
+  return __atomic_load_n(&definedGeneration, __ATOMIC_ACQUIRE);
+}
+
+void weavecRtDefinedChanged(void) {
+  __atomic_add_fetch(&definedGeneration, 1, __ATOMIC_RELEASE);
 }
 
 int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
@@ -888,6 +993,21 @@ int weavecRtDefinedAt(uintptr_t address, uintptr_t *base, uint64_t *size,
   return 0;
 }
 
+/* The lowest address of the process's arguments, which the kernel puts at
+ * the top of the main thread's stack: the arrays of argv and of the
+ * environment, and above them their strings. No frame is above it, and it
+ * lives as long as the process. */
+static uintptr_t argumentsLow;
+/* Where the strings start (characters, and nothing else), and their end. */
+static uintptr_t argumentsText;
+static uintptr_t argumentsHigh;
+
+int weavecRtInArguments(uintptr_t address, int *text) {
+  *text = address >= argumentsText;
+  return argumentsHigh != 0 && address >= argumentsLow &&
+         address < argumentsHigh;
+}
+
 /* The program's arguments and environment, as the process got them: the
  * two arrays and each string. */
 static void recordStrings(char **strings, size_t limit) {
@@ -905,14 +1025,31 @@ static void recordStrings(char **strings, size_t limit) {
 /* (Both pass a constructor what `main` gets.) */
 __attribute__((constructor)) static void recordArguments(int argc, char **argv,
                                                          char **envp) {
-  if (argc > 0 && argc < (1 << 20) && argv != NULL)
+  if (argc > 0 && argc < (1 << 20) && argv != NULL) {
     recordStrings(argv, (size_t)argc);
+    argumentsLow = (uintptr_t)argv;
+    /* (The strings follow one another, the arguments' and then the
+     * environment's. A top of the stack as the C library tells it may be
+     * below them.) */
+    if ((uintptr_t)argv[0] > argumentsLow) {
+      uintptr_t end = (uintptr_t)argv[0];
+      size_t i;
+      for (i = 0; argv[i] != NULL && (uintptr_t)argv[i] == end; ++i)
+        end += strlen(argv[i]) + 1;
+      for (i = 0; envp != NULL && envp[i] != NULL && (uintptr_t)envp[i] == end;
+           ++i)
+        end += strlen(envp[i]) + 1;
+      argumentsText = (uintptr_t)argv[0];
+      argumentsHigh = end;
+    }
+  }
   recordStrings(envp, (size_t)1 << 16);
 }
 #else
 extern char **environ;
 __attribute__((constructor)) static void recordArguments(void) {
   recordStrings(environ, (size_t)1 << 16);
+  argumentsLow = (uintptr_t)environ;
 }
 #endif
 
@@ -927,11 +1064,22 @@ WEAVEC_RT_SLOW void __weavec_rt_limit_fail(uintptr_t address, uint64_t width,
 
 /*===-- Safe functions (RFC 0041 sections 4 and 5) -------------------------===*/
 
+/* What the bounds [lo, hi) of a pointer say of an access outside them: a null
+ * pointer has none. */
+static __attribute__((noinline)) void
+boundsFail(uintptr_t address, uint64_t width, uintptr_t lo, uintptr_t hi,
+           const struct __weavec_rt_site *site) {
+  if (lo == 0 && hi == 0)
+    weavecRtFail("null-dereference", address, width, site);
+  else
+    weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer",
+                       address, width, lo, hi, site);
+}
+
 WEAVEC_RT_SLOW void __weavec_rt_bounds_fail(uintptr_t address, uint64_t width,
                                             uintptr_t lo, uintptr_t hi,
                                             const struct __weavec_rt_site *site) {
-  weavecRtFailObject("pointer-out-of-bounds", "bounds of the pointer", address,
-                     width, lo, hi, site);
+  boundsFail(address, width, lo, hi, site);
 }
 
 /* RFC 0056 section 5: outside a found bound. */
@@ -1147,13 +1295,6 @@ void __weavec_rt_convert_string(uintptr_t address, uintptr_t hi,
                  hi > address ? hi - address : 0, site);
 }
 
-/* (RFC 0048 section 7: the thread's stack read once, not at each call.) */
-void __weavec_rt_escape_check(uintptr_t address,
-                              const struct __weavec_rt_site *site) {
-  if (address >= weavecRtStackBottom() && address < weavecRtStackTop())
-    weavecRtFail("stack-escape", address, 0, site);
-}
-
 /* RFC 0048 section 3: a string a fast unit's safe function is handed by
  * code that is not safe. One inside a live heap block ends in a zero byte
  * at the latest on the byte after the block (RFC 0042 section 8), so it is
@@ -1179,6 +1320,19 @@ void __weavec_rt_frame_escape(uintptr_t address, const char *function,
   (void)snprintf(message, sizeof message,
                  "result of '%s' points into its own frame at 0x%lx",
                  function != NULL ? function : "?", (unsigned long)address);
+  weavecRtFailMessage("stack-escape", message, site);
+}
+
+/* RFC 0041 section 6: a safe C function's result, or a pointer in it,
+ * points to a local of the function that was placed on the heap. */
+void __weavec_rt_local_escape(const char *function, const char *local,
+                              const struct __weavec_rt_site *site) {
+  char message[320];
+  const int named = local != NULL && *local != 0;
+  (void)snprintf(message, sizeof message, "result of '%s' points to %s%s%s",
+                 function != NULL ? function : "?",
+                 named ? "its local '" : "a temporary of its own",
+                 named ? local : "", named ? "'" : "");
   weavecRtFailMessage("stack-escape", message, site);
 }
 

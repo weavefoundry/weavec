@@ -1,6 +1,7 @@
 // RFC 0045 §4: in a fast safe C++ unit an access at a constant offset
 // inside what a reference parameter or `this` covers carries no guard; an
-// access through an iterator, or at a variable offset, keeps its guard.
+// access through an iterator that no comparison shows to be at an element
+// (RFC 0074), or at a variable offset, keeps its guard.
 // Verify mode keeps each removed guard as a monitor whose site says it is
 // believed (32 in its flags, beside the monitor's 4). The ledger names the
 // reason. Under -fweavec-safe-checks=full every guard stays.
@@ -30,7 +31,7 @@ struct Point {
 // CHECK: __weavec_rt_shadow
 [[gnu::noinline]] long total(const std::vector<long> &values) {
   long s = 0;
-  for (auto it = values.begin(); it != values.end(); ++it)
+  for (auto it = values.begin(); it < values.end(); it += 2)
     s += *it;
   return s;
 }

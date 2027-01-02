@@ -1,6 +1,6 @@
 // How the rules reference is grouped: one entry per `##` section of
 // resources/safe/rules.md, which stays the text of record (the compiler embeds
-// it for --weavec-explain). The build fails when a section has no entry here.
+// it for weavec explain). The build fails when a section has no entry here.
 const rule = (name, languages, summary) => ({ name, languages, summary });
 
 export const ruleGroups = [
@@ -12,6 +12,8 @@ export const ruleGroups = [
         'C, C++',
         'Index a pointer only when the compiler knows what it points to.',
       ),
+      rule('index-bound', 'C, C++', 'An index stays below the bound that is declared.'),
+      rule('iterator-end', 'C++', 'Compare an iterator with the end before you read through it.'),
       rule('call-args', 'C, C++', 'An argument reaches as far as the parameter says it does.'),
       rule('counted-pair', 'C, C++', 'A pointer and its count change together.'),
       rule('field-address', 'C, C++', 'The address of a pointer field stays in the function.'),
@@ -38,6 +40,7 @@ export const ruleGroups = [
       rule('owner-moved', 'C, C++', 'Nothing uses a block after it was freed or given away.'),
       rule('owner-leak', 'C', 'Free a block, or give it away, before its owner goes away.'),
       rule('owner-source', 'C', 'Only a pointer that owns a block goes into an owner.'),
+      rule('owner-count', 'C', 'Count one share of a block for each of its owners.'),
       rule('owner-path', 'C, C++', 'What an object owns is changed only through its owner.'),
       rule('owner-slot', 'C', 'After you free an element, assign it at once.'),
       rule('raw-owner', 'C++', 'Objects own memory. No raw new, delete or free.'),
@@ -79,6 +82,7 @@ export const ruleGroups = [
     rules: [
       rule('unsafe-block', 'C, C++', 'A safe function contains no unsafe block.'),
       rule('bad-annotation', 'C, C++', 'An annotation makes sense where it is.'),
+      rule('exempt', 'C, C++', 'What the rules do not cover is listed.'),
       rule('definition-mismatch', 'C, C++', 'Safe files agree on the types they share.'),
       rule('foreign-call', 'C, C++', 'Call a library that WeaveC did not compile by a contract.'),
     ],
@@ -106,6 +110,7 @@ export const newerRules = {
     'Version %VERSION% also rejects a call of a variadic function that the file only declares.',
   'bad-annotation':
     'Contracts, and the `WEAVEC_FOREIGN` in some of these examples, come with the next version.',
+  exempt: '`weavec check` comes with the next version.',
   'foreign-call':
     'This rule comes with the next version. Version %VERSION% lets safe code call any library, and trusts it with every pointer it is given.',
 };

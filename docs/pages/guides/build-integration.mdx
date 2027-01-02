@@ -104,10 +104,21 @@ Objects from another compiler link in as usual. Their code is not guarded, but t
 Two cases need a note:
 
 - **A program with its own `malloc`** keeps it. Locals and globals stay checked, and the heap is not. If the allocator marks its free space with ASan's `ASAN_POISON_MEMORY_REGION`, WeaveC honors that.
-- **A plug-in in a program WeaveC did not link**, such as a Python extension module. On macOS it works. On Linux the program's own `malloc` came first, so preload the runtime to check the heap:
+- **A library in a program WeaveC did not link**, such as a Python extension module, or a part of a C program that gcc builds. Build it with `-fweavec-safe` and use it as it is: it may return blocks that the program gives to `free`, and free those that the program allocated. A library that is guarded, not safe, checks its locals and globals there. On Linux, preload the runtime to check the heap too:
 
   ```sh
   LD_PRELOAD="$(ls /path/to/weavec/lib/weavec/libweavec_rt.so.*)" python3 test.py
   ```
+
+## Convert one part of a program
+
+You do not have to change compilers to use safe code. Build one library with `weavec-cc -fweavec-safe` and link the rest of the program with what you have:
+
+```sh
+weavec-cc -O2 -fweavec-safe -fPIC -shared parser.c -o libparser.so
+gcc main.c -L. -lparser -Wl,-rpath,'$ORIGIN' -o app
+```
+
+The library's code is checked when it compiles and when it runs. It trusts `main.c` to pass what the header says, so keep the header's annotations next to the functions: [`weavec.h`](/reference/annotations/) defines them as nothing for other compilers.
 
 **Next:** [adopt it on a codebase](/guides/adoption/).

@@ -431,7 +431,11 @@ define ptr @name() {
   EXPECT_EQ(run.calls("__weavec_rt_globals_register"), 1U);
   const llvm::GlobalVariable *literal = run.module->getNamedGlobal(".str");
   ASSERT_NE(literal, nullptr);
-  EXPECT_TRUE(literal->getValueType()->isArrayTy());
+  // No redzone: a byte after it (RFC 0056 amendment 52).
+  EXPECT_EQ(
+      run.module->getDataLayout().getTypeAllocSize(literal->getValueType()),
+      4U);
+  EXPECT_EQ(literal->getAlign()->value(), 1U);
 }
 
 TEST(GuardExpandTest, VerifyKeepsRemovedGuardsAsMonitors) {

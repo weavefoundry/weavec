@@ -2,14 +2,9 @@
 // pointer when its struct is a local; a pointer loaded from it is borrowed,
 // and so is the local's address and a copy of it.
 // RUN: %weavec_cc -fsyntax-only -Xclang -verify -Xclang -verify-ignore-unexpected=note %s
+#include "Inputs/borrowed.h"
 #include <weavec.h>
 #include <stddef.h>
-
-typedef struct {
-  const unsigned char *WEAVEC_BORROWED WEAVEC_COUNTED_BY(length) content;
-  size_t length;
-  size_t offset;
-} parse_buffer;
 
 static parse_buffer *kept;
 static const unsigned char *kept_bytes;
@@ -50,12 +45,12 @@ WEAVEC_SAFE int parse(const unsigned char *WEAVEC_COUNTED_BY(n) value, size_t n)
   buffer.length = n;
   parse_buffer other = {value, n, 0};
   int first = peek(&buffer) + peek(&other);
-  kept = &buffer;                 // expected-error {{'buffer' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be stored where it outlives the call}}
+  kept = &buffer;                 // expected-error {{'buffer' holds borrowed pointers (WEAVEC_BORROWED fields), and cannot be stored where it outlives the call}} expected-error {{'kept' still points to local 'buffer' when 'parse' returns, and the local is gone then}}
   return first;
 }
 
 WEAVEC_SAFE void through(parse_buffer *b, const unsigned char *WEAVEC_COUNTED_BY(n) v, size_t n) {
-  b->content = v;                 // expected-error {{'v' is borrowed for this call and cannot be stored}}
+  b->content = v;                 // (its callers here see that 'b' keeps 'v': RFC 0069 §3)
   b->length = n;
 }
 

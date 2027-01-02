@@ -62,9 +62,14 @@ struct Report {
   std::vector<std::span<long>> seen;
 };
 
-__attribute__((noinline)) void watch(Report &report, Prices &WEAVEC_ESCAPES prices) {
-  report.seen.push_back(std::span<long>(prices.values));
+// (The rules reject a use of what 'main' lets it keep.)
+WEAVEC_GUARDED static Report Kept;
+__attribute__((noinline)) WEAVEC_GUARDED void
+watch(Prices &WEAVEC_ESCAPES prices) {
+  Kept.seen.push_back(std::span<long>(prices.values));
 }
+
+__attribute__((noinline)) long at(int i) { return Kept.seen[0][i]; }
 
 int main() {
   auto scheduler = std::make_unique<Scheduler>();
@@ -76,14 +81,13 @@ int main() {
   std::printf("jobs %ld\n", scheduler->seen());
 
   auto prices = std::make_unique<Prices>();
-  auto report = std::make_unique<Report>();
   prices->values = {1, 2, 3, 4};
-  watch(*report, *prices);
+  watch(*prices);
   prices->values.push_back(5); // grows: the old buffer is released
   auto other = std::make_unique<Prices>();
   other->values = {7777, 8888, 9999, 1111};
   // CHECK-NEXT: span 0 0, other 7777
-  std::printf("span %ld %ld, other %ld\n", report->seen[0][0], report->seen[0][3],
+  std::printf("span %ld %ld, other %ld\n", at(0), at(3),
               other->values[0]);
   return 0;
 }

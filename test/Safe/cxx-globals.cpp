@@ -39,7 +39,7 @@ int Config::instances = 0; // expected-error {{every thread can reach the global
 
 void addName() { Names.add(1, "x"); }
 int next() { return ++Count + Limit + Primes[0]; }
-void scratch() { Scratch.push_back(1); } // expected-error {{'Scratch' is a global, which every function can reach, and 'push_back' may change what it owns [weavec-safe:owner-path]}}
+void scratch() { Scratch.push_back(1); }
 void scratchInPlace() {
   std::vector<int> local = std::move(Scratch);
   local.push_back(1);

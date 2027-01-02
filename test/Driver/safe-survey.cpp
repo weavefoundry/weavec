@@ -11,11 +11,11 @@
 // RUN: %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-survey -fweavec-safe-bounds=declared -fno-weavec-summary -fweavec-ledger=%t/ledger/ -c %s -o %t/survey.o 2>&1 | count 0
 // RUN: %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-survey -fweavec-safe-bounds=declared -fno-weavec-summary -fweavec-ledger=%t/ledger/ -c %S/Inputs/survey-other.cpp -o %t/other.o 2>&1 | count 0
 // RUN: FileCheck %s --check-prefix=LEDGER < %t/ledger/survey.o.ledger.json
-// RUN: %weavec_cc --weavec-audit %t/ledger | FileCheck %s --check-prefix=AUDIT
-// RUN: %weavec_cc --weavec-audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
+// RUN: %weavec audit %t/ledger | FileCheck %s --check-prefix=AUDIT
+// RUN: %weavec audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
 // Without the survey, the ledger has no counts and the audit no plan.
 // RUN: rm -rf %t/plain && %weavec_cxx -std=c++20 -O2 -I%S/Inputs -fweavec-safe-bounds=declared -fno-weavec-summary -fweavec-ledger=%t/plain/ -c %s -o %t/plain.o
-// RUN: %weavec_cc --weavec-audit %t/plain | FileCheck %s --check-prefix=PLAIN
+// RUN: %weavec audit %t/plain | FileCheck %s --check-prefix=PLAIN
 #include "survey-slice.h"
 
 int first(const char *p) { return p[0] + p[1]; }
@@ -48,10 +48,10 @@ int hits = 0; // a global that is not safe to share: its error is in the plan
 // LEDGER: "function": "first"
 // LEDGER: "surveyed": true
 // LEDGER: "partial": false
-// LEDGER: "version": 18
+// LEDGER: "version": 19
 
 // AUDIT: conversion: 3 of 7 functions safe (43%); 2 more have no error
-// AUDIT-NEXT: fixes: 0 certain, 1 likely ('weavec-cc --weavec-fix <ledger>' applies them)
+// AUDIT-NEXT: fixes: 0 certain, 1 likely ('weavec fix' applies them)
 // AUDIT-NEXT: choices, most errors first:
 // AUDIT-NEXT: no fix, fewest errors first:
 // AUDIT-NEXT: safe-survey.cpp  2 errors: raw-owner 1, thread-share 1

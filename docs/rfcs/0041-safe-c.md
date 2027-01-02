@@ -1072,6 +1072,386 @@ They override the body.
     each call of such a function; a pointer into another stack that safe
     code keeps is still checked as guarded code checks it when it is used
     (a returned frame's shadow). It is assumption S-A5.
+20. **A result does not point to a local (§6; issue 111).** A local placed
+    on the heap was released where its scope ends, before the function's
+    result was read back from its slot, so `return &v;` gave null (which an
+    optimized fast build then read through, RFC 0051 amendment 19), and a
+    result that held the address in another way gave a released block, which
+    a fast build reads as zeroes without a word. Now:
+    - *When it compiles*, the rule `escape` rejects a `return` of an address
+      in the function's own storage: a local, a parameter or a compound
+      literal, through casts, members, elements, arithmetic, either branch
+      of a `?:`, a call's `lifetimebound` argument (or a table row's
+      `ptr:of`), an initializer of a returned compound literal, and a local
+      pointer variable each of whose values is one and whose own address is
+      not taken. A variable that may hold something else as well is accepted:
+      the function may clear it before it returns, and the rule follows no
+      paths.
+    - *When it runs*, the function compares its result with each of its
+      locals placed on the heap before it releases them: a pointer, the
+      pointers of a struct or array returned by value (the first 32), and
+      those of the struct a caller's hidden pointer names. One that points
+      into the block, or that was made from the local's address on the path
+      that ran (its scope may have ended), stops with `stack-escape`, which
+      names the function and the local (`__weavec_rt_local_escape`). The
+      release at the end of a scope that leads to a `return` with nothing
+      between moves to the return for that. The address of a member or an
+      element, and the result of a library function that points into its
+      argument (`strchr`, `strcpy`), count as the local's address in deciding
+      which locals go on the heap (§6). A block already released is not
+      compared: its bytes may be another object by then. Where a struct's
+      or a union's pointers are is what its declaration says, not the
+      result's type in the code: AArch64 returns a struct of one or two
+      pointers in integer registers, whose words are then compared. A
+      result that is an integer is not.
+    - A local that stays in its frame is compared at the return as in C++
+      (RFC 0045 (Y4)), in both builds of Safe C (`checkResults`), where the
+      result is not known to be something else: a guarded function may have
+      given back what it was passed.
+    Tests: `test/Safe/escape.c`, `test/Guards/stack-escape-local.c`,
+    `ir-struct-results.c`.
+21. **What a borrowed parameter reaches (§5).** The origins of a pointer
+    were followed through locals, arithmetic, casts and `lifetimebound`
+    calls, and no further, so that a borrowed parameter could be kept or
+    returned and a caller's local read after its frame returned. They are now
+    followed through every other way a function has of naming the pointer: a
+    parameter assigned another (`a = b; return a;`), a local whose address
+    was taken, an array in what a parameter points to (`return p->name;`, as
+    `&p->name[0]` was), a struct with `WEAVEC_BORROWED` fields taken by value,
+    and the C library: `strchr(p, c)` and every other function whose result
+    points into an argument (`ptr:of(aN)` in the table), and the pointers it
+    stores (`strtol`'s end and `strtok_r`'s place: a new clause of a
+    parameter, `into(aN)`). The ownership rules read the same rows, so that
+    `strchr(o->name, ':')` is a borrow of what `o->name` owns.
+22. **An address `%p` prints is not a byte view (§3, `pointer-bytes`; issue
+    116).** `printf("%p", (void *)n)` was rejected as a write over what `n`
+    points to. The argument a constant `printf` format (of any function with
+    Clang's `format` attribute) prints with `%p`, and reads in no other way,
+    may be converted to `void *`: the call reads nothing through it.
+23. **An integer that is only compared (§3, `int-to-pointer`).** `mmap`
+    returns `MAP_FAILED`, `signal` returns `SIG_ERR` and `sem_open`
+    `SEM_FAILED`, each `-1` made a pointer, and a program has to test for it.
+    The conversion is accepted, in C and C++, where its value is an operand
+    of `==` or `!=` and nothing else: no access is made from it. Kept in a
+    variable, it is rejected as before. Test `test/Safe/casts.c`.
+24. **`lifetimebound` where it is in sight (§5).** A safe C function whose
+    every declaration is in the file being compiled, and not in one it
+    includes, returns what it borrows without saying so: each parameter its
+    results may point into is `lifetimebound`, found from the body before any
+    function is checked and again until nothing changes (one may return what
+    another does). Its callers read it as if it were written, in the rules
+    and in where their locals are placed. A function a header declares is
+    called by files that see only that, and is still `escape`. A unit that
+    declares such a function by hand, without the annotation, does not link
+    (RFC 0051 amendment 19).
+25. **A struct that borrows is a value (§5).** A struct with
+    `WEAVEC_BORROWED` fields could not be returned, or copied into another
+    local, and could be copied out of an array or from behind a pointer into
+    a global. Its origins are now those of the pointers it was given, field by
+    field: a compound literal, an initializer, a copy, an element and a call
+    that returns one carry them, a parameter's own is returned if it is
+    `lifetimebound`, and none is stored where it outlives the call. A local
+    struct says all it holds only if every value it was given comes from
+    outside the function (its parameters, memory, globals, literals: not its
+    own locals, nor a block it owns) and nothing else may have written it (its
+    address is only given for a pointer to `const`); any other is still an
+    origin itself, and is not returned.
+26. **Variadic arguments passed on (§3, `variadic`; the Safe C trial).** No
+    function that formats a message, appends formatted text or dies with one
+    could be safe, nor call one its file defines. In C and C++ a safe
+    function now starts a `va_list` when a `format(printf, N, N + 1)`
+    attribute names its format parameter, and passes it to a `v` function of
+    the table whose wrapper checks the strings (RFC 0035 amendment 7), or to
+    a function with `format(printf, M, 0)`, with that parameter, which it
+    does not change, as the format. The attribute makes Clang check the
+    arguments of every call against the format, an error in safe code (RFC
+    0051), so the types the library reads are those passed; the strings
+    among them are checked when they are read. A caller is therefore
+    accepted where the callee has a format attribute, defined in the file or
+    not. A dataflow over the CFG holds each list to C23 7.16: started once,
+    read once (a call leaves it without a value), ended on every path that
+    returns, and only by the function that started it. `va_arg` stays
+    rejected on a list the function starts, as is any other use of one (its
+    address, a lambda, a call that does not say how it reads it), and
+    `vsyslog`, whose arguments no wrapper checks (`SafeVariadic.cpp`; tests
+    `test/Safe/variadic-format.c`, `cxx-variadic-format.cpp`,
+    `test/Guards/variadic-format.c`).
+27. **A function of the program is not the library's by its name (§2).** The
+    table's rows are found by name, so a program's own `stat(int, void *)`,
+    a callback, was refused as POSIX's `stat`, which writes bytes. A function
+    that a file of the program defines, or declares with a struct, a union or
+    an enumeration of its own in its type, has no row, for the rules and for
+    the guards. Test `test/Safe/own-names.c`.
+28. **A local array of pointers is local pointers (§5).** `cols[n++] = t;` and
+    `const char *parts[] = {prefix, name};` were `escape` for a borrowed `t`,
+    though the array ends with the frame. A borrowed pointer may be stored in an
+    element of a local array of pointers, of any dimensions, and in one made in
+    place. What is read from it, by its name or by a pointer that may point into
+    it (`*c`, `**q`, what a call returns through a `WEAVEC_LIFETIMEBOUND`
+    parameter), has the origins of all that was stored in it; so has a pointer
+    read through `&p`, which had none. An array in a struct is its field, which
+    says `WEAVEC_BORROWED` or does not. Test: `test/Safe/slots.c`.
+29. **A format nothing compares is an error with its fix (§3, `variadic`; the
+    Safe C trial).** Clang knows which `format` attribute a function lacks,
+    and says that "diagnostic behavior may be improved" by it, which reads
+    as advice though safe code does not compile without it, and which `weavec
+    fix` never saw. In a safe unit and in a survey that diagnostic
+    (`-Wmissing-format-attribute`) is taken before it is printed, and the
+    rule reports it: the format's callers are not compared with it. The fix
+    is certain, since the attribute only states what the function does with
+    the parameter, and it goes on the function's first declaration in the
+    program, which every caller sees. It is one error: the rule reads the
+    function and its callers as if the attribute were there. Where a function
+    has no `...` and takes its arguments as parameters, GCC rejects the
+    attribute that Clang accepts, so the note names it beside a literal
+    format, and nothing is written; a lambda's attribute has another place,
+    and is only named too.
+    Other compiles, whose callers the attribute would begin to warn, hear
+    nothing new (`collectMissingFormats` in `SafeVariadic.cpp`; tests
+    `test/Safe/fix-format.c`, `defined.cpp`, `cxx-variadic-format.cpp`).
+30. **A borrowed pointer stays in its struct (§5).** A lexer keeps its place
+    and its token in one struct: `lexer->token.start = lexer->at;` stored a
+    borrowed pointer through a parameter, which was `escape`, with a fix
+    (`WEAVEC_ESCAPES`) that broke every caller. What a `WEAVEC_BORROWED` field
+    of what a parameter points to held, stepped, searched (`strchr`) or kept
+    in a local since, may be stored in another `WEAVEC_BORROWED` field of the
+    same struct, or of a struct in it: the struct then holds nothing that it
+    did not hold before, which is what its owner's borrows follow. A pointer
+    into the struct itself (`lexer->at = lexer->text;`) is no such value. A
+    struct in it that holds such fields is copied within it too
+    (`parser->previous = parser->current;`).
+    Test `test/Safe/borrowed-within.c`.
+31. **A returned struct that points here (amendments 24 and 25).** A struct a
+    call returns points into what its `lifetimebound` parameters were given,
+    which was asked of a local that keeps it and not of a `return`: with
+    `struct view view_of(const char *);`, `return view_of(buffer);` of a local
+    array was accepted, and the caller read a frame that was gone. It is
+    `escape` now. And the survey (RFC 0049 §7) infers lifetimes as the rules
+    do for a safe function, where `weavec fix` counted an error that `weavec
+    check` does not have. Test `test/Safe/escape.c`.
+32. **A string that is tested for null (§2).** A result or a field that is
+    `WEAVEC_NULL_TERMINATED` may be null and a parameter may not, so
+    `int log_open(const char *WEAVEC_NULL_TERMINATED path)` with `if (path)` in
+    its body compiled, and stopped at its entry when it was given a null field,
+    with a report of a read that the function does not make. A body that tests
+    the parameter for null (`if (path)`, `!path`, `path == NULL`) now says what
+    `WEAVEC_NULL_TERMINATED_OR_NULL` does. A null that is written in a call
+    (`log_open(NULL)`) from another file is an error until the declaration says
+    it, as the caller sees nothing else. Test
+    `test/Guards/null-tested-string.c`.
+33. **A program built as one file (amendment 24).** What a function returns of
+    its parameter is read from its body where all its callers see it. That was
+    asked of the main file only, so that a program whose one file includes the
+    others had errors that its files did not; and what RFC 0067 asks of a struct
+    or a global that no header has was asked in the same way. A source file that
+    is included (`.c`, `.cc`, `.cpp`, `.cxx`) is now a part of the one that is
+    compiled (`inSourceFile`), and a `static` function is read wherever it is
+    written. Tests `test/Safe/lifetimes-included.c`, `threads-included.c`.
+34. **A format that a call shows (amendment 29, `variadic`, `foreign-call`).**
+    The error for a pointer that goes through `...` said to add a `format`
+    attribute, and not which. A call whose literal takes exactly the arguments
+    that follow it says which: the note writes `__attribute__((format(printf, 2,
+    3)))`, and `weavec fix` writes it on the declaration as a likely fix, one
+    for every such call. In a system header, which the fixer does not change,
+    the note alone says it. Test `test/Safe/fix-format-call.c`.
+35. **What a build system asks (§10).** Autoconf's first program returns from
+    `main` with a `FILE *` that may be open, which is an `owner-leak`:
+    `./configure CFLAGS=-fweavec-safe` ended there with "cannot run C compiled
+    programs". A source named `conftest`, or in the directory in which CMake
+    (`CMakeFiles/CMakeScratch`, `CMakeFiles/CMakeTmp`) or Meson
+    (`meson-private`) compiles its questions, is no part of the program. It is
+    compiled without `-fweavec-safe` and `-fweavec-summary`, and with its
+    guards. *Alternative:* no error for what `main` leaves open. It would hide
+    leaks that a program has. Test `test/Driver/safe-probes.c`.
+36. **What code that is not safe gives away may be on its stack (§5, S4;
+    supersedes amendment 17's false trap and S-A5; RFC 0048 §7).** The entry of
+    a safe function stopped with `stack-escape` where a `WEAVEC_ESCAPES`
+    parameter pointed into the stack. A correct program does that:
+    `reader_set(&r, text)` in `main`, with both on its stack. The test suites of
+    cJSON, tinyxml2, libyaml and muparser each stopped so once their library was
+    safe. A library that is converted before its callers, or whose callers
+    another compiler compiles, could not have been used. Nothing safe depends on
+    it: a safe caller's local is placed in typed memory, and other code is
+    trusted to keep its bounds and its owners. It is trusted to keep such a
+    local as long as the pointer is used. The test, its entry point in the
+    runtime (`__weavec_rt_escape_check`) and its call at each entry are gone.
+    What a safe function returns is still compared with its frame (amendment
+    20). *Alternative:* the test in the checked build only. That is what `-O0`
+    compiles, and what a project runs its tests with. Tests
+    `test/Guards/plain-callers.c`, `kept-from-guarded.cpp`, `safe-escape.c`.
+37. **A struct with two borrowed members is not one borrow** (amendment 30). A
+    call that is given the address of a struct could, by amendment 30, put what
+    one member holds in any other, so each such call made every member a borrow
+    of all of them, and a member that was set again did not help: a stream whose
+    `next_out` is moved to a larger buffer stayed `stale-borrow` for what its
+    `next_in` was taken to hold. A call now mixes only the members that the
+    callee's body, or one that it calls in the file, gives another member's
+    value; a function of another file is taken to keep them apart, as it is
+    taken to keep no pointer that its declaration does not show. One that does
+    not reads a reference (RFC 0058). Test `test/Safe/borrowed-members-apart.c`.
+38. **Bounds that an enumerator says.** `enum { BLOCK = 4096 };` is C's constant
+    for a size that a debugger shows, and `WEAVEC_COUNTED_BY(BLOCK)` was
+    `bad-annotation`: a name was a member, a parameter or a macro. It may be an
+    enumerator that is declared at file scope now, looked for after those. Its
+    value is the bound; one that is negative is no count, and none is an end
+    (`WEAVEC_ENDED_BY`). Tests `test/Safe/bounds-by-enumerators.c`,
+    `test/Guards/counted-by-enumerator.c`.
+39. **Bounds that are macros with an expression.** A macro in a bound had to
+    expand to one literal: with `#define LINES 144` and `#define PIXELS (160 *
+    LINES)`, `WEAVEC_COUNTED_BY(PIXELS)` was `bad-annotation`. A macro stands
+    for a constant now if it expands to an integer constant expression of
+    literals, enumerators, other such macros, parentheses, casts to a named
+    integer type and the arithmetic operators. One that is defined differently
+    where the declaration is read again is an error as before. The bound in the
+    annotation itself is still one name or number. Test
+    `test/Safe/bounds-by-macros.c`.
+40. **A parameter that was assigned.** A parameter named after a statement of
+    its own of the function's body assigned it (`base = copy(pool, base);
+    p->base = base;`) holds only what it was given there and since: the use is
+    not one of the caller's pointer. A body with a label keeps the caller's (a
+    `goto` may pass the statement), and so does an assignment inside an `if` or
+    a loop. This is for C; C++ follows loans by the order in which they are
+    made. Test `test/Safe/parameters-assigned.c`.
+41. **Names that are no annotation.** The parser took `char *WEAVEC_CSTR name`
+    for a declaration of `WEAVEC_CSTR`: it said "expected ')'", then that `name`
+    is not declared at each use, twenty errors for one name. A name that begins
+    with `WEAVEC_`, is neither a macro nor declared, and stands where an
+    annotation goes is one error of `bad-annotation` now. It says the annotation
+    that was meant, by the words that other tools use for it (`CSTR`, `NONNULL`,
+    `CONSUMES`) or by its spelling, or that `<weavec.h>` is not included. Every
+    such name of the file is listed, and the compile ends there. The rule holds
+    in files that are not safe too. Test `test/Safe/annotation-names.c`.
+42. **An annotation on the wrong side of a name.** (2026-12-29) `WEAVEC_OWNED
+    struct node *n` is an error of Clang's ("'counted_by' attribute only applies
+    to non-static data members", "type attribute cannot be applied to
+    declaration"), which says neither what is wrong nor where the annotation
+    goes. It is an error of `bad-annotation` now: "'WEAVEC_OWNED' goes after the
+    '*', before the name: '*WEAVEC_OWNED n'", with the edit as a fix-it, and for
+    `WEAVEC_LIFETIMEBOUND` on a pointer's type or after the parameters "goes
+    after the name of the parameter that the result points into". Each place is
+    said once. `weavec fix` makes the edits, as a file with one does not compile
+    and shows no other rule. The message of `weavec check` for the same (RFC
+    0059, amendment 15) is this one. Test: `test/Safe/annotation-side.c`.
+43. **References, and types with no star.** (2026-12-29) Amendment 42 looked for
+    a `*` alone: `const std::string &name WEAVEC_ESCAPES` in C++ was told
+    nothing. The annotation goes "after the '&'" of a reference, and of a type
+    with neither (a `std::string_view`, a typedef of a pointer) "before the
+    name", each with the edit. Test: `test/Safe/annotation-side.c`.
+44. **Bounds by constant expressions.** (2026-12-29) A bound was one name or one
+    number (amendment 39). `WEAVEC_COUNTED_BY(ROWS * COLS)` and
+    `WEAVEC_SIZED_BY((W + 1) << 1)` are read too, if every name in them is a
+    macro that expands to a number, or an enumerator: what they give is what the
+    array has. A bound that is computed from a parameter or a field stays an
+    error, `bad-annotation`: the pairs of a pointer and its count are kept store
+    by store, and a product has two counts. The note says what to write, for a
+    matrix most often nothing: the program finds the bound (RFC 0056). Test:
+    `test/Safe/bounds-by-expressions.c`.
+45. **A result that points only into blocks** (§5, `escape`). (2026-12-30)
+    `c->at[n].text = take(&c->pool, len);`, in a struct that has both a pool and
+    a table of what is in it, was an error where `take` declares its parameter
+    `WEAVEC_LIFETIMEBOUND`, and none where it does not: the pointer is into a
+    block that the pool owns, which a reference in memory keeps (RFC 0058). The
+    body of a function of the file says which it is, so that the declaration
+    makes no difference now: a parameter that its results need no
+    `WEAVEC_LIFETIMEBOUND` for gives only references. A result that may point
+    into the struct itself (`p->small`) or at what it borrows is a borrow as
+    before. Of a function that another file has, the error says to take the
+    annotation out if that is so. Test `test/Safe/lifetime-into-blocks.c`.
+46. **What a parameter's copy was given since** (§5, `escape`). (2026-12-31)
+    `struct node *y = z; … y = least(z->right); … y->right->up = y;`, where `z`
+    is a parameter, was the error that the function keeps `z`: a local was taken
+    for everything that it was given anywhere in the function. What may be
+    stored is what the local was given last on some way that leads to the store,
+    which is found by a walk over the body: an `if` adds what both of its ways
+    leave, a loop what its body does. A local whose address is taken, and a body
+    with labels or inline assembly, is read as before. A store into a block that
+    the function made still makes the block hold what each of the block's names
+    was given. Test `test/Safe/escape-assigned-since.c`.
+47. **A `void *` that is compared (§3, `pointer-bytes`).** `return arg == t;`,
+    with a `void *arg`, converts `t` to `void *`, which was called writing the
+    struct as bytes. A comparison looks at no byte. Test:
+    `test/Safe/ownership-realloc-chosen.c`.
+48. **The library's functions, whatever the command line says of builtins.**
+    `-fno-builtin`, `-fno-builtin-NAME` and a build that has one of them for its
+    own reasons (an allocator's file, a kernel's) have Clang forget that
+    `memset`, `longjmp`, `calloc`, `printf` or `std::move` are the library's,
+    and the rules that asked Clang said less or more in such a unit: a `memset`
+    of an array of owners was a call like any other, `setjmp` was no error, a
+    moved object was borrowed by the call that moved it, and `weavec fix` lacked
+    what shows that a member is null at first. `builtinOf`
+    (`lib/Frontend/SafeBuiltins.cpp`) knows them by their names and their types,
+    `builtinCalled` and `isMove` ask it of a call, and a declaration gets what
+    Clang would have said of it (`describeBuiltin`: a format, the size of an
+    allocation, that it returns twice), so that the rules, and `-Wformat`, are
+    the same. The code that Clang makes is not: the calls are made. A header's
+    fortified `memcpy` then has a body in the unit, and its address is a
+    checking thunk's as a declaration's is (RFC 0035 §2.5). Tests: the second
+    run lines of `test/Safe/ownership.c`, `typed-rules.c`, `forbidden.c`,
+    `cxx-loans-calls.cpp` and others, and `test/Guards/library-thunk.c`.
+49. **Conditions in one form.** `if (!(a && b))`, `if (unlikely(!p))`, `if ((p
+    != NULL) != 0)` and macOS's `assert`, which is a `__builtin_expect(!(e),
+    0)`, say of their operands what `if (!a || !b)` and `if (!p)` say, and the
+    rules took nothing from them: Clang's CFG has a way for each operand of `&&`
+    and `||` only where they stand alone. `BranchHints`
+    (`lib/Frontend/SafeConditions.cpp`) brings each condition of a function, and
+    each operand of a `&&` and a `||`, to that form once Clang has built it: `!`
+    goes in by De Morgan's laws, two of them go, and so does a comparison with 0
+    of what is 0 or 1 itself. The operands are the program's own expressions, in
+    their order, so that the code does what it did. Which way `__builtin_expect`
+    says is likely is kept: what says it is put back around the condition when
+    the code is made, and is out of sight while the rules read. Tests:
+    `test/Safe/conditions.c`, `cxx-conditions.cpp`, `test/Guards/conditions.c`.
+50. **One spelling.** The same function may be written in many ways, and the
+    rules, which look for the shapes that programs have, knew some of them: a
+    program in the style of C89 (`T *p; … p = e;`), a `while` that counts, a
+    loop that steps with `i = i + 1`, `a = b, c = d;`, a release in the `else`
+    of an empty `if` had false errors where the usual form had none. The rules
+    now read a C function in one form: `SafeSpelling.cpp` writes the tree anew
+    once Clang has built it (`(*p).n` as `p->n`; `(void)(p->n = q);` and
+    `f((void *)p)` without the cast; `i = i + 1` and `i += 1`, whose value
+    nothing reads, as `i++`; each assignment of a comma's and the statements of
+    a block that declares nothing but numbers as statements of their own; what
+    `do { … } while (0)` runs in its place; `if (p) ; else f();` as `if (!p)
+    f();`; and `i = 0; while (i < n) { …; i++; }` as the `for` that it is, where
+    no `continue` skips the step), which the program does not notice: the same
+    things run in the same order. Conditions, which amendment 49 already writes
+    in one form, read `!(a == b)` as `a != b` and `c ? 1 : 0` as `c`. Two more
+    forms are only read so, and are put back when the code is made
+    (`BranchHints`): a local that is used once, in the statement after the one
+    that makes it (`bool last = --n->refs == 0; if (last)`), stands where it is
+    used (`BranchHints::Once`; not a pointer that a condition tests); and a
+    local that gets its first value by an assignment that every use follows is
+    declared there, with that value (`SafeLateValues.cpp`, `BranchHints::Late`).
+    An error names the local that the program has (`BranchHints::localOf`), and
+    a fix is not written where it would need braces that the source lacks
+    (`FixPlanner::leave`). Tests: `test/Safe/spellings.c`, `late-values.c`,
+    `spellings-errors.c`, `test/Guards/spellings.c`.
+51. **A result that is chosen where it is returned (§4).** `return ready(n) &&
+    fill(out, n);` is a function that leaves a block in `*out` where it returns
+    true, and that was lost: the two ways meet before the `return`, and a
+    caller's `if (take(&s, n))` was told that the block leaks where the call
+    fails. The functions of a C file are read, and compiled, with `return a &&
+    f(b);` as `if (!a) return 0; return f(b);`, and so are `||` and `?:` with a
+    call in them (`returnApart` in `lib/Frontend/SafeSpelling.cpp`); each
+    conversion of the value stays. Tests `test/Safe/returned-conditions.c`,
+    `test/Guards/returned-conditions.c`.
+52. **A link that is cleared after its block went elsewhere.** One child of a
+    node takes the node's place, and the node gives it up last:
+
+    ```c T *keep = p->left == n ? p->right : p->left; if (!up) t->root = keep;
+    else if (up->left == p) up->left = keep; else up->right = keep; if (p->left
+    == keep) p->left = NULL; else p->right = NULL; node_free(p); ```
+
+    Which link is cleared is said by a comparison of one of two links of a
+    local's node with another local. Where the statements before it only test
+    and assign, name neither of the node's two links, assign neither local and
+    read nothing through a computed pointer, the rules read the comparison
+    before them (`lib/Frontend/SafeLateClears.cpp`, one more of the blocks that
+    they read in place of the program's). The code that is made keeps the
+    program's order, and so do the comparisons that the compiler adds: a wrong
+    link that is cleared there stops with `owner-leak`. (`p->left` and
+    `up->left` are two links: one node is not below itself.) Tests:
+    `test/Safe/ownership-cleared-late.c`, `test/Guards/cleared-late.c`.
 
 ## Measured gates
 

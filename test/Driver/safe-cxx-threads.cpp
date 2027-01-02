@@ -10,8 +10,8 @@
 // RUN: %weavec_cxx -std=c++20 %cxx_threads -O2 -fweavec-safe -mllvm -weavec-thread-rules=0 -c %s -o %t/off.o
 // RUN: cmp %t/on.o %t/off.o
 // RUN: FileCheck %s --check-prefix=LEDGER < %t/ledger/on.o.ledger.json
-// RUN: %weavec_cc --weavec-audit %t/ledger | FileCheck %s --check-prefix=AUDIT
-// RUN: %weavec_cc --weavec-audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
+// RUN: %weavec audit %t/ledger | FileCheck %s --check-prefix=AUDIT
+// RUN: %weavec audit --format=json %t/ledger | FileCheck %s --check-prefix=JSON
 // RUN: %weavec_cxx -std=c++20 %cxx_threads -O2 -fweavec-safe %s -o %t/program
 // RUN: %t/program
 #include <functional>
@@ -121,7 +121,7 @@ int main() {
 // LEDGER-NEXT: "owns": false
 // LEDGER-NEXT: "sends": false
 // LEDGER-NEXT: "starts": 1
-// LEDGER: "version": 18
+// LEDGER: "version": 19
 
 // AUDIT: functions that are not safe and start threads or use locks
 // AUDIT-NEXT: safe-cxx-threads.cpp:{{[0-9]+}}: spawn (guarded)

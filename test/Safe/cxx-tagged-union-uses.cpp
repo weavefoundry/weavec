@@ -37,3 +37,29 @@ long fine(S &s) {
   ++s.u.n;
   return s.u.n + s.kind;
 }
+// A member that is a struct whose copy is its bytes is assigned and copied as
+// in C (amendment 41); one that the program copies is lent to a function.
+struct Pair { const long *p; long n; };
+struct Own { long n = 0; Own &operator=(const Own &o) { n = o.n; return *this; } Own() = default; Own(const Own &) = default; };
+struct T {
+  int kind = 0;
+  union { Pair pair WEAVEC_WHEN(0); long n WEAVEC_WHEN(1); } u WEAVEC_TAGGED_BY(kind) = {};
+};
+struct W {
+  int kind = 0;
+  union { long n WEAVEC_WHEN(0); Own own WEAVEC_WHEN(1); } u WEAVEC_TAGGED_BY(kind) = {.n = 0};
+};
+long assigned(T &t, T &o, const long *WEAVEC_ESCAPES p) {
+  t.kind = 0;
+  t.u.pair = Pair{p, 1};
+  Pair mine;
+  mine = t.u.pair;
+  o.kind = 0;
+  o.u.pair = t.u.pair;
+  Pair &kept = (o.u.pair = mine); // expected-error {{the address of 'pair' would outlive the check of 'kind' [weavec-safe:union-pointer]}}
+  return mine.n + kept.n;
+}
+void byTheProgram(W &w, const Own &own) {
+  w.kind = 1;
+  w.u.own = own; // expected-error {{the address of 'own' would outlive the check of 'kind' [weavec-safe:union-pointer]}}
+}

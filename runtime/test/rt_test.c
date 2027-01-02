@@ -1889,6 +1889,130 @@ static void testMarksReferencedWaits(void) {
   shortPathsBack(saved);
 }
 
+static struct __weavec_rt_type poolHeld = {0x0058005800580053ULL, 0, NULL, 0,
+                                           0x30};
+
+static void giveHeld(void *p) {
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+}
+
+static void *takeHeld(void) {
+  return opaque(__weavec_rt_take(40, &poolHeld, WeavecRtFormMalloc));
+}
+
+/* Whether a block released now is the next of its type. */
+static int reusedNow(void) {
+  void *p = takeHeld();
+  void *q;
+  memset(p, 0x5a, 40);
+  giveHeld(p);
+  if (((unsigned char *)p)[0] != 0 || ((unsigned char *)p)[39] != 0)
+    return -1;
+  q = takeHeld();
+  giveHeld(q);
+  return q == p;
+}
+
+static void *lookElsewhere(void *result) {
+  *(int *)result = reusedNow();
+  return NULL;
+}
+
+static void testHeldTypes(void) {
+  /* RFC 0062 section 4: a typed block that holds a type the thread's callers
+   * borrow is zeroed and waits for a sweep; any other is reused at once. */
+  const ShortPaths saved = shortPathsOn();
+  const uint64_t before = __weavec_rt_held.types;
+  /* The globals lead to a struct that owns another, which other units
+   * define. */
+  static const struct __weavec_rt_lead leads[] = {
+      {0, {0, 0, 0, 0}, {0, 0, 1ULL << 40, 0}, {0, 0, 0, 0}},
+      {1ULL << 40,
+       {1ULL << 41, 1ULL << 41, 0, 0},
+       {1ULL << 40, 0, 1ULL << 41, 0},
+       {0, 0, 0, 1ULL << 41}},
+      {1ULL << 41,
+       {0x20, 0, 0, 0},
+       {(1ULL << 41) | 0x22, 0, 0, 0},
+       {0x100, 0, 0, 0}},
+  };
+  pthread_t thread;
+  int elsewhere = 0;
+  CHECK(before == 0 && __weavec_rt_held.globals == 0);
+  CHECK(reusedNow() == 1);
+  __weavec_rt_held.types = 0x40;
+  CHECK(reusedNow() == 1);
+  __weavec_rt_held.types = 0x50;
+  CHECK(reusedNow() == 0);
+  /* (Another thread's callers are others.) */
+  CHECK(pthread_create(&thread, NULL, lookElsewhere, &elsewhere) == 0);
+  CHECK(pthread_join(thread, NULL) == 0);
+  CHECK(elsewhere == 1);
+  __weavec_rt_held.types = before;
+  CHECK(reusedNow() == 1);
+  /* What a global leads to counts for those a caller holds from globals. */
+  __weavec_rt_held.globals = 0x20;
+  CHECK(reusedNow() == 1);
+  __weavec_rt_add_leads(leads, 3);
+  CHECK(__weavec_rt_leads.owned[40] == ((1ULL << 41) | 0x20));
+  CHECK(__weavec_rt_leads.below[40] == ((1ULL << 40) | (1ULL << 41) | 0x22));
+  CHECK(__weavec_rt_leads.beyond[40] == 0x100);
+  CHECK(reusedNow() == 0);
+  __weavec_rt_held.globals = 0;
+  CHECK(reusedNow() == 1);
+  shortPathsBack(saved);
+}
+
+static void testHeldRelease(void) {
+  /* The same through the checked entry, and for a block that `realloc`
+   * moves, which keeps what its pool says it holds. */
+  const ShortPaths saved = shortPathsOn();
+  void *p = opaque(__weavec_rt_alloc_typed(40, WeavecRtFormMalloc, &poolHeld));
+  void *q;
+  __weavec_rt_held.types = 0x10;
+  __weavec_rt_free_at(p, &typedRelease);
+  CHECK(takeHeld() != p);
+  __weavec_rt_held.types = 0;
+  p = takeHeld();
+  q = opaque(weavecRtReallocTyped(p, 400, NULL, &typedRelease));
+  CHECK(q != NULL && q != p);
+  __weavec_rt_held.types = 0x10;
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  __weavec_rt_held.types = 0;
+  CHECK(opaque(__weavec_rt_take(400, &poolHeld, WeavecRtFormMalloc)) != q);
+  shortPathsBack(saved);
+}
+
+static void testAliasedWaits(void) {
+  /* RFC 0068 section 1: a block of a type that other objects keep pointers to
+   * is never pooled at its release: it waits, zeroed, for a sweep. (Its slot's
+   * pool has a name that is no index of an entry.) */
+  static struct __weavec_rt_type waiting = {0x0058005800580054ULL, 0, NULL, 0,
+                                            WeavecRtHoldsAliased};
+  const ShortPaths saved = shortPathsOn();
+  unsigned char *blocks[64];
+  unsigned i;
+  unsigned k;
+  for (i = 0; i < 64; ++i) {
+    blocks[i] = (unsigned char *)opaque(
+        __weavec_rt_take(40, &waiting, WeavecRtFormMalloc));
+    CHECK(blocks[i] != NULL && inArena(blocks[i]));
+    memset(blocks[i], 0x5a, 40);
+  }
+  for (i = 0; i < 64; ++i) {
+    __weavec_rt_give(blocks[i], SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+    for (k = 0; k < 40; ++k)
+      CHECK(*(volatile unsigned char *)(blocks[i] + k) == 0);
+  }
+  for (i = 0; i < 64; ++i) {
+    const void *next =
+        opaque(__weavec_rt_take(40, &waiting, WeavecRtFormMalloc));
+    for (k = 0; k < 64; ++k)
+      CHECK(next != blocks[k]);
+  }
+  shortPathsBack(saved);
+}
+
 static void testMarksLargeBlocks(void) {
   /* A block of more than eight granules is tested in words: a mark in any
    * granule of it, the last included, and none past its end. */
@@ -2039,6 +2163,24 @@ static void testReallocKeepsType(void) {
   shortPathsBack(saved);
 }
 
+static void testTypedStrings(void) {
+  /* RFC 0045 amendment 23: the typed `strdup` and `strndup` give blocks of
+   * their pool, of the string's size and its zero. */
+  const ShortPaths saved = shortPathsOn();
+  char *p = (char *)opaque(__weavec_rt_strdup_typed("a longer string", &poolD));
+  char *q;
+  CHECK(p != NULL && strcmp(p, "a longer string") == 0);
+  CHECK(addressable(p, 16) && !addressable(p, 17));
+  __weavec_rt_give(p, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("a longer string!", 15, &poolD));
+  CHECK(q == p && strcmp(q, "a longer string") == 0 && !addressable(q, 17));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  q = (char *)opaque(__weavec_rt_strndup_typed("ab", SIZE_MAX, &poolD));
+  CHECK(q != NULL && strcmp(q, "ab") == 0 && !addressable(q, 4));
+  __weavec_rt_give(q, SIZE_MAX, WeavecRtFormMalloc, &typedRelease);
+  shortPathsBack(saved);
+}
+
 /* RFC 0055 section 4, G8: blocks one thread takes and another gives back
  * move through the pool's shared list; none is handed out twice. */
 enum { Crossing = 4096 };
@@ -2082,6 +2224,56 @@ static void testEntriesAcrossThreads(void) {
     weavecRtSweep();
   churning = 0;
   CHECK(pthread_join(thread, NULL) == 0);
+  shortPathsBack(saved);
+}
+
+/* RFC 0055 amendment 16: the mappings of threads that ended serve those that
+ * start, more at once than are kept; each starts with no slot of another's,
+ * and two that live at once share none. */
+enum { AtOnce = 40, Held = 50 };
+/* (macOS has no `pthread_barrier_t`.) */
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t everyone = PTHREAD_COND_INITIALIZER;
+static unsigned arrived;
+static void *heldBlocks[AtOnce * Held];
+static void *holdSome(void *which) {
+  void **mine = &heldBlocks[(uintptr_t)which * Held];
+  unsigned i;
+  for (i = 0; i < Held; ++i) {
+    mine[i] = __weavec_rt_take(72, &poolE, WeavecRtFormMalloc);
+    memset(mine[i], (int)(uintptr_t)which + 1, 72);
+  }
+  (void)pthread_mutex_lock(&gate);
+  if (++arrived == AtOnce)
+    (void)pthread_cond_broadcast(&everyone);
+  while (arrived < AtOnce)
+    (void)pthread_cond_wait(&everyone, &gate);
+  (void)pthread_mutex_unlock(&gate);
+  for (i = 0; i < Held; ++i)
+    if (*(unsigned char *)mine[i] != (unsigned char)((uintptr_t)which + 1))
+      return mine[i];
+  for (i = 0; i < Held; ++i)
+    __weavec_rt_give(mine[i], 72, WeavecRtFormMalloc, &typedRelease);
+  return NULL;
+}
+
+static void testEntriesOfEndedThreads(void) {
+  const ShortPaths saved = shortPathsOn();
+  pthread_t threads[AtOnce];
+  unsigned round;
+  uintptr_t i;
+  for (round = 0; round < 5; ++round) {
+    arrived = 0;
+    for (i = 0; i < AtOnce; ++i)
+      CHECK(pthread_create(&threads[i], NULL, holdSome, (void *)i) == 0);
+    for (i = 0; i < AtOnce; ++i) {
+      void *wrong = NULL;
+      CHECK(pthread_join(threads[i], &wrong) == 0 && wrong == NULL);
+    }
+    qsort(heldBlocks, AtOnce * Held, sizeof(void *), comparePointers);
+    for (i = 1; i < AtOnce * Held; ++i)
+      CHECK(heldBlocks[i] != heldBlocks[i - 1]);
+  }
   shortPathsBack(saved);
 }
 
@@ -2490,6 +2682,43 @@ static void testFrameRecords(void) {
   __weavec_rt_frame_pop(depth);
   /* Unrecorded: believed. */
   __weavec_rt_cast(&storage[2], &circleLayout.head, &trapSite);
+  /* Amendment 52: what the code that records a local itself relies on. */
+  CHECK(__weavec_rt_held.recorded == depth);
+  CHECK(__weavec_rt_held.locals[(int)depth - 1].address -
+            (uintptr_t)__builtin_frame_address(0) <
+        WeavecRtNearby);
+  __weavec_rt_held.locals[depth].address = (uintptr_t)storage;
+  __weavec_rt_held.locals[depth].size = sizeof storage;
+  __weavec_rt_held.locals[depth].layout = &squareLayout.head;
+  __weavec_rt_held.recorded = depth + 1;
+  CHECK(trapsIn(castCircle));
+  __weavec_rt_frame_pop(depth);
+}
+
+/* RFC 0035 amendment 17: a long range is looked for in the heap first. */
+static void testLongRanges(void) {
+  static const size_t sizes[] = {4096, (size_t)8 << 20};
+  unsigned i;
+  /* (The second time round the program has poisoned bytes itself.) */
+  for (i = 0; i < 4; ++i) {
+    const size_t size = sizes[i % 2];
+    char *const block = (char *)__weavec_rt_alloc(size, 16);
+    const uintptr_t at = (uintptr_t)block;
+    CHECK(block != NULL);
+    CHECK(__weavec_rt_range_ok(at, size));
+    CHECK(__weavec_rt_range_ok(at + 100, size - 100));
+    CHECK(!__weavec_rt_range_ok(at, size + 1));
+    CHECK(!__weavec_rt_range_ok(at + 100, size - 99));
+    CHECK(!__weavec_rt_range_ok(at - 16, size));
+    if (i >= 2) {
+      __asan_poison_memory_region(block + 2048, 16);
+      CHECK(!__weavec_rt_range_ok(at, size));
+      __asan_unpoison_memory_region(block + 2048, 16);
+      CHECK(__weavec_rt_range_ok(at, size));
+    }
+    __weavec_rt_free(block);
+    CHECK(!__weavec_rt_range_ok(at, size));
+  }
 }
 
 static uint64_t memberTag = 1;
@@ -2508,6 +2737,48 @@ static void testUnionMember(void) {
   firstLine(unionFails, line, sizeof line);
   CHECK(strcmp(line, "weavec: union-member at rt_test.c:1:2: 'text' read "
                      "while 'kind' is 1\n") == 0);
+}
+
+/* RFC 0054 amendment 35: what a call was lent of a union. */
+static char lentPlaces[4096][32];
+static void lentChanges(void) {
+  (void)__weavec_rt_lend_union(lentPlaces[7] + 8, &trapSite);
+  __weavec_rt_lent_check(lentPlaces[7], 8, &trapSite);
+  __weavec_rt_lent_check(lentPlaces[8], sizeof lentPlaces[8], &trapSite);
+  __weavec_rt_lent_check(lentPlaces[7], 16, &trapSite);
+}
+static void lentOneOfMany(void) {
+  int i;
+  for (i = 0; i < 4096; ++i)
+    CHECK(__weavec_rt_lend_union(lentPlaces[i], &trapSite) == (uint64_t)i);
+  __weavec_rt_lent_check(lentPlaces[100], 32, &trapSite);
+}
+static void lentRest(void) {
+  (void)__weavec_rt_lend_union(lentPlaces[4000], &trapSite);
+  __weavec_rt_lent_check(lentPlaces[3], UINT64_MAX, &trapSite);
+}
+
+static void testLentUnions(void) {
+  const char *const expected =
+      "weavec: union-member at rt_test.c:1:2: a union changes while the call "
+      "at rt_test.c:1 uses a member of it\n";
+  char line[512];
+  int i;
+  firstLine(lentChanges, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  firstLine(lentOneOfMany, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  firstLine(lentRest, line, sizeof line);
+  CHECK(strcmp(line, expected) == 0);
+  /* Given back, one after the other, with checks at every depth. */
+  for (i = 0; i < 2048; ++i)
+    (void)__weavec_rt_lend_union(lentPlaces[i], &trapSite);
+  while (i-- != 0) {
+    __weavec_rt_held.lent = (uint64_t)i;
+    __weavec_rt_lent_check(lentPlaces[i], 32, &trapSite);
+    __weavec_rt_lent_check(lentPlaces[i + 1], 32, &trapSite);
+  }
+  CHECK(__weavec_rt_held.lent == 0);
 }
 
 /*===-- RFC 0056: the bound of a pointer with no declaration --------------===*/
@@ -2742,6 +3013,49 @@ static void testBoundMembers(void) {
   free(block);
 }
 
+static void testBoundParts(void) {
+  /* A question keeps its last answer that was a part of one object: the same
+   * offset of the next object of the type has it, and no other offset, no
+   * block of several such objects, no other type and no released block. */
+  struct __weavec_rt_question question;
+  struct __weavec_rt_bounds bounds;
+  char *blocks[2];
+  char *several;
+  char *other;
+  unsigned i;
+  makeBoundLayouts();
+  memset(&question, 0, sizeof question);
+  several = (char *)opaque(malloc(80));
+  other = (char *)opaque(malloc(48));
+  __weavec_rt_note_type(several, &tallyType);
+  __weavec_rt_note_type(other, &rowType);
+  for (i = 0; i < 2; ++i) {
+    blocks[i] = (char *)opaque(malloc(40));
+    __weavec_rt_note_type(blocks[i], &tallyType);
+    bounds = __weavec_rt_bound(blocks[i] + 16, &longLayout, &question);
+    CHECK(bounds.low == (uintptr_t)blocks[i] &&
+          bounds.high == (uintptr_t)blocks[i] + 32);
+    CHECK(question.part != 0);
+  }
+  bounds = __weavec_rt_bound(blocks[0] + 20, &longLayout, &question);
+  CHECK(bounds.high - bounds.low != 32);
+  bounds = __weavec_rt_bound(blocks[0] + 24, &longLayout, &question);
+  CHECK(bounds.low == (uintptr_t)blocks[0] &&
+        bounds.high == (uintptr_t)blocks[0] + 32);
+  bounds = __weavec_rt_bound(several + 64, &longLayout, &question);
+  CHECK(bounds.low == (uintptr_t)several + 40 &&
+        bounds.high == (uintptr_t)several + 72);
+  bounds = __weavec_rt_bound(other + 24, &longLayout, &question);
+  CHECK(bounds.low >= (uintptr_t)other + 24 &&
+        bounds.high <= (uintptr_t)other + 48);
+  free(blocks[0]);
+  bounds = __weavec_rt_bound(blocks[0] + 24, &longLayout, &question);
+  CHECK(bounds.high == bounds.low);
+  free(blocks[1]);
+  free(several);
+  free(other);
+}
+
 static void testBoundTrailing(void) {
   /* A flexible array member, or a last member that is an array, in a block
    * larger than its type runs from its first element to the block's end;
@@ -2806,7 +3120,8 @@ static void testBoundDefined(void) {
   someExtents[1].address =
       (int64_t)((intptr_t)extentWords - (intptr_t)&someExtents[1]);
   someExtents[1].size = sizeof extentWords;
-  CHECK(boundIs(extentText + 4, &byteLayout, extentText + 4, 1));
+  CHECK(boundIs(extentText + 4, &byteLayout, extentText + 4,
+                strlen(extentText) - 3));
   __weavec_rt_extents_register(someExtents, 2);
   CHECK(boundIs(extentText + 4, &byteLayout, extentText, sizeof extentText));
   CHECK(boundIs(extentText + sizeof extentText, &byteLayout, extentText,
@@ -2961,7 +3276,10 @@ static void testBoundGuardedFrames(void) {
   CHECK(boundIs(opaque(memory + 32), &byteLayout, memory + 32, 13));
   CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 32, 13));
   __weavec_rt_alloca_unpoison(base, base + sizeof memory);
-  CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 44, 1));
+  /* Bytes of no record are a string: another compiler's local. */
+  memory[44] = 'a';
+  memory[45] = 0;
+  CHECK(boundIs(opaque(memory + 44), &byteLayout, memory + 44, 2));
 }
 
 static char *volatile foundBlock;
@@ -2977,6 +3295,47 @@ static void foundNowhere(void) {
 static void foundReleased(void) {
   __weavec_rt_found_fail((uintptr_t)foundBlock, 1, (uintptr_t)foundBlock,
                          (uintptr_t)foundBlock, &trapSite, &aQuestion);
+}
+
+static void testBoundForeignString(void) {
+  /* Bytes with no record: a string reaches to its zero byte, across pages;
+   * what does not end before memory that is not mapped is one byte, and
+   * any other element is one object. */
+  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  char *base = (char *)mmap(NULL, 3 * page, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  makeBoundLayouts();
+  CHECK(base != MAP_FAILED);
+  /* (Not unmapped: the runtime may map a table there.) */
+  CHECK(mprotect(base + 2 * page, page, PROT_NONE) == 0);
+  memset(base, 'x', 2 * page);
+  CHECK(boundIs(base + 7, &byteLayout, base + 7, 1));
+  base[page + 9] = 0;
+  CHECK(boundIs(base + 7, &byteLayout, base + 7, page + 3));
+  CHECK(boundIs(base + 8, &packetLayout.head, base + 8, 8));
+  CHECK(munmap(base, 3 * page) == 0);
+}
+
+static void testBoundMappings(void) {
+  /* What the program maps: whole, cut by an unmap in the middle, and one
+   * range where pages were mapped again inside what it reserved. */
+  const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  char *base = (char *)__weavec_rt_mmap(NULL, 5 * page, PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0,
+                                        &trapSite);
+  makeBoundLayouts();
+  CHECK(base != MAP_FAILED);
+  CHECK(boundIs(base + 7, &byteLayout, base, 5 * page));
+  CHECK(boundIs(base + 9, &packetLayout.head, base + 1, 5 * page - 8));
+  CHECK(__weavec_rt_mmap(base + page, page, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0,
+                         &trapSite) == base + page);
+  CHECK(boundIs(base + page, &byteLayout, base, 5 * page));
+  CHECK(__weavec_rt_munmap(base + 2 * page, page, &trapSite) == 0);
+  CHECK(boundIs(base + 7, &byteLayout, base, 2 * page));
+  CHECK(boundIs(base + 3 * page, &byteLayout, base + 3 * page, 2 * page));
+  CHECK(__weavec_rt_munmap(base, 2 * page, &trapSite) == 0);
+  CHECK(__weavec_rt_munmap(base + 3 * page, 2 * page, &trapSite) == 0);
 }
 
 static void testBoundReports(void) {
@@ -2998,7 +3357,7 @@ static void testBoundReports(void) {
   CHECK(strstr(text, "weavec: the pointer has no declared bound and 0x") !=
         NULL);
   CHECK(strstr(text, " has no record (memory WeaveC did not allocate or "
-                     "define): one object; declare the bound of 'p'\n") !=
+                     "define): one object, or one string; declare the bound of 'p'\n") !=
         NULL);
   free(foundBlock);
   outputOf(foundReleased, text, sizeof text);
@@ -3247,9 +3606,14 @@ static const struct {
     {"entries-refill-and-flush", testEntriesRefillAndFlush},
     {"entries-odd-room", testEntriesOddRoom},
     {"entries-across-threads", testEntriesAcrossThreads},
+    {"entries-of-ended-threads", testEntriesOfEndedThreads},
     {"realloc-keeps-type", testReallocKeepsType},
+    {"typed-strings", testTypedStrings},
     {"marks-referenced-waits", testMarksReferencedWaits},
     {"marks-large-blocks", testMarksLargeBlocks},
+    {"held-types", testHeldTypes},
+    {"held-release", testHeldRelease},
+    {"aliased-waits", testAliasedWaits},
     {"marks-cleared-by-sweep", testMarksClearedBySweep},
     {"fork", testFork},
     {"fault-handler-restored", testFaultHandlerRestored},
@@ -3262,9 +3626,11 @@ static const struct {
     {"type-at-untyped", testTypeAtUntyped},
     {"frame-records", testFrameRecords},
     {"union-member", testUnionMember},
+    {"lent-unions", testLentUnions},
     {"bound-heap", testBoundHeap},
     {"bound-short-path", testBoundShortPath},
     {"bound-members", testBoundMembers},
+    {"bound-parts", testBoundParts},
     {"bound-trailing", testBoundTrailing},
     {"bound-defined", testBoundDefined},
     {"bound-arguments", testBoundArguments},
@@ -3272,10 +3638,13 @@ static const struct {
     {"bound-guarded-frames", testBoundGuardedFrames},
     {"bound-shared-frames", testBoundSharedFrames},
     {"bound-empty-element", testBoundEmptyElement},
+    {"bound-foreign-string", testBoundForeignString},
+    {"bound-mappings", testBoundMappings},
     {"bound-reports", testBoundReports},
     {"foreign-watch", testForeignWatch},
     {"foreign-watch-nested", testForeignWatchNested},
     {"foreign-watch-changes", testForeignWatchChanges},
+    {"long-ranges", testLongRanges},
 };
 
 int main(int argc, char **argv) {

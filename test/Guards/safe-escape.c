@@ -1,9 +1,8 @@
-// RFC 0041 §5: an escaping parameter of a safe function must not point into
-// the stack (`stack-escape`, at its entry: RFC 0048 §7); §6: a safe function's local whose address
-// escapes is placed on the heap, which a remark says.
+// RFC 0041 §5, amendment 36: code that is not safe may give a safe function that
+// keeps it the address of a local that lives long enough; §6: a safe function's
+// local whose address escapes is placed on the heap, which a remark says.
 // RUN: %weavec_cc -O2 -g %s -o %t -Rpass=weavec-safe 2>&1 | FileCheck %s --check-prefix=REMARK
 // RUN: %t
-// RUN: not --crash %t stack 2>&1 | FileCheck %s
 // RUN: not --crash %t dangling 2>&1 | FileCheck %s --check-prefix=DANGLING
 #include <weavec.h>
 #include <string.h>
@@ -32,12 +31,10 @@ WEAVEC_SAFE int framed(int x) {
 }
 
 int main(int argc, char **argv) {
-  if (argc > 1 && !strcmp(argv[1], "stack")) {
-    struct node mine;
-    // (RFC 0048 §7: the entry checks it, at the call that passes it.)
-    // CHECK: weavec: stack-escape at {{.*}}safe-escape.c:[[@LINE+1]]
-    push(&mine);
-  }
+  struct node mine = {0, 5};
+  push(&mine);
+  if (head->v != 5)
+    return 1;
   const int ok = boxed(7) == 7 && framed(3) == 3;
   // The heap-placed local was released when boxed() returned: guarded code
   // that reads it through the pointer push() kept reports it.

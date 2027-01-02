@@ -72,7 +72,7 @@ A program linked by `weavec-cc` uses WeaveC's `malloc` family and `operator new`
 - **Blocks are zero-filled**, and exactly as large as requested. `malloc_usable_size` returns the size you asked for, and the bytes after it are off limits.
 - **`malloc(0)`** returns a block of zero bytes. `realloc(p, 0)` does too, and does not return null.
 - **Freed blocks are reused later**, once a [sweep](/reference/runtime/#when-a-sweep-runs) finds no pointer to them. A program that frees and allocates a great deal holds more memory than it did.
-- **Sweeps stop the program briefly.** On Linux they stop its threads with a signal, `SIGPWR`. With 64 MiB or more of live heap, the runtime starts up to seven threads of its own to share the work.
+- **Sweeps stop the program briefly.** On Linux they stop its threads with a signal, `SIGPWR`. A `poll`, a `sleep` or a `recv` with a timeout that this interrupts goes on afterwards, so it does not fail with `EINTR`. With 64 MiB or more of live heap, the runtime starts up to seven threads of its own to share the work.
 - **Bad releases stop the program**, in guarded code and in libraries alike.
 - **Allocator introspection** (`mallopt`, a private `malloc_zone_t`) sees WeaveC's allocator, not the system's.
 

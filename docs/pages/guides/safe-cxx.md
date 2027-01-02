@@ -24,7 +24,7 @@ moved:
   threads: /guides/safe-cxx/threads/
   coming-from-rust: /guides/safe-cxx/patterns/#coming-from-rust
   tasks-that-own-their-input: /guides/safe-cxx/threads/#give-each-task-its-own-data
-  readers-of-a-const-local-and-a-local-lent-to-one-worker: /guides/safe-cxx/threads/#lend-a-local
+  readers-of-a-const-local-and-a-local-lent-to-one-worker: /guides/safe-cxx/threads/#lend-a-local-a-parameter-or-a-member
   a-queue-a-class-that-locks-its-members: /guides/safe-cxx/threads/#put-the-lock-and-the-data-in-one-class
   a-class-that-owns-its-worker-thread: /guides/safe-cxx/threads/#a-class-with-its-own-thread
   a-pool-that-takes-tasks: /guides/safe-cxx/threads/#a-pool
@@ -55,7 +55,7 @@ grow.cpp:9:16: error: 'first' points into 'names', which 'push_back' may have ch
 grow.cpp:8:9: note: changed here; take 'first' again after this, or keep an index instead of a reference
     8 |   names.push_back("Edsger");
       |         ^
-grow.cpp:9:16: note: 'weavec-c++ --weavec-explain stale-borrow' explains this rule
+grow.cpp:9:16: note: 'weavec explain stale-borrow c++' explains this rule
     9 |   std::cout << first << '\n';
       |                ^
 1 error generated.
@@ -108,10 +108,9 @@ For existing code there is [a way to convert it in place](/guides/convert-cxx/),
 A few mistakes get past the rules. In [the checked build](/guides/builds/) each of these still stops when it runs:
 
 - a raw pointer member whose object is gone;
-- an object of a class marked `WEAVEC_ALIASED`, changed by someone else while you borrow from it;
-- an index out of range, a null `std::unique_ptr`, or an empty `std::optional`. These stop in the fast build as well.
-
-Compare an iterator with `end()` before you use it. Reading through `end()` is not always caught: for a `std::vector` the checked build stops it, and for a `std::map`, a `std::list` or a `std::deque` neither build may.
+- a pointer to an object of a class marked `WEAVEC_ALIASED` that was released, or a borrow of what such an object owns, when a function you called changed it through a pointer of its own;
+- an index out of range, a null `std::unique_ptr`, or an empty `std::optional`. These stop in the fast build as well;
+- the end of a `std::vector` that has room for more elements, read through an iterator. It gives a place for an element, which holds zeros or what an element that is gone left there. Reading what a search returned before you compare it is [an error](/reference/rules/iterator-end/), and every other end stops the program, but for a `std::deque`'s, whose room for more neither build tells from an element.
 
 An element used again after `std::move(items[i])` is not reported by either build. It holds what the move left behind: an empty string, or a null `std::unique_ptr`, which stops the program if you use it.
 
@@ -122,4 +121,5 @@ Deadlocks are outside the rules, and so is a wrong answer.
 - [Borrows and lifetimes](/guides/safe-cxx/borrows/), for what ends a borrow and how to write around it.
 - [Patterns](/guides/safe-cxx/patterns/), for code to start from.
 - [Threads](/guides/safe-cxx/threads/), for how data races are ruled out.
-- `weavec-c++ --weavec-explain safe-cxx`, for the whole model on one page, in the terminal.
+- [Coroutines](/guides/safe-cxx/coroutines/), for tasks that wait, and generators.
+- `weavec explain safe-cxx`, for the whole model on one page, in the terminal.

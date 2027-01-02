@@ -27,9 +27,9 @@
 // LEDGER: "function": "printf"
 // LEDGER: "safeCalls": 1
 // LEDGER: "unchecked": []
-// LEDGER: "version": 18
+// LEDGER: "version": 19
 //
-// RUN: cd %t && %weavec_cc --weavec-audit open/ | FileCheck %s --check-prefix=OPEN
+// RUN: cd %t && %weavec audit open/ | FileCheck %s --check-prefix=OPEN
 // OPEN: not closed: 2 functions safe code uses with no contract, which no unit of these ledgers defines (the link reports each as foreign-call unless a library weavec-cc compiled defines it) (0 declared, 1 of the table)
 // OPEN-NEXT: 1 of 2 functions safe
 // OPEN: contracts (what the program promises of code WeaveC did not compile):
@@ -48,7 +48,7 @@
 // DECLARED: "function": "lib_fill"
 // DECLARED: "row": "lib_fill (rw:bytes(a1):null-if-zero(a1), int) -> int;"
 // DECLARED: "row": "lib_sum (r:bytes(a1*4):null-if-zero(a1*4), int) -> int;"
-// RUN: cd %t && %weavec_cc --weavec-audit closed/ | FileCheck %s --check-prefix=CLOSED
+// RUN: cd %t && %weavec audit closed/ | FileCheck %s --check-prefix=CLOSED
 // CLOSED: closed: every call that leaves the code WeaveC compiled has a contract (2 declared, 1 of the table)
 // CLOSED: contracts (what the program promises of code WeaveC did not compile):
 // CLOSED-NEXT: contracts.h:2:20: lib_fill (rw:bytes(a1):null-if-zero(a1), int) -> int; 1 safe and 0 guarded calls
@@ -61,33 +61,33 @@
 // defined by a unit of the ledgers, and the program is closed with no
 // contract.
 // RUN: cd %t && %weavec_cc -O1 -fweavec-ledger=open/ -c lib.c -o open-lib.o
-// RUN: cd %t && %weavec_cc --weavec-audit open/ | FileCheck %s --check-prefix=DEFINED
+// RUN: cd %t && %weavec audit open/ | FileCheck %s --check-prefix=DEFINED
 // DEFINED: closed: every call that leaves the code WeaveC compiled has a contract (0 declared, 1 of the table)
 // DEFINED: lib.c:2: lib_fill (guarded)
 //
 // A global is found the same way: the unit that defines it lists it
 // (`defines`), and the audit resolves the use against the list.
 // RUN: mkdir -p %t/names && cd %t && %weavec_cc -O1 -fweavec-safe -fweavec-ledger=names/ -c uses-names.c -o uses-names.o
-// RUN: cd %t && %weavec_cc --weavec-audit names/ | FileCheck %s --check-prefix=NAMES-OPEN
+// RUN: cd %t && %weavec audit names/ | FileCheck %s --check-prefix=NAMES-OPEN
 // NAMES-OPEN: not closed: 1 function safe code uses with no contract, which no unit of these ledgers defines
 // NAMES-OPEN: uses-names.c:2:34: lib_names (1 place, first in first): 'WEAVEC_FOREIGN extern const char *const lib_names[2];'
 // RUN: cd %t && %weavec_cc -O1 -fweavec-ledger=names/ -c names.c -o names.o
 // RUN: FileCheck %s --check-prefix=NAMES-LEDGER --input-file=%t/names/names.o.ledger.json
 // NAMES-LEDGER: "defines": [
 // NAMES-LEDGER-NEXT: "lib_names"
-// RUN: cd %t && %weavec_cc --weavec-audit names/ | FileCheck %s --check-prefix=NAMES
+// RUN: cd %t && %weavec audit names/ | FileCheck %s --check-prefix=NAMES
 // NAMES: closed: every call that leaves the code WeaveC compiled has a contract (0 declared, 0 of the table)
 //
 // A guarded function that calls with no contract compiles and links; the
 // audit lists the call, and the program is not closed.
 // RUN: cd %t && %weavec_cc -O1 -fweavec-safe -DCONTRACTS -fweavec-ledger=mixed/ -c main.c -o mixed.o
 // RUN: cd %t && %weavec_cc -O1 -fweavec-ledger=mixed/ -c through.c -o through.o
-// RUN: cd %t && %weavec_cc --weavec-audit mixed/ | FileCheck %s --check-prefix=MIXED
+// RUN: cd %t && %weavec audit mixed/ | FileCheck %s --check-prefix=MIXED
 // MIXED: not closed: 1 foreign function called from code that is not safe with no contract (2 declared, 1 of the table)
 // MIXED: foreign calls with no contract (from code that is not safe; each with the contract proposed):
 // MIXED-NEXT: through.c:2:33: lib_fill (1 place, first in through): 'WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);'
 //
-// RUN: cd %t && %weavec_cc --weavec-audit --format=json mixed/ | FileCheck %s --check-prefix=JSON
+// RUN: cd %t && %weavec audit --format=json mixed/ | FileCheck %s --check-prefix=JSON
 // JSON: "foreign": {
 // JSON: "closed": false
 // JSON: "contracts": [

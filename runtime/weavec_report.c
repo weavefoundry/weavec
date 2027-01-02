@@ -53,6 +53,7 @@
 #include <mach-o/dyld.h>
 #else
 #include <link.h>
+#include <sys/syscall.h>
 #include <sys/auxv.h>
 #endif
 
@@ -228,17 +229,44 @@ static void putJsonHex(struct Line *line, const char *name,
   put(line, "\"");
 }
 
+/* The length of the program's own name in `name`. The compiler gives a safe
+ * function's body, and the copies it makes of a function, names of their own:
+ * `f.weavec.safe`, or `f(int) (.weavec.safe)` and `f(int) [clone .weavec]
+ * [clone .safe]` as demanglers write them. */
+static size_t ownName(const char *name) {
+  const char *const at = strstr(name, ".weavec");
+  size_t length;
+  if (at == NULL || (at[7] != '.' && at[7] != ']'))
+    return strlen(name);
+  length = (size_t)(at - name);
+  if (length > 7 && strncmp(at - 7, "[clone ", 7) == 0)
+    length -= 7;
+  else if (length > 1 && at[-1] == '(')
+    length -= 1;
+  while (length > 0 && name[length - 1] == ' ')
+    --length;
+  return length;
+}
+
 /* A C++ name demangled by the C++ library's own __cxa_demangle, when the
  * process has one (RFC 0039 section 8). */
 static void putFunction(struct Line *line, const char *name) {
   typedef char *Demangle(const char *, char *, size_t *, int *);
   static Demangle *demangle;
   static int looked;
+  char own[1024];
   char *plain = NULL;
   int status = -1;
+  size_t length;
   if (name == NULL) {
     put(line, "?");
     return;
+  }
+  length = ownName(name);
+  if (length < sizeof own && name[length] != 0) {
+    memcpy(own, name, length);
+    own[length] = 0;
+    name = own;
   }
   if (!looked) {
     demangle = (Demangle *)dlsym(RTLD_DEFAULT, "__cxa_demangle");
@@ -314,6 +342,8 @@ static struct Report {
   uintptr_t frameBase;
   int local;
   const struct __weavec_rt_global *global;
+  /* RFC 0065: lost blocks. */
+  const struct weavecRtLeak *leak;
   /* RFC 0051: the location is the first frame that has one (a full stack
    * faults in a prologue, which has no line). */
   int locate;
@@ -342,16 +372,41 @@ static const struct weavecRtSymbol *innermost(const struct Stack *stack) {
   return stack->count != 0 ? &symbols[stack->first].lines[0] : NULL;
 }
 
+/* Whether the frame `i` of `stack` is the entry that called the body of its
+ * own function, the frame before it: one call of the program. */
+static int entryOf(const struct Stack *stack, unsigned i) {
+  const struct weavecRtFrameInfo *const frame = &symbols[stack->first + i];
+  const struct weavecRtFrameInfo *body;
+  const char *inner;
+  const char *outer;
+  size_t length;
+  if (i == 0 || frame->count != 1)
+    return 0;
+  body = frame - 1;
+  if (body->count == 0)
+    return 0;
+  inner = body->lines[body->count - 1].function;
+  outer = frame->lines[0].function;
+  if (inner == NULL || outer == NULL)
+    return 0;
+  length = ownName(inner);
+  return inner[length] != 0 && strlen(outer) == length &&
+         strncmp(inner, outer, length) == 0;
+}
+
 /* A stack's frames: `    #<i> <pc> in <function> <file>:<line>:<column>`,
  * an inlined call's lines under one number. */
 static void putStack(struct Line *line, const struct Stack *stack) {
   unsigned i;
   unsigned k;
+  unsigned number = 0;
   for (i = 0; i < stack->count; ++i) {
     const struct weavecRtFrameInfo *frame = &symbols[stack->first + i];
+    if (entryOf(stack, i))
+      continue;
     for (k = 0; k < frame->count; ++k) {
       const struct weavecRtSymbol *symbol = &frame->lines[k];
-      putNumber(line, "    #", i);
+      putNumber(line, "    #", number);
       put(line, " ");
       putHex(line, stack->pc[i]);
       put(line, " in ");
@@ -372,6 +427,7 @@ static void putStack(struct Line *line, const struct Stack *stack) {
       }
       put(line, "\n");
     }
+    ++number;
   }
 }
 
@@ -383,6 +439,8 @@ static void putJsonStack(struct Line *line, const struct Stack *stack) {
   /* (Frames that do not fit leave room to end the line as JSON.) */
   for (i = 0; i < stack->count && line->end - line->at > 8192; ++i) {
     const struct weavecRtFrameInfo *frame = &symbols[stack->first + i];
+    if (entryOf(stack, i))
+      continue;
     for (k = 0; k < frame->count; ++k) {
       const struct weavecRtSymbol *symbol = &frame->lines[k];
       char name[512];
@@ -414,6 +472,18 @@ static void loadStack(struct Stack *stack, uint32_t id) {
                                   &stack->thread);
 }
 
+/* Why a heap block has no stack: this one was not kept, the environment
+ * says to keep none, or the program keeps none unless it is asked (one with
+ * a safe function, RFC 0042 section 9), and then how to ask. */
+static const char *noStack(void) {
+  if (weavecRtHeapStacks != 0)
+    return " where no stack was recorded";
+  return weavecRtHeapStacksSet
+             ? " (not recorded: WEAVEC_RT_HEAP_STACKS=0)"
+             : " (not recorded: run with WEAVEC_RT_HEAP_STACKS=8 for its "
+               "stack)";
+}
+
 /* `, released by thread T<n>:` (its stack follows), or that it was not
  * recorded. */
 static void putWhose(struct Line *line, const char *what,
@@ -428,8 +498,7 @@ static void putWhose(struct Line *line, const char *what,
   }
   put(line, "; it was ");
   put(line, what);
-  put(line, weavecRtHeapStacks ? " where no stack was recorded"
-                               : " (not recorded: WEAVEC_RT_HEAP_STACKS=0)");
+  put(line, noStack());
 }
 
 /*===-- Objects (sections 5.2 to 5.4) ---------------------------------------===*/
@@ -482,7 +551,9 @@ static int describeHeap(uintptr_t address) {
     put(&line, "the ");
   }
   putUnsigned(&line, object->size, 10);
-  put(&line, object->live ? "-byte heap object " : "-byte heap block ");
+  put(&line, object->mapping ? "-byte mapping "
+             : object->live  ? "-byte heap object "
+                             : "-byte heap block ");
   /* RFC 0054 section 1.2: of the type its allocation or a conversion gave
    * it. */
   if (object->type != 0) {
@@ -495,16 +566,27 @@ static int describeHeap(uintptr_t address) {
   if (object->live)
     putWhose(&line, "allocated", &report.allocated);
   else
-    putWhose(&line, "released", &report.released);
+    putWhose(&line, object->mapping ? "unmapped" : "released",
+             &report.released);
   *line.at = 0;
   return 1;
 }
 
-/* Whether the page holding `at` is mapped. */
-static int mapped(uintptr_t at) {
-  const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
-  unsigned char resident;
-  return mincore((void *)(at & ~(page - 1)), 1, (void *)&resident) == 0;
+int weavecRtReadable(uintptr_t at) {
+#if defined(__APPLE__)
+  unsigned char byte;
+  vm_size_t got = 0;
+  return vm_read_overwrite(mach_task_self(), at, 1, (vm_address_t)&byte,
+                           &got) == KERN_SUCCESS;
+#else
+  /* The kernel reads the set before it finds that no call has this number. */
+  const int saved = errno;
+  const uintptr_t word = at & ~(uintptr_t)7;
+  const int readable =
+      syscall(SYS_rt_sigprocmask, ~0, word, NULL, 8) == -1 && errno != EFAULT;
+  errno = saved;
+  return readable;
+#endif
 }
 
 /* The base of the frame whose left redzone (or returned shadow) holds the
@@ -521,6 +603,25 @@ static uintptr_t frameBase(uintptr_t at, uintptr_t bottom) {
   return at;
 }
 
+/* Whether the `size` bytes at `lo`, where a frame keeps a local, are in its
+ * lifetime: they are addressable, and what follows them is not. (Locals that
+ * are never alive together share the frame's bytes.) */
+static int isAlive(uintptr_t lo, uint64_t size) {
+  uint64_t i;
+  unsigned char value;
+  if (size == 0 || lo % 16 != 0 || !weavecRtInWindow(lo) ||
+      !weavecRtInWindow(lo + size))
+    return 0;
+  for (i = 0; i + 16 <= size; i += 16)
+    if (!weavecRtShadowFull(*weavecRtShadowOf(lo + i)))
+      return 0;
+  value = *weavecRtShadowOf(lo + i);
+  if (size % 16 == 0)
+    return weavecRtShadowPoison(value);
+  return !weavecRtShadowFull(value) && !weavecRtShadowPoison(value) &&
+         weavecRtShadowBytes(value) == size % 16;
+}
+
 /* RFC 0040 section 5.3: the frame that holds a stack address. Below the
  * address, at the first 32-byte boundary whose shadow is a left redzone or a
  * returned frame's, the two words a frame stores name its descriptor. */
@@ -534,6 +635,7 @@ static int describeFrame(uintptr_t address) {
   struct Line line = {report.object, report.object + sizeof report.object - 1};
   uint32_t i;
   int nearest = -1;
+  int alive = 0;
   uint64_t distance = ~(uint64_t)0;
   if (!weavecRtShadowReady() || !weavecRtInWindow(address))
     return 0;
@@ -544,7 +646,7 @@ static int describeFrame(uintptr_t address) {
       continue;
     /* (Another thread's stack may have been unmapped since its shadow was
      * written.) */
-    if (!own && !mapped(at))
+    if (!own && !weavecRtReadable(at))
       return 0;
     if (words[0] != WeavecRtFrameMagic)
       continue;
@@ -559,15 +661,17 @@ static int describeFrame(uintptr_t address) {
   report.memory = StackMemory;
   report.frame = frame;
   report.frameBase = at;
-  /* The local the address lies in, or nearest. */
+  /* The local the address lies in, or nearest; of those that share bytes, one
+   * that is alive. */
   for (i = 0; i < frame->objects; ++i) {
     const uintptr_t lo = at + frame->object[i].offset;
     const uintptr_t hi = lo + frame->object[i].size;
     const uint64_t d = address < lo ? lo - address
                        : address >= hi ? address - hi + 1
                                        : 0;
-    if (d < distance)
-      distance = d, nearest = (int)i;
+    const int lives = isAlive(lo, frame->object[i].size);
+    if (d < distance || (d == distance && lives && !alive))
+      distance = d, nearest = (int)i, alive = lives;
   }
   report.local = nearest;
   putHex(&line, address);
@@ -719,13 +823,16 @@ int weavecRtFrameLocalAt(uintptr_t address, uintptr_t *base, uint64_t *size) {
   }
 }
 
-/* RFC 0056 section 3.1: an object a unit defines with no redzone. */
+/* RFC 0056 section 3.1: an object a unit defines with no redzone, or what
+ * the program mapped (amendment 43). */
 static int describeExtent(uintptr_t address) {
   struct Line line = {report.object, report.object + sizeof report.object - 1};
   uintptr_t base = 0;
   uint64_t size = 0;
   const struct __weavec_rt_global *global = NULL;
-  if (!weavecRtDefinedAt(address, &base, &size, &global) || global != NULL)
+  const int defined = weavecRtDefinedAt(address, &base, &size, &global);
+  if (global != NULL ||
+      (!defined && !weavecRtMappingAt(address, &base, &size)))
     return 0;
   report.memory = Destination;
   report.lo = base;
@@ -735,10 +842,11 @@ static int describeExtent(uintptr_t address) {
   putPlace(&line, address, base, base + size);
   put(&line, "the ");
   putUnsigned(&line, size, 10);
-  put(&line, "-byte object at ");
+  put(&line, defined ? "-byte object at " : "-byte mapping at ");
   putHex(&line, base);
-  put(&line, " (a constant of the program, or one of its arguments or its "
-             "environment)");
+  if (defined)
+    put(&line, " (a constant of the program, or one of its arguments or its "
+               "environment)");
   *line.at = 0;
   return 1;
 }
@@ -834,7 +942,7 @@ static void writeText(struct Line *line) {
   }
   if (report.memory == HeapMemory) {
     putStack(line, report.heap.live ? &report.allocated : &report.released);
-    if (!report.heap.live) {
+    if (!report.heap.live && !report.heap.mapping) {
       put(line, "weavec: the block was allocated");
       if (report.allocated.count != 0) {
         put(line, " by thread ");
@@ -842,16 +950,15 @@ static void writeText(struct Line *line) {
         put(line, ":\n");
         putStack(line, &report.allocated);
       } else {
-        put(line, weavecRtHeapStacks
-                      ? " where no stack was recorded\n"
-                      : " (not recorded: WEAVEC_RT_HEAP_STACKS=0)\n");
+        put(line, noStack());
+        put(line, "\n");
       }
     }
     /* RFC 0045 section 9: a fast program reuses blocks at once. */
     if (weavecRtFastProgram)
       put(line, "weavec: note: built for speed; rebuild with "
-                "-fweavec-safe-checks=full for allocation stacks and exact "
-                "use-after-free reports\n");
+                "-fweavec-safe-checks=full for exact use-after-free "
+                "reports\n");
   } else if (report.memory == StackMemory) {
     putFrameLocals(line);
   }
@@ -926,6 +1033,18 @@ static void writeJson(struct Line *line) {
     put(line, "}");
   } else if (report.foreign) {
     put(line, ",\"contract\":\"table\"");
+  }
+  /* RFC 0065. */
+  if (report.leak != NULL) {
+    putNumber(line, ",\"leak\":{\"blocks\":", report.leak->blocks);
+    putNumber(line, ",\"bytes\":", report.leak->bytes);
+    putNumber(line, ",\"below\":", report.leak->below);
+    putNumber(line, ",\"belowBytes\":", report.leak->belowBytes);
+    if (report.leak->type != 0) {
+      put(line, ",\"type\":");
+      putJson(line, weavecRtLayoutName(weavecRtTypeLayout(report.leak->type)));
+    }
+    put(line, "}");
   }
   if (report.memory == HeapMemory) {
     putJsonHex(line, ",\"object\":{\"memory\":\"heap\",\"base\":", report.heap.base);
@@ -1085,11 +1204,18 @@ static void accessWhat(uintptr_t address, uint64_t width) {
     }
     report.op = NULL;
   } else if (strcmp(report.kind, "bounds-conversion") == 0) {
-    /* RFC 0042 section 6: what the pointer's destination needs. */
-    put(&line, "needs ");
-    putUnsigned(&line, width, 10);
-    put(&line, " bytes at ");
-    putHex(&line, address);
+    /* RFC 0042 section 6: what the pointer's destination needs; nothing, of
+     * a position, which only stays with its object (RFC 0056 amendment
+     * 49). */
+    if (width == 0) {
+      putHex(&line, address);
+      put(&line, " is outside the object it was made from");
+    } else {
+      put(&line, "needs ");
+      putUnsigned(&line, width, 10);
+      put(&line, width == 1 ? " byte at " : " bytes at ");
+      putHex(&line, address);
+    }
     report.op = "convert";
   } else if (width == 0) {
     put(&line, "access at ");
@@ -1213,6 +1339,16 @@ void weavecRtFailUnmarked(uintptr_t target, size_t size, const char *type,
   }
 }
 
+/* RFC 0056 amendment 49: an end that was given to what is believed to point
+ * to an object: what to declare. */
+static void putEndHint(struct Line *line, uintptr_t address, uint64_t width,
+                       uintptr_t hi) {
+  if (address == hi && width != 0 &&
+      strcmp(report.kind, "bounds-conversion") == 0)
+    put(line, "; if it is meant as an end, declare it 'WEAVEC_COUNTED_BY(0)', "
+              "or 'WEAVEC_ENDED_BY(end)' the pointer that moves to it");
+}
+
 /* RFC 0036 section 6: the destination [lo, hi) of a fortified call;
  * RFC 0041 section 4: a safe function's pointer's bounds. */
 void weavecRtFailObject(const char *kind, const char *what, uintptr_t address,
@@ -1236,6 +1372,7 @@ void weavecRtFailObject(const char *kind, const char *what, uintptr_t address,
     put(&line, what);
     put(&line, " at ");
     putHex(&line, lo);
+    putEndHint(&line, address, width, hi);
     *line.at = 0;
     finish();
   }
@@ -1253,6 +1390,11 @@ void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
   const char *kind = site != NULL && (site->flags & WeavecRtSiteConvert) != 0
                          ? "bounds-conversion"
                          : "pointer-out-of-bounds";
+  /* (RFC 0056 amendment 74: a pointer that is only copied may be to a block
+   * that was released: it reaches that block's bytes alone, RFC 0058.) */
+  if (site != NULL && (site->flags & WeavecRtSiteBelieved) != 0 &&
+      weavecRtBoundRecord(address) == 2)
+    return;
   if (reportsOnce(site) && seenSite(kind, site))
     return;
   if (begin(kind, site)) {
@@ -1277,12 +1419,13 @@ void weavecRtFailFound(uintptr_t address, uint64_t width, uintptr_t lo,
     putUnsigned(&note, hi - lo, 10);
     put(&note, "-byte bounds of the pointer at ");
     putHex(&note, lo);
+    putEndHint(&note, address, width, hi);
     *note.at = 0;
     if (record == 0) {
       put(&found, "the pointer has no declared bound and ");
       putHex(&found, lo);
       put(&found, " has no record (memory WeaveC did not allocate or "
-                  "define): one object; declare the bound of '");
+                  "define): one object, or one string; declare the bound of '");
       put(&found, declaration != NULL ? declaration : "the pointer");
       put(&found, "'");
     } else {
@@ -1374,8 +1517,9 @@ const char *weavecRtReleaseName(unsigned form) {
 
 /* RFC 0040 section 5.5. */
 void weavecRtFailRelease(const struct weavecRtRelease *bad) {
-  static const char *const Kinds[3] = {"double-free", "invalid-free",
-                                       "alloc-release-mismatch"};
+  static const char *const Kinds[4] = {"double-free", "invalid-free",
+                                       "alloc-release-mismatch",
+                                       "release-while-shared"};
   if (begin(Kinds[bad->kind], bad->site)) {
     struct Line line = {report.what, report.what + sizeof report.what - 1};
     const uintptr_t address = (uintptr_t)bad->p;
@@ -1398,6 +1542,8 @@ void weavecRtFailRelease(const struct weavecRtRelease *bad) {
       }
       if (report.memory == NoMemory && !describeGlobal(address))
         (void)describeFrame(address);
+    } else if (bad->kind == WeavecRtShared) {
+      put(&line, ": a thread that was started with it still runs");
     } else if (bad->kind == WeavecRtMismatch) {
       if (bad->size == SIZE_MAX) {
         put(&line, ": allocated by ");
@@ -1430,6 +1576,32 @@ void weavecRtDie(const char *message) {
 
 /*===-- Faults (RFC 0037 section 6) ----------------------------------------===*/
 
+#if defined(__linux__) && defined(__aarch64__)
+/* Whether the fault wrote, by its syndrome: a record of the extensions that
+ * the kernel puts after the registers, each with its magic number and its
+ * size, up to one of size zero. (Read by its bytes: the C libraries' headers
+ * name the records differently, and musl's names none.) */
+static int faultWrote(const ucontext_t *uc) {
+  const unsigned char *at = (const unsigned char *)uc->uc_mcontext.__reserved;
+  const unsigned char *end = at + 4096;
+  while (end - at >= 16) {
+    uint32_t record[2]; /* the magic number and the size */
+    memcpy(record, at, sizeof record);
+    if (record[0] == 0x45535201U) { /* ESR_MAGIC */
+      uint64_t syndrome;
+      memcpy(&syndrome, at + sizeof record, sizeof syndrome);
+      /* Bit 6 (WnR) of a data abort from a program: set by a write. */
+      return ((syndrome >> 26) & 0x3F) == 0x24 ? (int)((syndrome >> 6) & 1)
+                                               : -1;
+    }
+    if (record[1] < sizeof record || record[1] > (size_t)(end - at))
+      break;
+    at += record[1];
+  }
+  return -1;
+}
+#endif
+
 /* The faulting instruction's address and, where the context says, whether
  * it wrote (1), read (0) or is unknown (-1). */
 static uintptr_t faultPc(const void *context, int *write) {
@@ -1446,6 +1618,7 @@ static uintptr_t faultPc(const void *context, int *write) {
   *write = (uc->uc_mcontext.gregs[REG_ERR] & 2) != 0;
   return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
 #elif defined(__linux__) && defined(__aarch64__)
+  *write = faultWrote(uc);
   return (uintptr_t)uc->uc_mcontext.pc;
 #else
   (void)uc;
@@ -1491,22 +1664,48 @@ static uintptr_t faultFp(const void *context) {
 enum { AltStackBytes = 256 * 1024 };
 static const uint64_t AltStackMark = 0x77656176656373ULL; /* "weavecs" */
 
+void *weavecRtMapKept(struct weavecRtKept *kept, size_t bytes) {
+  void *map;
+  unsigned i;
+  for (i = 0; i < WeavecRtKept; ++i)
+    if (__atomic_load_n(&kept->maps[i], __ATOMIC_RELAXED) != NULL) {
+      map = __atomic_exchange_n(&kept->maps[i], NULL, __ATOMIC_ACQUIRE);
+      if (map != NULL)
+        return map;
+    }
+  map = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+             -1, 0);
+  return map == MAP_FAILED ? NULL : map;
+}
+
+void weavecRtUnmapKept(struct weavecRtKept *kept, void *map, size_t bytes) {
+  unsigned i;
+  for (i = 0; i < WeavecRtKept; ++i) {
+    void *none = NULL;
+    if (__atomic_compare_exchange_n(&kept->maps[i], &none, map, 0,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+      return;
+  }
+  (void)munmap(map, bytes);
+}
+
+static struct weavecRtKept keptAltStacks;
+
 void weavecRtAltStack(void) {
   stack_t current;
   stack_t fresh;
   void *map;
   if (sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_DISABLE) == 0)
     return;
-  map = mmap(NULL, AltStackBytes, PROT_READ | PROT_WRITE,
-             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (map == MAP_FAILED)
+  map = weavecRtMapKept(&keptAltStacks, AltStackBytes);
+  if (map == NULL)
     return;
   *(uint64_t *)map = AltStackMark;
   memset(&fresh, 0, sizeof fresh);
   fresh.ss_sp = map;
   fresh.ss_size = AltStackBytes;
   if (sigaltstack(&fresh, NULL) != 0)
-    (void)munmap(map, AltStackBytes);
+    weavecRtUnmapKept(&keptAltStacks, map, AltStackBytes);
 }
 
 void weavecRtAltStackDrop(void) {
@@ -1520,7 +1719,7 @@ void weavecRtAltStackDrop(void) {
   memset(&off, 0, sizeof off);
   off.ss_flags = SS_DISABLE;
   if (sigaltstack(&off, NULL) == 0)
-    (void)munmap(current.ss_sp, AltStackBytes);
+    weavecRtUnmapKept(&keptAltStacks, current.ss_sp, AltStackBytes);
 }
 
 /* Every thread gets its alternate stack before its start routine runs: on
@@ -1533,11 +1732,22 @@ static pthread_introspection_hook_t previousHook;
 
 static void onThreadEvent(unsigned int event, pthread_t thread, void *address,
                           size_t size) {
+  /* (The thread that starts it is told first.) */
+  if (event == PTHREAD_INTROSPECTION_THREAD_CREATE) {
+    (void)weavecRtGive((uintptr_t)thread);
+    if (thread != pthread_self())
+      weavecRtBegins((uintptr_t)thread);
+  }
   if (thread == pthread_self()) {
-    if (event == PTHREAD_INTROSPECTION_THREAD_START)
+    if (event == PTHREAD_INTROSPECTION_THREAD_START) {
       weavecRtAltStack();
-    else if (event == PTHREAD_INTROSPECTION_THREAD_TERMINATE)
+      weavecRtGiven(weavecRtGivenTo((uintptr_t)thread));
+    } else if (event == PTHREAD_INTROSPECTION_THREAD_TERMINATE) {
+      weavecRtInherit(NULL);
+      weavecRtGiveBack(weavecRtGivenTo((uintptr_t)thread));
+      weavecRtEnds((uintptr_t)thread);
       weavecRtAltStackDrop();
+    }
   }
   if (previousHook != NULL)
     previousHook(event, thread, address, size);
@@ -1550,19 +1760,28 @@ static void watchThreads(void) {
 struct weavecRtStart {
   void *(*routine)(void *);
   void *argument;
+  unsigned given;
 };
 
-static void dropAltStack(void *unused) {
-  (void)unused;
+/* What threads are started with: in mappings, which a sweep reads, since the
+ * argument may be all that refers to a block until the thread runs. */
+static struct weavecRtKept keptStarts;
+
+static void endThread(void *given) {
+  weavecRtInherit(NULL);
+  weavecRtGiveBack((unsigned)(uintptr_t)given);
+  weavecRtEnds(0);
   weavecRtAltStackDrop();
 }
 
 static void *startThread(void *start) {
   struct weavecRtStart copy = *(struct weavecRtStart *)start;
   void *result;
-  (void)munmap(start, sizeof copy);
+  memset(start, 0, sizeof copy);
+  weavecRtUnmapKept(&keptStarts, start, sizeof copy);
   weavecRtAltStack();
-  pthread_cleanup_push(dropAltStack, NULL);
+  weavecRtGiven(copy.given);
+  pthread_cleanup_push(endThread, (void *)(uintptr_t)copy.given);
   result = copy.routine(copy.argument);
   pthread_cleanup_pop(1);
   return result;
@@ -1571,28 +1790,74 @@ static void *startThread(void *start) {
 typedef int (*weavecRtCreate)(pthread_t *, const pthread_attr_t *,
                               void *(*)(void *), void *);
 
+/* `given`: the number of what the thread is given. */
+static int createThread(pthread_t *thread, const pthread_attr_t *attributes,
+                        void *(*routine)(void *), void *argument,
+                        unsigned given) {
+  static weavecRtCreate next;
+  struct weavecRtStart *start;
+  int status = EAGAIN;
+  if (next == NULL)
+    next = (weavecRtCreate)dlsym(RTLD_NEXT, "pthread_create");
+  if (next == NULL)
+    return status;
+  start = (struct weavecRtStart *)weavecRtMapKept(&keptStarts, sizeof *start);
+  if (start == NULL) {
+    /* (Nothing would say when it ends.) */
+    weavecRtGiveBack(given);
+    __weavec_rt_lent(EAGAIN, 0);
+    return next(thread, attributes, routine, argument);
+  }
+  start->routine = routine;
+  start->argument = argument;
+  start->given = given;
+  weavecRtBegins(0);
+  status = next(thread, attributes, startThread, start);
+  if (status != 0) {
+    weavecRtEnds(0);
+    memset(start, 0, sizeof *start);
+    weavecRtUnmapKept(&keptStarts, start, sizeof *start);
+  }
+  return status;
+}
+
 WEAVEC_RT_REPLACEABLE int pthread_create(pthread_t *thread,
                                          const pthread_attr_t *attributes,
                                          void *(*routine)(void *),
                                          void *argument) {
-  static weavecRtCreate next;
-  struct weavecRtStart *start;
+  return createThread(thread, attributes, routine, argument, weavecRtGive(0));
+}
+
+/* C11's threads are POSIX's here (thrd_t is pthread_t, and thrd_join gives
+ * back as an int what the start routine returned); the C library's own
+ * thrd_create does not call pthread_create by its name. */
+struct weavecRtStart11 {
+  int (*routine)(void *);
+  void *argument;
+};
+
+static void *startThread11(void *argument) {
+  struct weavecRtStart11 copy = *(struct weavecRtStart11 *)argument;
+  (void)munmap(argument, sizeof copy);
+  return (void *)(intptr_t)copy.routine(copy.argument);
+}
+
+WEAVEC_RT_REPLACEABLE int thrd_create(pthread_t *thread,
+                                      int (*routine)(void *), void *argument) {
+  enum { Success = 0, Failed = 2, NoMemory11 = 3 };
+  struct weavecRtStart11 *start = (struct weavecRtStart11 *)mmap(
+      NULL, sizeof *start, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+      -1, 0);
   int status;
-  if (next == NULL)
-    next = (weavecRtCreate)dlsym(RTLD_NEXT, "pthread_create");
-  if (next == NULL)
-    return EAGAIN;
-  start = (struct weavecRtStart *)mmap(NULL, sizeof *start,
-                                       PROT_READ | PROT_WRITE,
-                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if ((void *)start == MAP_FAILED)
-    return next(thread, attributes, routine, argument);
+    return NoMemory11;
   start->routine = routine;
   start->argument = argument;
-  status = next(thread, attributes, startThread, start);
-  if (status != 0)
-    (void)munmap(start, sizeof *start);
-  return status;
+  status = createThread(thread, NULL, startThread11, start, weavecRtGive(0));
+  if (status == 0)
+    return Success;
+  (void)munmap(start, sizeof *start);
+  return status == ENOMEM || status == EAGAIN ? NoMemory11 : Failed;
 }
 
 static void watchThreads(void) {}
@@ -1685,6 +1950,96 @@ __attribute__((constructor)) static void watchFaults(void) {
   }
 }
 
+/*===-- Leaks at exit (RFC 0065) --------------------------------------------===*/
+
+static void putBlocks(struct Line *line, size_t blocks, size_t bytes) {
+  putUnsigned(line, blocks, 10);
+  put(line, blocks == 1 ? " block (" : " blocks (");
+  putUnsigned(line, bytes, 10);
+  put(line, bytes == 1 ? " byte)" : " bytes)");
+}
+
+void weavecRtReportLeaks(const struct weavecRtLeak *leaks, size_t count) {
+  enum { MostLeaks = 50 };
+  size_t blocks = 0;
+  size_t bytes = 0;
+  size_t i;
+  for (i = 0; i < count; ++i) {
+    const struct weavecRtLeak *leak = &leaks[i];
+    blocks += leak->blocks + leak->below;
+    bytes += leak->bytes + leak->belowBytes;
+    if (i < MostLeaks && begin("leak", NULL)) {
+      struct Line line = {report.what, report.what + sizeof report.what - 1};
+      report.leak = leak;
+      report.locate = 1;
+      loadStack(&report.stack, leak->stack);
+      putBlocks(&line, leak->blocks, leak->bytes);
+      if (leak->type != 0) {
+        put(&line, " of type '");
+        put(&line, weavecRtLayoutName(weavecRtTypeLayout(leak->type)));
+        put(&line, "'");
+      }
+      put(&line,
+          leak->blocks == 1 ? " is never released" : " are never released");
+      if (leak->below != 0) {
+        put(&line, ", and ");
+        putBlocks(&line, leak->below, leak->belowBytes);
+        put(&line, leak->blocks == 1 ? " that only it points to"
+                                     : " that only they point to");
+      }
+      if (report.stack.count == 0)
+        put(&line, noStack());
+      *line.at = 0;
+      finish();
+    }
+  }
+  if (!jsonSetting) {
+    char text[200];
+    struct Line line = {text, text + sizeof text - 2};
+    put(&line, "weavec: ");
+    putBlocks(&line, blocks, bytes);
+    put(&line, " leaked, from ");
+    putUnsigned(&line, count, 10);
+    put(&line, count == 1 ? " place" : " places");
+    if (count > MostLeaks)
+      put(&line, " (the 50 largest are above)");
+    put(&line, "\n");
+    emit(text, (size_t)(line.at - text));
+  }
+}
+
+void weavecRtLeaksExit(void) {
+  (void)fflush(NULL);
+  _exit(23);
+}
+
+static void checkLeaks(void *none) {
+  int found;
+  (void)none;
+  if (!weavecRtLeaks)
+    return;
+  /* (What the program printed comes first.) */
+  (void)fflush(NULL);
+  found = weavecRtFindLeaks();
+  if (found == 1)
+    weavecRtLeaksExit();
+  if (found < 0) {
+    static const char text[] = "weavec: leaks were not checked: the program's "
+                               "threads could not be stopped\n";
+    emit(text, sizeof text - 1);
+  }
+}
+
+extern int __cxa_atexit(void (*function)(void *), void *argument, void *image);
+
+/* The first handler that the process registers is the last to run, after the
+ * destructors of the program and its libraries. It belongs to no image, so
+ * that the loader does not run it with this library's destructors, below a
+ * frame of its own that leaves many old words of the stack as they are. */
+void weavecRtReadyLeaks(void) {
+  (void)__cxa_atexit(checkLeaks, NULL, NULL);
+}
+
 /*===-- Statistics ----------------------------------------------------------===*/
 
 /* Counted without synchronization: a diagnostic aid, not an account. */
@@ -1713,7 +2068,8 @@ __attribute__((destructor)) static void printStats(void) {
       "conversions believed", "bounds found",
       "bounds found that the short path answers",
       "bounds found in memory with no record",
-      "typed releases referenced (to the quarantine)"};
+      "typed releases referenced (to the quarantine)",
+      "typed releases that a caller's borrow may see (to the quarantine)"};
   char text[400];
   struct Line line = {text, text + sizeof text - 2};
   int i;
@@ -1926,6 +2282,9 @@ __attribute__((constructor)) static void checkProcess(void) {
     if ((notes != NULL && strcmp(notes, "0") == 0) || found == NULL ||
         dladdr(found, &where) == 0 || where.dli_fbase == own.dli_fbase)
       return;
+    /* (Fast units ask nothing of the shadow of the program's heap.) */
+    if (!weavecRtHostIsGuarded())
+      return;
     /* A program that defines the allocator itself was told so when it was
      * linked. */
     if (dladdr((const void *)getauxval(AT_PHDR), &program) != 0 &&
@@ -1933,8 +2292,8 @@ __attribute__((constructor)) static void checkProcess(void) {
       return;
     put(&line, "weavec: note: the program's allocator is not WeaveC's (");
     put(&line, where.dli_fname != NULL ? where.dli_fname : "?");
-    put(&line, " serves it: the program was not linked by weavec-cc): heap "
-               "accesses are not checked; preload ");
+    put(&line, " serves it: the program was not linked by weavec-cc): "
+               "accesses to its own blocks are not checked; preload ");
     put(&line, own.dli_fname);
     put(&line, " to check them");
     *line.at++ = '\n';

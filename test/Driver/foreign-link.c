@@ -25,7 +25,7 @@
 // OPEN: main.o: error: 'lib_fill' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
 // OPEN-NEXT: main.c:10:24: note: called here, in 'main'
 // OPEN-NEXT: main.c:10:24: note: say what it does with what it is given: 'WEAVEC_FOREIGN int lib_fill(char *WEAVEC_COUNTED_BY(n) out, int n);'; or compile its library with weavec-cc; or call it from a function that is not safe
-// OPEN-NEXT: note: 'weavec-cc --weavec-explain foreign-call' explains this rule
+// OPEN-NEXT: note: 'weavec explain foreign-call' explains this rule
 // OPEN-NEXT: main.o: error: 'lib_sum' is called by safe code and no code WeaveC compiled defines it [weavec-safe:foreign-call]
 // OPEN-NEXT: main.c:10:43: note: called here, in 'main'
 // OPEN-NEXT: main.c:10:43: note: say what it does with what it is given: 'WEAVEC_FOREIGN int lib_sum(const int *WEAVEC_COUNTED_BY(count) values, int count);'; or compile its library with weavec-cc; or call it from a function that is not safe

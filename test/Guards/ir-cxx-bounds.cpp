@@ -16,7 +16,8 @@
 // CHECK: {{^}$}}
 int sum(const int *WEAVEC_COUNTED_BY(n) v, std::size_t n) {
   int s = 0;
-  for (std::size_t i = 0; i <= n; ++i)
+  const std::size_t last = n; // (`i <= n` would be `index-bound`.)
+  for (std::size_t i = 0; i <= last; ++i)
     s += v[i];
   return s;
 }

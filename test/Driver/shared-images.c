@@ -30,15 +30,16 @@
 //
 // A guarded plug-in, in a guarded host and in one weavec-cc did not link.
 // On Linux the unguarded host's allocator is the C library's, which the
-// runtime says once, and preloading the runtime checks the heap; on Darwin
+// runtime says once: the plug-in's own blocks are checked all the same
+// (amendment 33), and preloading the runtime checks the host's; on Darwin
 // the runtime's zone serves the process from the moment it loads.
 // RUN: %weavec_cc -O1 %S/Inputs/shared-images-host.c -o %t/host
 // RUN: %clang -O1 %S/Inputs/shared-images-host.c -o %t/unguarded %if host-linux %{ -ldl %}
 // RUN: %t/host %t/hidden/libone%so 7 | FileCheck --check-prefix=READ %s
 // RUN: not --crash %t/host %t/hidden/libone%so 8 2>&1 | FileCheck --check-prefix=PLUGIN %s
 // RUN: %if host-darwin %{ not --crash %t/unguarded %t/hidden/libone%so 8 2>&1 | FileCheck --check-prefix=PLUGIN %s %}
-// RUN: %if host-linux %{ %t/unguarded %t/hidden/libone%so 8 2>&1 | FileCheck --check-prefix=NOTE %s %}
-// RUN: %if host-linux %{ env WEAVEC_RT_NOTES=0 %t/unguarded %t/hidden/libone%so 8 2>&1 | FileCheck --check-prefix=QUIET %s %}
+// RUN: %if host-linux %{ not --crash %t/unguarded %t/hidden/libone%so 8 2>&1 | FileCheck --check-prefix=NOTE %s %}
+// RUN: %if host-linux %{ env WEAVEC_RT_NOTES=0 not --crash %t/unguarded %t/hidden/libone%so 8 2>&1 | FileCheck --check-prefix=QUIET %s %}
 // RUN: %if host-linux %{ env LD_PRELOAD=%weavec_rt not --crash %t/unguarded %t/hidden/libone%so 8 2>&1 | FileCheck --check-prefix=PLUGIN %s %}
 //
 // A second runtime (another copy, as another WeaveC version's would be)
@@ -51,8 +52,8 @@
 // STATS-COUNT-1: weavec: runtime: {{[0-9]+}} allocations
 // READ: read: 120
 // PLUGIN: weavec: heap-buffer-overflow at {{.*}}shared-images-lib.c:{{[0-9]+}}:{{[0-9]+}}: read of 1 bytes
-// NOTE: weavec: note: the program's allocator is not WeaveC's ({{.*}}libc.so.6 serves it: the program was not linked by weavec-cc): heap accesses are not checked; preload {{.*}}libweavec_rt.so{{.*}} to check them
-// NOTE: read:
+// NOTE: weavec: note: the program's allocator is not WeaveC's ({{.*}}libc.so.6 serves it: the program was not linked by weavec-cc): accesses to its own blocks are not checked; preload {{.*}}libweavec_rt.so{{.*}} to check them
+// NOTE: weavec: heap-buffer-overflow at {{.*}}shared-images-lib.c:{{[0-9]+}}:{{[0-9]+}}: read of 1 bytes
 // QUIET-NOT: weavec: note
 // TWO: weavec: error: two WeaveC runtimes in one process ({{.*}}libweavec_rt{{.*}} and {{.*}}copy{{/|\\\\}}libweavec_rt{{.*}}): build every image with one weavec-cc
 

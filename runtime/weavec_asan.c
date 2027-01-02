@@ -13,7 +13,7 @@
 |* switches, a test that asks whether an address is poisoned. These are
 |* those functions over WeaveC's shadow: a poisoned granule is `0xF7`
 |* (`use-after-poison`), storage past a container's elements `0xFC` (RFC
-|* 0039 section 5); what WeaveC does not do (leak checks) does nothing.
+|* 0039 section 5); what WeaveC does not do does nothing.
 |*
 \*===----------------------------------------------------------------------===*/
 
@@ -62,8 +62,10 @@ WEAVEC_ASAN_API int __lsan_do_recoverable_leak_check(void);
 void __asan_poison_memory_region(const volatile void *address, size_t size) {
   const uintptr_t low = ((uintptr_t)address + 15) & ~(uintptr_t)15;
   const uintptr_t high = ((uintptr_t)address + size) & ~(uintptr_t)15;
-  if (high > low)
+  if (high > low) {
+    weavecRtPoisonsIn(low, high);
     weavecRtShadowSet(low, high - low, WeavecRtShadowUser);
+  }
 }
 
 /* Unpoisons the region, its partial last granule as the first bytes of
@@ -198,6 +200,7 @@ static void annotate(uintptr_t begin, uintptr_t end, uintptr_t live,
     return;
   if (!containersUsed)
     __atomic_store_n(&containersUsed, 1, __ATOMIC_SEQ_CST);
+  weavecRtPoisonsIn(begin, end);
   from = (from < begin ? begin : from) & ~(uintptr_t)15;
   to = to > end ? end : to;
   if (color == 0 || (to > (end & ~(uintptr_t)15) && (end & 15) != 0)) {
@@ -286,14 +289,28 @@ void __sanitizer_finish_switch_fiber(void *save, const void **bottom,
                                      size_t *size) {
   (void)save, (void)bottom, (void)size;
 }
-void __lsan_ignore_object(const void *p) { (void)p; }
-void __lsan_disable(void) {}
-void __lsan_enable(void) {}
+/* RFC 0065 section 3. */
+void __lsan_ignore_object(const void *p) {
+  weavecRtStay((uintptr_t)p);
+}
+void __lsan_disable(void) {
+  weavecRtStaying(1);
+}
+void __lsan_enable(void) {
+  weavecRtStaying(0);
+}
+/* (Every writable mapping is a root.) */
 void __lsan_register_root_region(const void *p, size_t size) {
   (void)p, (void)size;
 }
 void __lsan_unregister_root_region(const void *p, size_t size) {
   (void)p, (void)size;
 }
-void __lsan_do_leak_check(void) {}
-int __lsan_do_recoverable_leak_check(void) { return 0; }
+void __lsan_do_leak_check(void) {
+  weavecRtLeaks = 0;
+  if (weavecRtFindLeaks() == 1)
+    weavecRtLeaksExit();
+}
+int __lsan_do_recoverable_leak_check(void) {
+  return weavecRtFindLeaks() == 1;
+}

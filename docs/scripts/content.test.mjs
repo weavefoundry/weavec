@@ -103,3 +103,10 @@ test('what is newer than the release says so until it is released', () => {
   const example = '```md\n<!-- since 0.26.0 -->\nText\n<!-- /since -->\n```\n';
   assert.equal(newer(example, '0.25.0'), example);
 });
+test('a note of what is newer holds nothing that must stay after the release', () => {
+  const tagged = (body) => `<!-- since 0.26.0 -->\n\n${body}\n\n<!-- /since -->\n`;
+  for (const body of ['### New\n\nText.', '| a | b |\n| - | - |', '```c\nint x;\n```'])
+    assert.throws(() => newer(tagged(body), '0.25.0'), /Not a note/);
+  assert.throws(() => newer('Text.\n\n<!-- since 0.26.0 -->\n', '0.25.0'), /Not a note/);
+  assert.throws(() => newer('Text.\n\n<!-- /since -->\n', '0.25.0'), /Not a note/);
+});

@@ -22,7 +22,7 @@ WEAVEC_SAFE int args(const int *one, const int *WEAVEC_COUNTED_BY(n) v,
 
 WEAVEC_SAFE void variadic(int x) {
   printf("%d\n", x);              // the library table describes printf
-  logf_("%d", x);                 // expected-error {{'logf_' is variadic and the library table does not describe it [weavec-safe:variadic]}}
+  logf_("%d", x);                 // expected-error {{'logf_' is variadic, and nothing says what it reads [weavec-safe:variadic]}}
 }
 
 WEAVEC_SAFE int own(int n, ...) {

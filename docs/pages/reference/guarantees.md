@@ -36,7 +36,7 @@ This is C or C++ compiled with `weavec-cc` or `weavec-c++`, with no other option
 
 **Freed memory stays freed.** A heap block is not reused while anything still points to it. A use after free is therefore caught however long after the free it happens, and not only when you are lucky.
 
-**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field. The exception is an array that is the last member of its struct, which C lets run on. In a struct inside another one, an index past it can reach what follows. That is so in safe code too, where it is [a bug](https://github.com/weavefoundry/weavec/issues/99).
+**An array index stays in its array,** when the array's type says how long it is. This holds inside a struct too, so `user.name[i]` cannot reach the next field. The exception is an array that is the last member of its struct, which C lets run on. In code that isn't safe, an index past such an array can reach what follows the struct. In a safe unit, only a last array of one element, of none or of no size may run on, and only where nothing follows its struct.
 
 **Every release is a valid one.** Freeing twice, freeing the middle of a block, or mixing up `free`, `delete` and `delete[]` stops the program.
 
@@ -66,9 +66,9 @@ In [a safe function](/guides/safe-c/), the compiler settles more before the prog
 
 **Types are what they say.** A union is read as what was stored in it. A cast to a more specific type is checked.
 
-**Nothing is undefined.** Every operation has one result, or stops the program. There is [one hole today](https://github.com/weavefoundry/weavec/issues/111): a function that returns the address of its own local. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
+**Nothing is undefined.** Every operation has one result, or stops the program. [The list](/reference/undefined/) goes through each case in the C and C++ standards.
 
-**Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. Safe C functions cannot start threads, so threads that guarded code starts remain that code's business.
+**Safe C++ has no data races,** but for [one hole in today's compiler](/guides/safe-cxx/threads/#a-pool), in classes that keep callables. <!-- since 0.26.0 -->The same goes for [threads that Safe C starts](/guides/safe-c/threads/), where a few cases are checked when the program runs. <!-- /since -->What guarded code does with threads remains that code's business.
 
 Compared with guarded code, that closes the gaps above about stray pointers, walking between fields, returned locals and hidden pointers. Four things remain:
 
@@ -84,7 +84,7 @@ Compared with guarded code, that closes the gaps above about stray pointers, wal
 - one that is kept in memory reads its own old block, cleared. The block is not reused while the pointer is there;
 - one in a local variable, or in a member of an object that is itself a local, may read another object, always of the same type.
 
-Two threads that free the same block at the same moment can also cause this. Safe C++ rejects such a program, and Safe C cannot start threads, but guarded code can.
+Two threads that free the same block at the same moment can also cause this. Safe C and Safe C++ reject such a program, but guarded code can do it.
 
 One mistake rests on the rules alone: a reference into storage that changes type, such as what a `std::variant` holds, used after the change. The rules reject it wherever they can see it.
 

@@ -29,10 +29,19 @@
 
 #include "GuardPassImpl.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
+
+#include <cstdlib>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace weavec::frontend::guard {
 
@@ -92,13 +101,21 @@ void readTypedFields(ModuleContext &module, llvm::Module &ir) {
     const auto values = annotationArguments(*call);
     if (isSafe(module, *call->getFunction())) {
       TypedField &field = module.typedState.fields[address];
-      if (annotationName(*call) == FieldAnnotation && values.size() == 6) {
+      if (annotationName(*call) == FieldAnnotation &&
+          values.size() == FieldAnnotationValues) {
         field.field = {.kind = static_cast<FieldBounds::Kind>(values[0]),
                        .elementSize = values[1],
                        .countOffset = values[2],
                        .countWidth = values[3],
                        .flags = static_cast<std::uint64_t>(values[4]),
-                       .pointee = values[5]};
+                       .pointee = values[5],
+                       .step = values[6]};
+        // Amendment 75 of RFC 0056: the unit's code says what it is.
+        const auto &stepped = module.options.safe->steppedIndexes;
+        if (field.field.step > 0 &&
+            static_cast<std::size_t>(field.field.step) <= stepped.size() &&
+            stepped[static_cast<std::size_t>(field.field.step) - 1])
+          field.field.flags |= FieldBounds::Position;
         // A pointee the field's struct could not size: the unit's end did.
         const auto &later = module.options.safe->pointeeSizes;
         if (field.field.pointee > 0 &&
@@ -160,7 +177,21 @@ void typedFieldsOf(const ModuleContext &module, const llvm::Value *address,
         work.push_back(next);
     };
     if (const auto *gep = llvm::dyn_cast<llvm::GEPOperator>(value)) {
-      const auto array = fields.find(gep->getPointerOperand());
+      // (An array of pointers that decays is indexed through its first one,
+      // and through the mark that says how many there are.)
+      const llvm::Value *base = gep->getPointerOperand();
+      while (gep->getSourceElementType()->isPointerTy() &&
+             !fields.contains(base)) {
+        if (const auto *decay = llvm::dyn_cast<llvm::GEPOperator>(base);
+            decay != nullptr && decay->hasAllZeroIndices())
+          base = decay->getPointerOperand();
+        else if (const auto *object = llvm::dyn_cast<llvm::CallInst>(base);
+                 object != nullptr && checkedObject(*object))
+          base = object->getArgOperand(0);
+        else
+          break;
+      }
+      const auto array = fields.find(base);
       if (array != fields.end() && !array->second.count &&
           (array->second.field.flags & FieldBounds::Array) != 0) {
         found.push_back(&array->second);
@@ -236,6 +267,16 @@ static bool keepsPair(const llvm::Instruction &instruction,
     if (ModuleContext::markerOf(*call).has_value() ||
         ModuleContext::isScope(*call))
       return true;
+    // (The checker's questions, which change nothing: another element of the
+    // initializer that is converted, or is a global that threads use.)
+    if (const llvm::Function *callee = call->getCalledFunction();
+        callee != nullptr &&
+        (callee->getName() == AloneMarker ||
+         callee->getName() == ArrivalMarker ||
+         callee->getName() == CastMarker ||
+         // (RFC 0058: what the second store keeps is marked before it.)
+         callee->getName().starts_with("__weavec.mark")))
+      return true;
     const auto *intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call);
     return intrinsic != nullptr && (intrinsic->isDebugOrPseudoInst() ||
                                     intrinsic->isLifetimeStartOrEnd() ||
@@ -255,15 +296,31 @@ static bool keepsPair(const llvm::Instruction &instruction,
 /// The store that pairs with `first` (§6): of the other field of its pair,
 /// to the same struct, after it with nothing between that reads either
 /// field or calls a function, through branches whose other side traps.
-/// Whether `a` and `b` are the same struct's address: one value, or loads
-/// of one place (`s->strm` read for each statement of a pair).
+/// Whether `a` and `b` are the same struct's address: one value, loads of one
+/// place (`s->strm` read for each statement of a pair), or the same element
+/// of the same array (`frames[i]`), whose index is computed for each.
 static bool sameStruct(const llvm::Value *a, const llvm::Value *b,
                        const llvm::DataLayout &layout, unsigned depth) {
   if (a == b)
     return true;
+  if (depth > 6 || a->getType() != b->getType())
+    return false;
+  if (const auto *one = llvm::dyn_cast<llvm::Instruction>(a);
+      one != nullptr &&
+      llvm::isa<llvm::GetElementPtrInst, llvm::CastInst, llvm::BinaryOperator>(
+          one)) {
+    const auto *other = llvm::dyn_cast<llvm::Instruction>(b);
+    return other != nullptr && one->isSameOperationAs(other) &&
+           llvm::all_of(llvm::zip(one->operands(), other->operands()),
+                        [&](const auto &both) {
+                          return sameStruct(std::get<0>(both).get(),
+                                            std::get<1>(both).get(), layout,
+                                            depth + 1);
+                        });
+  }
   const auto *x = llvm::dyn_cast<llvm::LoadInst>(a);
   const auto *y = llvm::dyn_cast<llvm::LoadInst>(b);
-  if (x == nullptr || y == nullptr || depth > 4 || x->getType() != y->getType())
+  if (x == nullptr || y == nullptr || x->isVolatile() || y->isVolatile())
     return false;
   llvm::APInt left(64, 0);
   llvm::APInt right(64, 0);
@@ -274,6 +331,23 @@ static bool sameStruct(const llvm::Value *a, const llvm::Value *b,
       y->getPointerOperand()->stripAndAccumulateConstantOffsets(
           layout, right, /*AllowNonInbounds=*/true);
   return left == right && sameStruct(from, to, layout, depth + 1);
+}
+
+/// Whether the address `base` was computed from what `place` holds: a store
+/// there changes which struct the same expression names.
+static bool readFrom(const llvm::Value *base, const llvm::Value *place,
+                     unsigned depth = 0) {
+  const auto *instruction = llvm::dyn_cast<llvm::Instruction>(base);
+  if (instruction == nullptr || depth > 6)
+    return false;
+  if (const auto *load = llvm::dyn_cast<llvm::LoadInst>(instruction))
+    return load->getPointerOperand() == place ||
+           readFrom(load->getPointerOperand(), place, depth + 1);
+  return llvm::isa<llvm::GetElementPtrInst, llvm::CastInst,
+                   llvm::BinaryOperator>(instruction) &&
+         llvm::any_of(instruction->operands(), [&](const llvm::Use &operand) {
+           return readFrom(operand.get(), place, depth + 1);
+         });
 }
 
 /// Where both arms of a branch meet (an `if` or a `?:`), and the arms
@@ -337,9 +411,7 @@ pairOf(const ModuleContext &module, llvm::StoreInst &first,
       // address was read, ends the search.
       if ((same &&
            (other.getSExtValue() == at || other.getSExtValue() == want)) ||
-          (llvm::isa<llvm::LoadInst>(base) &&
-           store->getPointerOperand() ==
-               llvm::cast<llvm::LoadInst>(base)->getPointerOperand()))
+          readFrom(base, store->getPointerOperand()))
         return nullptr;
       next = next->getNextNode();
       continue;
@@ -435,6 +507,126 @@ static void zeroPointerLocals(const ModuleContext &module,
   }
 }
 
+bool TypedState::isPaired(const llvm::StoreInst &store,
+                          const TypedField &field) const {
+  if (!field.count)
+    return pairs.contains(&store);
+  const auto found = covers.find(&store);
+  return found != covers.end() && !field.counts.empty() &&
+         llvm::all_of(field.counts, [&](const CountBounds &count) {
+           return llvm::is_contained(found->second, count.pointerOffset);
+         });
+}
+
+/// §6: an object that an expression makes (a compound literal) is not zeroed as
+/// a local is. Where a pointer and its count are not stored as a pair (a call
+/// between them), the first of the two is checked against what the memory held,
+/// so it is zeroed before the first use, which starts the expression.
+static void zeroMade(const ModuleContext &module, llvm::Function &function,
+                     llvm::ArrayRef<llvm::StoreInst *> stores) {
+  llvm::SmallPtrSet<llvm::AllocaInst *, 8> made;
+  for (llvm::StoreInst *store : stores) {
+    const TypedField *field = typedFieldOf(module, store->getPointerOperand());
+    if (field == nullptr || module.typedState.isPaired(*store, *field))
+      continue;
+    auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(
+        llvm::getUnderlyingObject(store->getPointerOperand()));
+    if (alloca != nullptr && alloca->isStaticAlloca() &&
+        holdsPointer(alloca->getAllocatedType()))
+      made.insert(alloca);
+  }
+  if (made.empty())
+    return;
+  // (The blocks are in the order of the source.)
+  std::vector<std::pair<llvm::AllocaInst *, llvm::Instruction *>> firsts;
+  for (llvm::Instruction &instruction : llvm::instructions(function)) {
+    if (made.empty())
+      break;
+    if (const auto *intrinsic =
+            llvm::dyn_cast<llvm::IntrinsicInst>(&instruction);
+        intrinsic != nullptr && (intrinsic->isDebugOrPseudoInst() ||
+                                 intrinsic->isLifetimeStartOrEnd() ||
+                                 intrinsic->isAssumeLikeIntrinsic()))
+      continue;
+    for (llvm::Value *operand : instruction.operands())
+      if (auto *alloca = llvm::dyn_cast<llvm::AllocaInst>(operand);
+          alloca != nullptr && made.erase(alloca))
+        firsts.emplace_back(alloca, &instruction);
+  }
+  for (const auto &[alloca, first] : firsts) {
+    // (Clang's zero initialization, or a copy of all of it.)
+    if (const auto *fill = llvm::dyn_cast<llvm::MemIntrinsic>(first);
+        fill != nullptr && fill->getRawDest() == alloca)
+      continue;
+    const auto size = alloca->getAllocationSize(module.layout);
+    if (!size.has_value() || llvm::isa<llvm::PHINode>(first))
+      continue;
+    llvm::IRBuilder<> builder(first);
+    builder.CreateMemSet(alloca, llvm::ConstantInt::get(module.i8, 0),
+                         size->getFixedValue(), alloca->getAlign());
+  }
+}
+
+/// Whether `function` is a constructor.
+static bool isConstructor(const llvm::Function &function) {
+  llvm::ItaniumPartialDemangler name;
+  // (`.weavec.safe`, `.weavec.t`)
+  const std::string symbol = function.getName().split('.').first.str();
+  if (name.partialDemangle(symbol.c_str()) || !name.isCtorOrDtor())
+    return false;
+  std::size_t size = 0;
+  char *base = name.getFunctionBaseName(nullptr, &size);
+  const bool made = base != nullptr && base[0] != '~';
+  std::free(base); // NOLINT(cppcoreguidelines-no-malloc): the demangler's
+  return made;
+}
+
+/// Amendment 49: the same for the object that a constructor makes, or that a
+/// function returns in the memory its caller gives it: nobody has written there
+/// yet. The pointers and the counts that the function stores by themselves are
+/// zeroed where it starts.
+static void zeroGiven(const ModuleContext &module, llvm::Function &function,
+                      llvm::ArrayRef<llvm::StoreInst *> stores) {
+  if (function.arg_empty())
+    return;
+  const auto *given = function.getArg(0);
+  if (!given->hasStructRetAttr() && !isConstructor(function))
+    return;
+  std::set<std::pair<std::int64_t, std::int64_t>> members;
+  for (llvm::StoreInst *store : stores) {
+    const TypedField *field = typedFieldOf(module, store->getPointerOperand());
+    if (field == nullptr || module.typedState.isPaired(*store, *field))
+      continue;
+    llvm::APInt offset(64, 0);
+    if (store->getPointerOperand()->stripAndAccumulateConstantOffsets(
+            module.layout, offset, /*AllowNonInbounds=*/true) != given)
+      continue;
+    const std::int64_t at = offset.getSExtValue();
+    const auto pointer =
+        static_cast<std::int64_t>(module.layout.getPointerSize());
+    members.emplace(at,
+                    static_cast<std::int64_t>(module.layout.getTypeStoreSize(
+                        store->getValueOperand()->getType())));
+    if (field->count)
+      for (const CountBounds &count : field->counts)
+        members.emplace(at + count.pointerOffset, pointer);
+    else if (field->field.kind == FieldBounds::Kind::Counted &&
+             field->field.countWidth != 0)
+      members.emplace(at + field->field.countOffset, field->field.countWidth);
+  }
+  if (members.empty())
+    return;
+  llvm::BasicBlock::iterator start =
+      function.getEntryBlock().getFirstNonPHIOrDbgOrAlloca();
+  llvm::IRBuilder<> builder(&function.getEntryBlock(), start);
+  for (const auto &[at, width] : members)
+    builder.CreateMemSet(
+        builder.CreatePtrAdd(function.getArg(0),
+                             llvm::ConstantInt::getSigned(module.i64, at)),
+        llvm::ConstantInt::get(module.i8, 0), static_cast<std::uint64_t>(width),
+        llvm::Align(1));
+}
+
 void prepareTyped(ModuleContext &module, llvm::Function &function) {
   TypedState &state = module.typedState;
   zeroPointerLocals(module, function);
@@ -467,19 +659,21 @@ void prepareTyped(ModuleContext &module, llvm::Function &function) {
       if (llvm::StoreInst *other =
               pairOf(module, *store, field->field.countOffset, true)) {
         state.pairs[store] = other;
-        state.pairs[other] = store;
-        state.seconds.insert(other);
+        state.covers[other].push_back(-field->field.countOffset);
         continue;
       }
-    } else if (field->count && field->counts.size() == 1) {
-      llvm::SmallVector<llvm::LoadInst *, 2> between;
-      if (llvm::StoreInst *other =
-              pairOf(module, *store, field->counts.front().pointerOffset, false,
-                     &between)) {
-        state.pairs[store] = other;
+    } else if (field->count) {
+      for (const CountBounds &count : field->counts) {
+        if (llvm::is_contained(state.covers[store], count.pointerOffset))
+          continue;
+        llvm::SmallVector<llvm::LoadInst *, 2> between;
+        llvm::StoreInst *other =
+            pairOf(module, *store, count.pointerOffset, false, &between);
+        if (other == nullptr || state.pairs.contains(other))
+          continue;
         state.pairs[other] = store;
         state.seconds.insert(other);
-        const CountBounds &count = field->counts.front();
+        state.covers[store].push_back(count.pointerOffset);
         if (!between.empty())
           if (llvm::Value *old = readCount(
                   module, store, store->getPointerOperand(), 0,
@@ -488,13 +682,14 @@ void prepareTyped(ModuleContext &module, llvm::Function &function) {
                   (count.flags & FieldBounds::CountSigned) != 0))
             for (llvm::LoadInst *load : between)
               state.countAt[load] = old;
-        continue;
       }
     }
   }
+  zeroMade(module, function, stores);
+  zeroGiven(module, function, stores);
   for (llvm::StoreInst *store : stores) {
     const TypedField *field = typedFieldOf(module, store->getPointerOperand());
-    if (field == nullptr || state.pairs.contains(store))
+    if (field == nullptr || state.isPaired(*store, *field))
       continue;
     if (!field->count && field->field.kind == FieldBounds::Kind::Counted) {
       // A pointer stored alone: against the current count.

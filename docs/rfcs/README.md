@@ -109,5 +109,22 @@ decision is a new RFC that supersedes the relevant section.
 | [0056](0056-bounds-without-declarations.md) | Bounds without declarations | Accepted |
 | [0057](0057-foreign-code-by-contract.md) | Foreign code by contract | Accepted |
 | [0058](0058-no-reuse-while-referenced.md) | No reuse while referenced | Accepted |
+| [0059](0059-check-the-project.md) | Check the project | Accepted |
+| [0060](0060-shared-state-in-one-thread.md) | Shared state in one thread | Accepted |
+| [0061](0061-owners-from-uses.md) | Owners from uses | Accepted |
+| [0062](0062-changes-no-rule-follows.md) | Changes no rule follows | Accepted |
+| [0063](0063-owners-by-the-result.md) | Owners by the result | Accepted |
+| [0064](0064-blocks-with-several-owners.md) | Blocks with several owners | Accepted |
+| [0065](0065-leaks-at-exit.md) | Leaks at exit | Accepted |
+| [0066](0066-what-a-call-preserves.md) | What a call preserves, and an arena | Accepted |
+| [0067](0067-threads-in-safe-c.md) | Threads in safe C | Accepted |
+| [0068](0068-references-to-aliased-objects.md) | References to aliased objects | Accepted |
+| [0069](0069-kept-by-another-parameter.md) | Kept by another parameter | Accepted |
+| [0070](0070-blocks-that-borrow.md) | Blocks that borrow | Accepted |
+| [0071](0071-indexes-that-are-always-outside.md) | Indexes that are always outside | Accepted |
+| [0072](0072-elements-that-are-borrowed.md) | Elements that are borrowed | Accepted |
+| [0073](0073-coroutines.md) | Coroutines | Accepted |
+| [0074](0074-iterators-that-may-be-the-end.md) | Iterators that may be the end | Accepted |
+| [0075](0075-loops-in-several-threads.md) | Loops in several threads | Accepted |
 
 The [roadmap](../roadmap.md) links each milestone to the RFCs that define it.

@@ -17,6 +17,9 @@ test/
                  -fweavec-* flags, fortification, ASan's macros, the
                  runtime's link line and its fallbacks, one runtime per
                  process)
+  Convert/       programs in plain C, with no annotation, that `weavec fix`
+                 alone must make safe and that must run as before
+                 (`%convert`, convert.py; RFC 0061)
   Inputs/        shared headers/fixtures (not run as tests)
   cases/         the case tree (detection programs, determinism cases,
                  soundness probes, semantics), run by scripts/run-cases.py
