@@ -375,6 +375,18 @@ its structs that they lead to any type.
     `int`, which is in most blocks. The transfer went from 6.46 million releases
     that a caller might see to 10, and from 344 to 446 MB/s. Tests
     `test/Guards/changes-given.c`, `changes-kinds.c`.
+11. **The place of a call's argument, after the call (§5).** `revoke(acl,
+    acl->roles[acl->n - 1]->name);` lends a member that owns to a function which
+    takes that element out of the table. The mark that could empty the member
+    after the call names the place a second time, and with `n` changed that was
+    another element, or, for the last one, none: the program, which is right,
+    was stopped with `pointer-out-of-bounds`. Where nothing has to be emptied,
+    what computes the place again is taken out, with the marks and the
+    annotations on the way, and before anything reads it (`dropEmptied` in
+    `lib/Frontend/GuardChanges.cpp`); it was meant to be before, and the
+    annotation of each member that owns kept it. Where a place is emptied, the
+    rules know it by a name that the call leaves: an element of a table that is
+    given up is an error (`owner-slot`). Test `test/Guards/place-after-call.c`.
 
 ## Gates
 

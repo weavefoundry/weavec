@@ -2488,8 +2488,74 @@ void TypeMarks::startsList(clang::BinaryOperator &assign) {
   before(assign, *call(StartsMarker, address, index, at));
 }
 
-void TypeMarks::unlinks(clang::BinaryOperator &assign,
-                        clang::MemberExpr &link) {
+clang::Expr *TypeMarks::linkAgain(const clang::MemberExpr &link) {
+  // (`r->next`, or `r->in.next`.)
+  llvm::SmallVector<const clang::MemberExpr *, 2> steps{&link};
+  while (!steps.back()->isArrow()) {
+    const auto *of = llvm::dyn_cast<clang::MemberExpr>(
+        steps.back()->getBase()->IgnoreParens());
+    if (of == nullptr)
+      return nullptr;
+    steps.push_back(of);
+  }
+  // (Marks may stand around `r` by now.)
+  const clang::Expr *base = steps.back()->getBase()->IgnoreParenImpCasts();
+  while (const auto *mark = llvm::dyn_cast<clang::CallExpr>(base)) {
+    if (llvm::none_of(markers, [&](const auto &marker) {
+          return marker.getValue() == mark->getDirectCallee();
+        }))
+      return nullptr;
+    base = mark->getArg(0)->IgnoreParenImpCasts();
+  }
+  const auto *node = llvm::dyn_cast<clang::DeclRefExpr>(base);
+  if (node == nullptr)
+    return nullptr;
+  const clang::SourceLocation at = link.getExprLoc();
+  auto *named = clang::DeclRefExpr::Create(
+      ast, clang::NestedNameSpecifierLoc(), {},
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      const_cast<clang::ValueDecl *>(node->getDecl()), false, at,
+      node->getType(), clang::VK_LValue);
+  rewritten.insert(named);
+  clang::Expr *made = loaded(*named);
+  for (const clang::MemberExpr *step : llvm::reverse(steps)) {
+    made = clang::MemberExpr::CreateImplicit(
+        ast, made, step->isArrow(), step->getMemberDecl(), step->getType(),
+        clang::VK_LValue, clang::OK_Ordinary);
+    rewritten.insert(made);
+  }
+  return loaded(*made);
+}
+
+clang::Expr *TypeMarks::loaded(clang::Expr &place) {
+  auto *value = clang::ImplicitCastExpr::Create(
+      ast, place.getType().getUnqualifiedType(), clang::CK_LValueToRValue,
+      &place, nullptr, clang::VK_PRValue, clang::FPOptionsOverride());
+  rewritten.insert(value);
+  return value;
+}
+
+clang::Expr *TypeMarks::orThere(clang::Expr &node, clang::Expr &link,
+                                clang::Expr &place) {
+  const clang::SourceLocation at = node.getExprLoc();
+  const clang::QualType type = node.getType();
+  auto *there = clang::BinaryOperator::Create(
+      ast, &link, loaded(place), clang::BO_EQ, ast.IntTy, clang::VK_PRValue,
+      clang::OK_Ordinary, at, clang::FPOptionsOverride());
+  auto *other = new (ast)
+      clang::ConditionalOperator(there, at, loaded(place), at, &node, type,
+                                 clang::VK_PRValue, clang::OK_Ordinary);
+  auto *either = new (ast) clang::ConditionalOperator(
+      &node, at, &node, at, other, type, clang::VK_PRValue, clang::OK_Ordinary);
+  for (const clang::Expr *made : {static_cast<const clang::Expr *>(there),
+                                  static_cast<const clang::Expr *>(other),
+                                  static_cast<const clang::Expr *>(either)})
+    rewritten.insert(made);
+  return either;
+}
+
+void TypeMarks::unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link,
+                        const clang::MemberExpr *instead) {
   if (assign.getLHS()->HasSideEffects(ast) ||
       !unlinked.try_emplace(&assign, unit.unlinked.size()).second)
     return;
@@ -2517,8 +2583,12 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign,
     auto *value = clang::ImplicitCastExpr::Create(
         ast, node->getType(), clang::CK_LValueToRValue, named, nullptr,
         clang::VK_PRValue, clang::FPOptionsOverride());
+    clang::Expr *taken = value;
+    // (`old ? old : r->next == *at ? *at : old`)
+    if (clang::Expr *other = instead == nullptr ? nullptr : linkAgain(*instead))
+      taken = orThere(*value, *other, *assign.getLHS());
     clang::Expr *compared =
-        call(UnlinksMarker, value, index, at, assign.getLHS());
+        call(UnlinksMarker, taken, index, at, assign.getLHS());
     for (const clang::Expr *made : {static_cast<const clang::Expr *>(named),
                                     static_cast<const clang::Expr *>(value)})
       rewritten.insert(made);
@@ -3056,7 +3126,7 @@ public:
         // whether `rest` was there, ownership knows.)
         const bool either = replaced.before(*op).link != nullptr;
         if (link != nullptr)
-          marks.unlinks(*op, *link);
+          marks.unlinks(*op, *link, replaced.perhapsPut(*op));
         if ((link == nullptr || either) && replaced.startsList(*op))
           marks.startsList(*op);
       }

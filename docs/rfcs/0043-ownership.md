@@ -3873,6 +3873,103 @@ conversion agents reported (S7). They override the body.
      between the two names the array or leaves the turn, and nothing that is
      called changes an owner (`clearedAtEnd`). The array may stay then. Test
      `test/Safe/ownership-cleared-after.c`.
+320. **A subtree that a function took out (§5).** `p = find(t, 1); b = find(t,
+     2); c = detach(p); … b->k … free_tree(c);`: `detach` returns an owner that
+     it took out of the tree, so `b`, which was found before, points into what
+     `t` has or into what `c` has. It was `stale-borrow` at its next use. If the
+     function releases nothing, changes no owner but below what it is given and
+     takes no block over, `b` goes on from both once the result is stored, and
+     the release of either ends it (`besideMade`, `followMade`). Where the
+     result is not stored, `free_tree(detach(p));`, it ended. The same holds
+     where the function itself cuts the subtree off, `d = c->left; c->left =
+     NULL;`, and knows only that `b` is somewhere below `t`: amendment 237
+     followed what it knew to be in the block. A call that is given both,
+     `attach(b, c)`, is still an error, as `b` may be in `c`, which would then
+     own itself; its note says to find `b` again after the subtree was taken
+     out, where it is not in it any more. So is `b->left = c;`, which would
+     leave a block that only it owns (`owner-leak`, `checkBelowItself`; it was
+     `stale-borrow`). Of two readings that leave one error each, the one that
+     does not say `owner-moved` of a local is reported (`betterCloser`, as
+     amendment 123 has it). Test `test/Safe/ownership-subtree-taken-out.c`.
+321. **A node that is put in the place of another, or of none.** `if (*at &&
+     (*at)->seq == seq) { struct seg *old = *at; s->next = old->next; *at = s;
+     free(old); } else { s->next = *at; *at = s; }` is how a sorted list
+     replaces or inserts. Amendment 120 recognized `s->next = old->next;` and
+     then every `P = s` of the function as the store that takes `old` out of
+     `P`, also the one in the other branch, where the program then compared a
+     local that was not in scope with `*at` and stopped. Now a store and the
+     assignment that passes the link on belong together only if some run has
+     both: not where they stand in the two branches of an `if`, or one of them
+     in a branch that returns and the other after it. Where the store also runs
+     without the other (`struct seg *old = NULL; if (found) { old = *at; s->next
+     = old->next; } else s->next = *at; *at = s; free(old);`), the comparison
+     allows both: `old` is what `*at` has, or `old` is null and `s->next` is
+     what `*at` has. And no comparison names a local outside its scope: a store
+     there takes nothing out. An assignment to the link of another node
+     (`prev->next = s;`) reads nothing of the released node's link, and does not
+     keep it from being cleared (amendment 177). Tests
+     `ownership-insert-or-replace.c`, `test/Guards/insert-or-replace.c`.
+322. **A node released before its place is assigned.** `struct seg *old = *at;
+     s->next = old->next; free(old);` in the branch that replaces, and one `*at
+     = s;` after both branches, was `owner-slot`, as nothing said that
+     `old->next` and `s->next` are not `*at` itself. `old->next`, where `old` is
+     given nothing but what `*at` had, is in the block that was moved, and not
+     the place that has it; and `s->next` is written there, not read. In return,
+     a local that only takes its block late (amendment 47) does so through a
+     place that the rules cannot name only if the place is assigned next:
+     `free(old); s->len = f->held->len;`, where `at` may be `&f->held`, was
+     accepted. Test `ownership-insert-or-replace.c`.
+323. **Nodes that leave a list ahead of a cursor.** `for (cur = head; (next =
+     cur->next);)` with `cur->next = next->next; take(next);` changes a link of
+     `cur`, or of the node after it. The local `prev`, the node before `cur`, is
+     not behind such a link by any name: what is known of `prev` and `cur`
+     (amendment 131) stays, where it was dropped. So two trees of a binomial
+     heap can be merged while its list of roots is walked. And a local that is
+     given another value, when what it pointed to is not one of the places that
+     are followed, leaves nothing behind in what is known of the others.
+324. **What is outside of a block that goes.** `next = cur->next;`, where `next`
+     takes the block: `cur`, what is above `cur`, and the place that leads there
+     are not in that block. This is kept for the local. When its block is given
+     to a function or a place, what is known of two locals of which one may be
+     in the block is forgotten, as before (the function may have put other nodes
+     below it); what is known of two that are outside stays, because neither
+     moved. So `prev->key` may be read after a loop that gave nodes behind
+     `prev` away. Two locals that start as one parameter (`prev = list; cur =
+     list;`) are at one block, too.
+325. **Stores through a cursor, where they ran.** What a function leaves in an
+     owner by its result (amendment 37) is not known where the owner's address
+     went into a local that the function stores through (amendment 250). That
+     holds only at a `return` that such a store may come before: after `if
+     (total < n) return -1;` at the start of a function that then appends at the
+     end of a list, the list is as it was, and the caller may release the object
+     when the function fails.
+326. **Functions that return their argument.** `add(page, add(element("h1"),
+     text("x")))` builds a tree by nested calls: `add` ends with `return
+     parent;`. The value of such a call is that argument, as `strcpy`'s is (the
+     clause `resultIsArgument` of the library's table): a block that the
+     argument just made is still to be given on or kept, and what the call
+     returns for a local that owns is a borrow of it. It holds in C for a
+     function whose body the file has, each `return` of which returns the same
+     parameter, which is no owner and has the type that the function returns.
+     The function neither assigns the parameter nor takes its address, keeps it
+     nowhere, gives it only to functions that do the same, and counts no owner
+     of it. The argument is a local that owns its block and whose address nobody
+     has, the address of a variable, or a call that gives a block. Of a pointer
+     that was found in something, `s = detach(list, s);`, the function may have
+     taken the block out: its declaration says so. `weavec fix` reads such calls
+     in the same way: it makes neither the parameter nor the result of `add` an
+     owner.
+327. **Until this node.** `while (vm->dict != w) { top = vm->dict; vm->dict =
+     top->prev; word_free(top); }` takes nodes out of a list until a certain one
+     is the first. `w` was found in what `vm->dict` owns. Where a comparison
+     says that the block of a place (or a local that borrows it until the place
+     is assigned) is another than the one `w` points to, `w` is in a block that
+     an owner there holds (amendment 219), or null. When the link `top->prev` is
+     then given to the place, `w` went along, if no other owner in the node
+     leads to a struct of its type, and no larger struct of the program begins
+     with it. So `w` is still in the list when `top` is released. A second node
+     that is released needs a second comparison. An array's block has no such
+     fact: `w` may be another element of it.
 
 ## Measured gates
 

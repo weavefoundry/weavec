@@ -391,6 +391,9 @@ struct FixPlanner::Impl {
   llvm::DenseMap<const clang::FunctionDecl *, std::unique_ptr<clang::ParentMap>>
       parentMaps;
   /// A constructor's initializers, by their expression.
+  /// The arguments that calls have the value of (RFC 0043 amendment 326).
+  mutable llvm::DenseMap<const clang::CallExpr *, const clang::Expr *>
+      handedBack;
   llvm::DenseMap<const clang::Expr *, const clang::CXXCtorInitializer *>
       initializers;
 
@@ -1893,12 +1896,9 @@ struct FixPlanner::Impl {
     return nullptr;
   }
 
-  /// RFC 0061 §2: what the functions that a declaration points to take over or
-  /// return is said where their type is written: in the declaration, or in a
-  /// typedef.
-  std::vector<Planned> ownedSignature(const Want &want,
-                                      std::vector<std::string> &subjects) {
-    const clang::Decl *target = want.declaration;
+  /// Where the type of the functions that a declaration points to is written:
+  /// in the declaration, or in a typedef. Null if it is not.
+  static const clang::Decl *signatureTarget(const clang::Decl *target) {
     for (unsigned depth = 0; target != nullptr && depth < 8; ++depth) {
       clang::TypeLoc type;
       if (const auto *alias = llvm::dyn_cast<clang::TypedefNameDecl>(target);
@@ -1917,6 +1917,15 @@ struct FixPlanner::Impl {
         break;
       target = alias;
     }
+    return target;
+  }
+
+  /// RFC 0061 §2: what the functions that a declaration points to take over or
+  /// return is said where their type is written: in the declaration, or in a
+  /// typedef.
+  std::vector<Planned> ownedSignature(const Want &want,
+                                      std::vector<std::string> &subjects) {
+    const clang::Decl *target = signatureTarget(want.declaration);
     std::vector<Planned> planned;
     if (target == nullptr || isLibrary(*pattern(target)))
       return planned;
@@ -1933,8 +1942,17 @@ struct FixPlanner::Impl {
         why = "a function it is given returns a pointer into it";
       else if (within || want.annotation == "escapes")
         why = "a function it is given keeps it";
-      if (auto each = plan(target, said, "likely", said.str(), why))
+      // (Amendment 90: once each function that it is given is known to.)
+      const bool rests = !want.rests.empty();
+      if (auto each = plan(target, said, rests ? "choice" : "likely",
+                           said.str(), rests ? "" : why)) {
+        if (rests) {
+          each->what = declares(each->what) + want.description;
+          each->fix.text = each->what;
+          each->fix.rests = want.rests;
+        }
         planned.push_back(std::move(*each));
+      }
       return planned;
     }
     // (RFC 0063 §5: `realloc` leaves the block where it fails.)
@@ -3218,6 +3236,9 @@ struct FixPlanner::Impl {
     /// Every block is put there where it is made, and is taken out of there
     /// where it is released.
     bool registered = false;
+    /// A function that returns no block stores one there that it got from a
+    /// call.
+    bool filled = false;
     /// The functions that return the block they store here, those of them that
     /// got it from a call, and the places it was in before.
     DeclSet<const clang::FunctionDecl *> returned;
@@ -3835,6 +3856,12 @@ struct FixPlanner::Impl {
       });
       for (const Store &store : stores) {
         if (const clang::VarDecl *variable = variableOf(store.value);
+            variable != nullptr && !returned.contains(variable) &&
+            llvm::any_of(values[variable], [&](const clang::Expr *value) {
+              return givesOwner(value);
+            }))
+          all[store.to].filled = true;
+        if (const clang::VarDecl *variable = variableOf(store.value);
             variable != nullptr && returned.contains(variable)) {
           all[store.to].returned.insert(function->getCanonicalDecl());
           if (llvm::any_of(values[variable], [](const clang::Expr *value) {
@@ -3970,7 +3997,9 @@ struct FixPlanner::Impl {
         }
     }
     for (const clang::FunctionDecl *function : definitions) {
-      DeclMap<const clang::VarDecl *, DeclSet<Slot>> out;
+      // (One that is in two lists, `unlink(room, m); unlink(user, m);
+      // free(m);`, has a group for each, of which one owns it: amendment 91.)
+      DeclMap<const clang::VarDecl *, std::vector<DeclSet<Slot>>> out;
       DeclSet<const clang::VarDecl *> released;
       const auto takesOut = [&](const clang::FunctionDecl *callee,
                                 const auto &given) {
@@ -3980,9 +4009,20 @@ struct FixPlanner::Impl {
             if (const clang::VarDecl *variable = given(index);
                 variable != nullptr &&
                 llvm::any_of(places, [&](const Slot &place) {
-                  return !all[place].made.empty();
-                }))
-              out[variable].insert(places.begin(), places.end());
+                  return !all[place].made.empty() || all[place].filled;
+                })) {
+              std::vector<DeclSet<Slot>> &groups = out[variable];
+              const auto same =
+                  std::ranges::find_if(groups, [&](const DeclSet<Slot> &group) {
+                    return llvm::any_of(places, [&](const Slot &place) {
+                      return group.contains(place);
+                    });
+                  });
+              if (same == groups.end())
+                groups.emplace_back(places.begin(), places.end());
+              else
+                same->insert(places.begin(), places.end());
+            }
       };
       takesOut(function,
                [&](unsigned index) { return function->getParamDecl(index); });
@@ -4000,8 +4040,16 @@ struct FixPlanner::Impl {
                                               : nullptr;
           });
       });
-      for (const auto &[variable, places] : out)
+      for (const auto &[variable, groups] : out)
         if (released.contains(variable)) {
+          const auto chosen =
+              std::ranges::find_if(groups, [&](const DeclSet<Slot> &group) {
+                return llvm::any_of(group, [&](const Slot &place) {
+                  return all[place].registered;
+                });
+              });
+          const DeclSet<Slot> &places =
+              chosen == groups.end() ? groups.front() : *chosen;
           registered[variable] = places;
           for (const Slot &place : places)
             all[place].registered = true;
@@ -4345,7 +4393,7 @@ struct FixPlanner::Impl {
     } else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(e)) {
       add(member->getMemberDecl());
     } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(e)) {
-      if (const clang::Expr *given = resultArgument(*call)) {
+      if (const clang::Expr *given = resultOf(*call)) {
         owners(given, function, depth, found);
       } else if (const clang::FunctionDecl *callee = call->getDirectCallee();
                  callee != nullptr && !givesNull(*callee)) {
@@ -4370,6 +4418,11 @@ struct FixPlanner::Impl {
       }
       if (llvm::isa<clang::ParmVarDecl>(variable) ||
           !variable->hasLocalStorage() || variable->getType()->isArrayType()) {
+        add(variable);
+        return;
+      }
+      // (`m = membership(r, u); unlink(r, m); free(m);`: amendment 91.)
+      if (registeredIn({.declaration = variable, .depth = depth}) != nullptr) {
         add(variable);
         return;
       }
@@ -4615,6 +4668,41 @@ struct FixPlanner::Impl {
     return found;
   }
 
+  /// Whether the function that `call` calls counts an owner more of what its
+  /// result points to, by a count that nothing may say yet.
+  bool countsAnother(const clang::CallExpr &call) const {
+    const clang::FunctionDecl *callee = call.getDirectCallee();
+    callee = callee == nullptr ? nullptr : callee->getDefinition();
+    const clang::FieldDecl *count =
+        callee == nullptr ? nullptr : countOf(callee->getReturnType());
+    bool more = false;
+    if (count != nullptr)
+      forEachStatement(callee->getBody(), [&](const clang::Stmt *each) {
+        const auto step = countStep(*each, ast, /*declared=*/false);
+        more = more || (step && step->by > 0 && step->field == count);
+      });
+    return more;
+  }
+
+  /// The argument whose value `call` has, or null.
+  const clang::Expr *resultOf(const clang::CallExpr &call) const {
+    const auto [known, first] = handedBack.try_emplace(&call, nullptr);
+    if (!first)
+      return known->second;
+    const clang::Expr *given = resultArgument(call);
+    if (given == nullptr && !countsAnother(call)) {
+      given = returnedArgument(call);
+      // (Not `s = detach(list, s);`, of one that was found there.)
+      if (const clang::VarDecl *local =
+              given == nullptr ? nullptr : variableOf(given);
+          local != nullptr &&
+          (local->getInit() == nullptr || !givesOwner(local->getInit())))
+        given = nullptr;
+    }
+    handedBack[&call] = given;
+    return given;
+  }
+
   /// Whether `value` is a call that gives its caller a block.
   bool givesOwner(const clang::Expr *value) const {
     const auto *call =
@@ -4623,7 +4711,7 @@ struct FixPlanner::Impl {
         call == nullptr ? nullptr : call->getDirectCallee();
     if (callee == nullptr)
       return false;
-    if (const clang::Expr *given = resultArgument(*call))
+    if (const clang::Expr *given = resultOf(*call))
       return givesOwner(given);
     if (hasAnnotation(annotationsOf(callee->getReturnType(), ast),
                       OwnedAnnotation))
@@ -6433,6 +6521,13 @@ void FixPlanner::evidence(const std::vector<std::string> &wants,
 std::string FixPlanner::factOf(llvm::StringRef kind,
                                const clang::Decl &declaration) const {
   return kind.str() + " " + impl->key(&declaration);
+}
+
+std::string FixPlanner::givenFact(const clang::Decl &pointer,
+                                  unsigned parameter) const {
+  const clang::Decl *target = Impl::signatureTarget(&pointer);
+  return "given " + impl->key(target == nullptr ? &pointer : target) + "#" +
+         std::to_string(parameter);
 }
 
 void FixPlanner::report(std::string fact) {

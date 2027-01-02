@@ -95,7 +95,7 @@ void d5_a(Tree * WEAVEC_OWNED * root) {
 // expected-error@+1 {{'t->r->r' may still own its block when 't->r' is released [weavec-safe:owner-leak]}}
   free(t->r);
   free(t);
-// expected-error@+1 {{'pp' points into what '(*root)->r' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'pp' points into what 't->l' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   use(*pp);
 }
 char d6_a(Tree * WEAVEC_OWNED * root) {

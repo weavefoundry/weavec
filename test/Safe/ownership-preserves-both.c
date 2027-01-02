@@ -87,8 +87,8 @@ bool b4(struct nif *WEAVEC_PRESERVES a, const struct nif *b) {
 bool b5(struct nif *WEAVEC_PRESERVES a, struct nif *WEAVEC_PRESERVES b) {
   struct nif *x = a->next;
   a->next = NULL;
-// expected-error@+1 {{WEAVEC_PRESERVES says that a caller may give 'b5' as 'b' what 'a' owns, and then 'b' points into what 'a->next' owned before it was replaced [weavec-safe:owner-path]}}
   a->next = b->next;
+// expected-error@+1 {{WEAVEC_PRESERVES says that a caller may give 'b5' as 'b' what 'a' owns, and then 'x' may be stored in its own block, as 'b' may point into it [weavec-safe:owner-path]}}
   b->next = x;
   return true;
 }

@@ -26,7 +26,7 @@ int a1(struct items *v) {
     return 0;
   struct item *x = items_pop(v);
   item_free(x);
-// expected-error@+1 {{'p' was taken from 'v' before the call to 'items_pop', which may release or replace what 'v' owns [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'p' points into what 'x' owned before it was moved to 'item_free' [weavec-safe:stale-borrow]}}
   return p->count;
 }
 int a2(struct items *v) {
@@ -71,7 +71,7 @@ int b1(struct items *v) {
     return 0;
   struct item *x = pop2(v);
   item_free(x);
-// expected-error@+1 {{'p' was taken from 'v' before the call to 'pop2', which may release or replace what 'v' owns [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'p' points into what 'x' owned before it was moved to 'item_free' [weavec-safe:stale-borrow]}}
   return p->count;
 }
 int b2(struct items *v, struct items *o) {
@@ -81,7 +81,7 @@ int b2(struct items *v, struct items *o) {
   give(v, o);
   struct item *x = pop2(o);
   item_free(x);
-// expected-error@+1 {{'p' was taken from 'o' before the call to 'pop2', which may release or replace what 'o' owns [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'p' points into what 'x' owned before it was moved to 'item_free' [weavec-safe:stale-borrow]}}
   return p->count;
 }
 void c_a1(struct items *v) {

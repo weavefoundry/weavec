@@ -737,6 +737,11 @@ static int runCc1Job(llvm::ArrayRef<const char *> argv, const char *argv0) {
   if (weavec.enabled && weavec.checks != DriverOptions::Checks::None &&
       llvm::Triple(compiler->getTargetOpts().Triple).isAArch64())
     llvmArgs.insert(llvmArgs.begin(), "-aarch64-enable-ccmp=false");
+  // RFC 0051 amendment 31: where the optimizer proved that nothing goes on, a
+  // trap, as on Darwin: never the code of the next function.
+  if (weavec.enabled && weavec.checks != DriverOptions::Checks::None)
+    llvmArgs.insert(llvmArgs.begin(),
+                    {"-trap-unreachable", "-no-trap-after-noreturn"});
 
   if (!compiler->getFrontendOpts().LLVMArgs.empty()) {
     std::vector<const char *> args{"weavec-cc (LLVM option parsing)"};

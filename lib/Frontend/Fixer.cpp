@@ -432,9 +432,36 @@ struct Fixer {
              if (llvm::StringRef parameter = text;
                  parameter.consume_front("releases "))
                return !leftToCallers(parameter.str());
+             if (text.starts_with("given "))
+               return allGiven(fact);
              return (late || !text.starts_with("checked ")) &&
                     !unitOf(fact).empty();
            });
+  }
+  /// Amendment 90: whether each function that is given to the pointers of
+  /// `fact` is known to do what the fix says of them, and one is given.
+  bool allGiven(const std::string &fact) const {
+    std::set<std::string> seen = {fact};
+    std::vector<std::string> open = {fact};
+    bool any = false;
+    while (!open.empty()) {
+      const std::string from = std::move(open.back());
+      open.pop_back();
+      for (const auto &[key, unit] : units)
+        for (const RuleFix &each : unit.evidence) {
+          llvm::StringRef rest = each.fact;
+          if (each.level != "fact" || !rest.consume_front(from + " "))
+            continue;
+          if (!rest.starts_with("given ")) {
+            if (unitOf(rest.str()).empty())
+              return false;
+            any = true;
+          } else if (seen.insert(rest.str()).second) {
+            open.push_back(rest.str());
+          }
+        }
+    }
+    return any;
   }
   /// Amendment 69: whether `fix` takes out nothing but what the fixer wrote: a
   /// release, where a function was then found to release the block too. (A

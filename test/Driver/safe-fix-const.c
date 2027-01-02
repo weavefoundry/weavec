@@ -5,7 +5,7 @@
 // RUN: cd %t && env WEAVEC_CACHE_DIR=%t/cache %weavec fix f.c | FileCheck %s --check-prefix=FIX
 // RUN: FileCheck %s --input-file=%t/f.c
 // RUN: not %weavec_cc -fsyntax-only -fweavec-safe -ferror-limit=0 %t/f.c 2>&1 | FileCheck %s --check-prefix=LEFT
-// FIX: 5 errors before, 3 after
+// FIX: 5 errors before, 1 after
 #include <stdio.h>
 #include <stdlib.h>
 #include <weavec.h>
@@ -63,12 +63,13 @@ static int walk(struct entry *head, visit each) {
 }
 int total(struct entry *head) { return walk(head, add); }
 
-// One of these writes: 'const' is not for it.
-// CHECK: int (*change)(struct entry *e);
+// One of these writes: 'const' is not for it, but neither releases anything
+// (amendment 90).
+// CHECK: int (*change)(struct entry *WEAVEC_PRESERVES e);
 struct changes { int (*change)(struct entry *e); };
-// CHECK: static int same(struct entry *e) {
+// CHECK: static int same(struct entry *WEAVEC_PRESERVES e) {
 static int same(struct entry *e) { return e->n; }
-// CHECK: static int bump(struct entry *e) {
+// CHECK: static int bump(struct entry *WEAVEC_PRESERVES e) {
 static int bump(struct entry *e) { return ++e->n; }
 static const struct changes both[] = {{same}, {bump}};
 int change(struct entry *head, size_t i) {
@@ -76,11 +77,10 @@ int change(struct entry *head, size_t i) {
   if (i >= 2)
     return 0;
   int s = both[i].change(head);
-  // LEFT: error: 'n' was taken from 'head' before the call to 'both[i].change'
   return s + (n ? n[0] : 0);
 }
 // One gives a part of it to who may change it.
-// CHECK: int (*drop)(struct entry *e);
+// CHECK: int (*drop)(struct entry *WEAVEC_PRESERVES e);
 struct drops { int (*drop)(struct entry *e); };
 static int clear(struct entry *e) {
   char *at = e->name;
@@ -92,7 +92,6 @@ static const struct drops cleared = {clear};
 int drop(struct entry *head) {
   const char *n = head->name;
   int s = cleared.drop(head);
-  // LEFT: error: 'n' was taken from 'head' before the call to 'cleared.drop'
   return s + (n ? n[0] : 0);
 }
 // One is not in sight.
@@ -106,4 +105,4 @@ int far(struct entry *head) {
   // LEFT: error: 'n' was taken from 'head' before the call to 'other.far'
   return s + (n ? n[0] : 0);
 }
-// LEFT: 3 errors generated
+// LEFT: 1 error generated

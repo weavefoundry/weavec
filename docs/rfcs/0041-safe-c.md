@@ -1426,6 +1426,15 @@ They override the body.
     a fix is not written where it would need braces that the source lacks
     (`FixPlanner::leave`). Tests: `test/Safe/spellings.c`, `late-values.c`,
     `spellings-errors.c`, `test/Guards/spellings.c`.
+51. **A result that is chosen where it is returned (§4).** `return ready(n) &&
+    fill(out, n);` is a function that leaves a block in `*out` where it returns
+    true, and that was lost: the two ways meet before the `return`, and a
+    caller's `if (take(&s, n))` was told that the block leaks where the call
+    fails. The functions of a C file are read, and compiled, with `return a &&
+    f(b);` as `if (!a) return 0; return f(b);`, and so are `||` and `?:` with a
+    call in them (`returnApart` in `lib/Frontend/SafeSpelling.cpp`); each
+    conversion of the value stays. Tests `test/Safe/returned-conditions.c`,
+    `test/Guards/returned-conditions.c`.
 
 ## Measured gates
 

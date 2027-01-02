@@ -374,11 +374,21 @@ public:
   void compare(const clang::CallExpr &call, const clang::FieldDecl &link);
   void compare(const SafeUnit::EitherLink &either);
   /// The same for `l->head = n->next`, which takes `n` out of `l->head`.
-  void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link);
+  /// (`instead`: what the place had is there, where no `n` was taken out:
+  /// amendment 321.)
+  void unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link,
+               const clang::MemberExpr *instead);
   /// RFC 0043 amendment 281: `y->up == z`: whether `z->right` owns `y` then.
   void child(clang::BinaryOperator &equality, const Replacements::Child &child);
   /// `P = v`, as `P = (compared, v)`.
   void before(clang::BinaryOperator &assign, clang::Expr &compared);
+  /// Amendment 321: what `link`, `r->next`, holds, read once more; null where
+  /// its node is no variable.
+  clang::Expr *linkAgain(const clang::MemberExpr &link);
+  clang::Expr *loaded(clang::Expr &place);
+  /// `node ? node : link == place ? place : node`.
+  clang::Expr *orThere(clang::Expr &node, clang::Expr &link,
+                       clang::Expr &place);
   /// RFC 0043 amendment 136: marks each element of an array of owners that
   /// `value` reads to give it on; `taken`, that it is cleared.
   void takes(clang::Expr *value);

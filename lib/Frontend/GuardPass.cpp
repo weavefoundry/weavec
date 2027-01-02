@@ -1313,6 +1313,7 @@ llvm::PreservedAnalyses GuardInsertPass::run(llvm::Module &module,
     if (!function.isDeclaration())
       llvm::EliminateUnreachableBlocks(function);
   guard::ModuleContext context(module, options);
+  guard::dropEmptied(context, module);
   // RFC 0056 §2: the checker's arrival marks, before anything replaces the
   // values they name.
   guard::readArrivals(context, module);

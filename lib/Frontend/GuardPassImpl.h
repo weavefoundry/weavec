@@ -790,6 +790,11 @@ inline constexpr llvm::StringLiteral PopName = "__weavec_rt_frame_pop";
 void expandRecords(ModuleContext &module, llvm::Function &function);
 /// Makes what the checker's `__weavec.change` marks stand for.
 void expandChanges(ModuleContext &module, llvm::Module &ir);
+
+/// RFC 0062 amendment 11: takes out each mark of a place that is not emptied
+/// after all, and what computes the place again, before anything reads it: the
+/// call before may have changed what the place is named by.
+void dropEmptied(const ModuleContext &module, const llvm::Module &ir);
 /// Amendment 2: at the peephole points, before the function is inlined
 /// into the program, a library function's scope on the library code
 /// inlined into it.

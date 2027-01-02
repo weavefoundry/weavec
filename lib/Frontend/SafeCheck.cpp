@@ -35,6 +35,7 @@
 #include "clang/AST/Expr.h"
 #include "clang/AST/FormatString.h"
 #include "clang/AST/InferAlloc.h"
+#include "clang/AST/ParentMap.h"
 #include "clang/AST/ParentMapContext.h"
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
@@ -1196,6 +1197,51 @@ assignmentsIn(const clang::Stmt *branch, bool leaves = false) {
   return assignmentsOf(list->body());
 }
 
+/// Whether `part` is in `whole`.
+static bool within(const clang::Stmt *whole, const clang::Stmt &part) {
+  bool any = false;
+  forEachStatement(
+      whole, [&](const clang::Stmt *each) { any = any || each == &part; });
+  return any;
+}
+
+/// Whether no run of `body` has both `one` and `other`, as the two stand in the
+/// branches of an `if`, or one of them in a branch that returns and the other
+/// after the `if`.
+static bool neverBoth(const clang::Stmt &body, const clang::Stmt &one,
+                      const clang::Stmt &other) {
+  bool apart = false;
+  // (What stands before an `if` is seen before it.)
+  bool before = false;
+  forEachStatement(&body, [&](const clang::Stmt *each) {
+    before = before || each == &one || each == &other;
+    const auto *test = llvm::dyn_cast<clang::IfStmt>(each);
+    if (test == nullptr)
+      return;
+    const bool first = within(test->getThen(), one);
+    const bool second = within(test->getThen(), other);
+    if (first == second)
+      return;
+    const auto *list = llvm::dyn_cast<clang::CompoundStmt>(test->getThen());
+    const bool returns = list != nullptr && !list->body_empty() &&
+                         llvm::isa<clang::ReturnStmt>(list->body_back());
+    apart = apart || (returns && !before) ||
+            within(test->getElse(), first ? other : one);
+  });
+  return apart;
+}
+
+/// Whether `first` stands under an `if` that `other` is not under.
+static bool onlySometimes(const clang::Stmt &body, const clang::Stmt &first,
+                          const clang::Stmt &other) {
+  bool under = false;
+  forEachStatement(&body, [&](const clang::Stmt *each) {
+    under = under || (llvm::isa<clang::IfStmt>(each) && within(each, first) &&
+                      !within(each, other));
+  });
+  return under;
+}
+
 Replacements::Replacements(const clang::Stmt *body,
                            const clang::ASTContext &ast) {
   using Assigns = llvm::SmallVector<const clang::BinaryOperator *, 8>;
@@ -1237,6 +1283,13 @@ Replacements::Replacements(const clang::Stmt *body,
           parts.backs[node] = const_cast<clang::MemberExpr *>(member);
     if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(each))
       parts.lists.push_back(list);
+    // (What a loop, an `if` or a block declares is gone after it.)
+    for (const clang::Stmt *child : each->children())
+      if (const auto *declaration =
+              llvm::dyn_cast_or_null<clang::DeclStmt>(child))
+        for (const clang::Decl *declared : declaration->decls())
+          if (const auto *local = llvm::dyn_cast<clang::VarDecl>(declared))
+            scopes.try_emplace(local, each);
     if (const auto *list = llvm::dyn_cast<clang::CompoundStmt>(each))
       for (std::size_t i = 0; i < list->size(); ++i)
         if (const auto *test =
@@ -1306,7 +1359,8 @@ Replacements::Replacements(const clang::Stmt *body,
     bool replaces = false;
     bool inserts = false;
     for (const clang::BinaryOperator *store : stores) {
-      if (variableRead(*store->getRHS()) != into)
+      if (variableRead(*store->getRHS()) != into ||
+          neverBoth(*body, *pass, *store))
         continue;
       // (`r->next = at->next; at->next = r;` puts one after `at`.)
       const auto *member =
@@ -1326,8 +1380,15 @@ Replacements::Replacements(const clang::Stmt *body,
     links.try_emplace(into, from);
     passing.insert(pass);
     for (const clang::BinaryOperator *store : stores)
-      if (variableRead(*store->getRHS()) == into)
+      // (`if (found) { r->next = old->next; *at = r; } else { r->next = *at;
+      // *at = r; }`: nothing is taken out in the second.)
+      if (variableRead(*store->getRHS()) == into &&
+          !neverBoth(*body, *pass, *store)) {
         putting.insert(store);
+        if (onlySometimes(*body, *pass, *store))
+          perhaps.try_emplace(store, llvm::cast<clang::MemberExpr>(
+                                         pass->getLHS()->IgnoreParens()));
+      }
   }
   findLast(parts, ast);
   findFirst(parts, ast);
@@ -1823,9 +1884,16 @@ clang::Expr *Replacements::savedIn(const clang::VarDecl &local) const {
   return saved.lookup(&local);
 }
 
-clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
-                              const Replacements &replaced,
-                              const clang::ASTContext &ast) {
+bool Replacements::inScope(const clang::VarDecl &local,
+                           const clang::Stmt &at) const {
+  const clang::Stmt *scope = scopes.lookup(&local);
+  return scope == nullptr || within(scope, at);
+}
+
+/// `unlinkedBy`, wherever the node's local is declared.
+static clang::MemberExpr *findUnlinkedBy(const clang::BinaryOperator &assign,
+                                         const Replacements &replaced,
+                                         const clang::ASTContext &ast) {
   if (clang::MemberExpr *back = replaced.lastOf(assign))
     return back;
   if (clang::MemberExpr *back = replaced.exchanged(assign))
@@ -1859,6 +1927,17 @@ clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
                              ? nullptr
                              : llvm::dyn_cast<clang::VarDecl>(node->getDecl());
   return variable != nullptr && variable->hasLocalStorage() ? link : nullptr;
+}
+
+clang::MemberExpr *unlinkedBy(const clang::BinaryOperator &assign,
+                              const Replacements &replaced,
+                              const clang::ASTContext &ast) {
+  clang::MemberExpr *link = findUnlinkedBy(assign, replaced, ast);
+  const clang::VarDecl *node =
+      link == nullptr ? nullptr : variableRead(*link->getBase());
+  // (`{ struct node *old = *at; n->next = old->next; free(old); } *at = n;`:
+  // the comparison would read `old` where it is gone.)
+  return node != nullptr && !replaced.inScope(*node, assign) ? nullptr : link;
 }
 
 clang::MemberExpr *nodeMember(clang::MemberExpr &link) {
@@ -2068,6 +2147,120 @@ const clang::Expr *resultArgument(const clang::CallExpr &call) {
     if (resultPointsInto(call, i))
       return call.getArg(i);
   return nullptr;
+}
+
+/// Whether `function` only reads and changes what `parameter` points to, or
+/// returns it: it stores the pointer nowhere, nor does a function it gives it.
+// NOLINTNEXTLINE(misc-no-recursion): a few calls deep.
+static bool onlyLooksInto(const clang::FunctionDecl &function,
+                          const clang::ParmVarDecl &parameter,
+                          unsigned depth = 0) {
+  if (!function.hasBody() || depth > 3)
+    return false;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  const clang::ParentMap parents(const_cast<clang::Stmt *>(function.getBody()));
+  bool only = true;
+  // NOLINTNEXTLINE(misc-no-recursion): the same.
+  forEachStatement(function.getBody(), [&](const clang::Stmt *each) {
+    const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(each);
+    if (!only || reference == nullptr || reference->getDecl() != &parameter)
+      return;
+    const clang::Stmt *use = parents.getParentIgnoreParenImpCasts(
+        const_cast<clang::DeclRefExpr *>(reference)); // NOLINT
+    if (const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(use)) {
+      only = member->isArrow();
+    } else if (const auto *unary =
+                   llvm::dyn_cast_or_null<clang::UnaryOperator>(use)) {
+      only = unary->getOpcode() == clang::UO_Deref ||
+             unary->getOpcode() == clang::UO_LNot;
+    } else if (const auto *binary =
+                   llvm::dyn_cast_or_null<clang::BinaryOperator>(use)) {
+      only = binary->isComparisonOp() || binary->isLogicalOp();
+    } else if (const auto *call =
+                   llvm::dyn_cast_or_null<clang::CallExpr>(use)) {
+      const clang::FunctionDecl *callee = call->getDirectCallee();
+      callee = callee == nullptr ? nullptr : callee->getDefinition();
+      for (unsigned i = 0; only && i < call->getNumArgs(); ++i)
+        if (call->getArg(i)->IgnoreParenImpCasts() == reference)
+          only = callee != nullptr && i < callee->getNumParams() &&
+                 onlyLooksInto(*callee, *callee->getParamDecl(i), depth + 1);
+    } else {
+      only = llvm::isa_and_nonnull<clang::ReturnStmt, clang::IfStmt,
+                                   clang::WhileStmt, clang::ArraySubscriptExpr>(
+          use);
+    }
+  });
+  return only;
+}
+
+const clang::Expr *returnedArgument(const clang::CallExpr &call) {
+  const clang::FunctionDecl *callee = call.getDirectCallee();
+  callee = callee == nullptr ? nullptr : callee->getDefinition();
+  if (callee == nullptr ||
+      callee->getLanguageLinkage() == clang::CXXLanguageLinkage)
+    return nullptr;
+  const clang::ASTContext &ast = callee->getASTContext();
+  const auto owns = [&](clang::QualType type) {
+    return hasAnnotation(annotationsOf(type, ast), OwnedAnnotation);
+  };
+  if (ast.getLangOpts().CPlusPlus ||
+      !callee->getReturnType()->isPointerType() ||
+      owns(callee->getReturnType()))
+    return nullptr;
+  const clang::ParmVarDecl *result = nullptr;
+  bool other = false;
+  const auto named = [](const clang::Expr *e) -> const clang::ParmVarDecl * {
+    const auto *reference =
+        llvm::dyn_cast<clang::DeclRefExpr>(e->IgnoreParenImpCasts());
+    return reference == nullptr
+               ? nullptr
+               : llvm::dyn_cast<clang::ParmVarDecl>(reference->getDecl());
+  };
+  forEachStatement(callee->getBody(), [&](const clang::Stmt *each) {
+    const auto *back = llvm::dyn_cast<clang::ReturnStmt>(each);
+    if (back == nullptr)
+      return;
+    const clang::ParmVarDecl *given =
+        back->getRetValue() == nullptr ? nullptr : named(back->getRetValue());
+    other = other || given == nullptr || (result != nullptr && given != result);
+    result = given;
+  });
+  if (other || result == nullptr || owns(result->getType()) ||
+      !clang::ASTContext::hasSameUnqualifiedType(result->getType(),
+                                                 callee->getReturnType()) ||
+      result->getFunctionScopeIndex() >= call.getNumArgs())
+    return nullptr;
+  forEachStatement(callee->getBody(), [&](const clang::Stmt *each) {
+    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+    const auto *unary = llvm::dyn_cast<clang::UnaryOperator>(each);
+    // (`ref(o)`, which counts an owner more, gives a share of `o`.)
+    const auto step = countStep(*each, ast);
+    other = other || (step && step->by > 0 && named(step->object) == result) ||
+            (assign != nullptr && assign->isAssignmentOp() &&
+             named(assign->getLHS()) == result) ||
+            (unary != nullptr &&
+             (unary->isIncrementDecrementOp() ||
+              unary->getOpcode() == clang::UO_AddrOf) &&
+             named(unary->getSubExpr()) == result);
+  });
+  if (other || !onlyLooksInto(*callee, *result))
+    return nullptr;
+  const clang::Expr *given = call.getArg(result->getFunctionScopeIndex());
+  const clang::Expr *e = given->IgnoreParenCasts();
+  if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(e);
+      address != nullptr && address->getOpcode() == clang::UO_AddrOf)
+    return llvm::isa<clang::DeclRefExpr>(address->getSubExpr()->IgnoreParens())
+               ? given
+               : nullptr;
+  const auto *reference = llvm::dyn_cast<clang::DeclRefExpr>(e);
+  const auto *variable =
+      reference == nullptr
+          ? nullptr
+          : llvm::dyn_cast<clang::VarDecl>(reference->getDecl());
+  return llvm::isa<clang::CallExpr>(e) ||
+                 (variable != nullptr && variable->hasLocalStorage())
+             ? given
+             : nullptr;
 }
 
 /// Whether every member of `record`, at any depth, is a plain number or

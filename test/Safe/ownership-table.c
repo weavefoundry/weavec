@@ -21,7 +21,7 @@ int kept(struct entry *head, const struct command *c) {
   const char *n = head->name;
   int s = c->run(head);
   // CHECK: :[[@LINE+3]]:{{[0-9]+}}: error: 'n' was taken from 'head' before the call to 'c->run', which may release or replace what 'head' owns
-  // CHECK: :[[@LINE-2]]:{{[0-9]+}}: note: take 'n' again after the call, or declare the parameter 'const struct entry *' in the type of 'c->run' and in the functions it is given if 'c->run' changes no owner
+  // CHECK: :[[@LINE-8]]:{{[0-9]+}}: note: choice: declare it 'int (*run)(struct entry *WEAVEC_PRESERVES e)', if each function that it is given releases nothing of it; or take 'n' again after the call, or declare the parameter 'const struct entry *' in the type of 'c->run' and in the functions it is given if 'c->run' changes no owner
   // CHECK-NOT: {{'weavec fix' applies}}
   return s + (n ? n[0] : 0); // expected-error {{'n' was taken from 'head' before the call to 'c->run'}}
 }

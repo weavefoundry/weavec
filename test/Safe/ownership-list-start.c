@@ -59,7 +59,6 @@ void w3(int k) {
   first = NULL;
 // expected-error@+1 {{'tail' points into what 'first' owned before it was moved to 'node_free' [weavec-safe:stale-borrow]}}
   *tail = node_make(k);
-// expected-error@+1 {{'first' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
 }
 struct node *w4(int k) {
   struct node *first = NULL;
@@ -113,7 +112,6 @@ void x3(int k) {
   first = NULL;
 // expected-error@+1 {{'tail' points into what 'first' owned before it was moved to 'node_free' [weavec-safe:stale-borrow]}}
   *tail = node_make(k);
-// expected-error@+1 {{'first' goes out of scope while it may still own its block [weavec-safe:owner-leak]}}
 }
 void x31(int k) {
   struct node *WEAVEC_OWNED first = node_make(k);

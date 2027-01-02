@@ -3214,6 +3214,8 @@ int push(struct list *l, int v) {
 }
 ```
 
+A ring, `last->next = first;`, has no owner left: each node would own the next. Leave the last `next` null, and go on at the first node where a walk finds null. The [ownership guide](/guides/safe-c/ownership/#rings) has the functions of one.
+
 ### Fields
 
 After you free or move a field, assign it before the function returns:

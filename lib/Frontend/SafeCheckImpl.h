@@ -412,8 +412,8 @@ struct Want {
   unsigned depth = 0;
   /// `Owned`: of what the functions that `declaration` points to take as this
   /// parameter, or (-1) return. (RFC 0069 §4: `annotation`, `escapes`,
-  /// `lifetimebound` or `kept_by`, is what they say of it instead, the last
-  /// with the number of the parameter that keeps it: `depth`.)
+  /// `lifetimebound`, `preserves` or `kept_by`, is what they say of it instead,
+  /// the last with the number of the parameter that keeps it: `depth`.)
   // A designated initializer may leave it out.
   // NOLINTNEXTLINE(readability-redundant-member-init)
   std::optional<int> signature = {};
@@ -730,6 +730,11 @@ bool resultPointsInto(const clang::CallExpr &call, unsigned index);
 bool isPositionType(clang::QualType pointee);
 /// The argument that is the result of `call` (`strcpy`'s first), or null.
 const clang::Expr *resultArgument(const clang::CallExpr &call);
+/// RFC 0043 amendment 326: `add(page, item)`, of a C function whose body always
+/// returns a parameter that it never changes, that is no owner, and that it
+/// keeps nowhere: that argument, where it is a local, the address of a variable
+/// or a call; or null.
+const clang::Expr *returnedArgument(const clang::CallExpr &call);
 
 /// The argument that the pointer a library call stores behind argument
 /// `index` points into (null: it stores none).
@@ -754,6 +759,17 @@ public:
   [[nodiscard]] bool puts(const clang::BinaryOperator &assign) const {
     return putting.contains(&assign);
   }
+
+  /// `r->next`, where `P = r` also runs where nothing was replaced: `if (found)
+  /// { old = *at; r->next = old->next; } else r->next = *at; *at = r;`.
+  [[nodiscard]] clang::MemberExpr *
+  perhapsPut(const clang::BinaryOperator &assign) const {
+    return perhaps.lookup(&assign);
+  }
+
+  /// Whether the local is still there where `at` stands.
+  [[nodiscard]] bool inScope(const clang::VarDecl &local,
+                             const clang::Stmt &at) const;
 
   /// What the local `next` is given, `n->next`, if that is all it ever holds.
   [[nodiscard]] clang::Expr *savedIn(const clang::VarDecl &local) const;
@@ -855,6 +871,10 @@ private:
   llvm::SmallDenseMap<const clang::VarDecl *, clang::Expr *, 4> saved;
   llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 2> links;
   llvm::SmallPtrSet<const clang::BinaryOperator *, 4> putting;
+  llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 2>
+      perhaps;
+  /// The statement that each local is declared in.
+  llvm::SmallDenseMap<const clang::VarDecl *, const clang::Stmt *, 8> scopes;
   llvm::SmallPtrSet<const clang::BinaryOperator *, 2> passing;
 };
 
@@ -1635,6 +1655,12 @@ public:
   [[nodiscard]] std::string factOf(llvm::StringRef kind,
                                    const clang::Decl &declaration) const;
   void report(std::string fact);
+  /// Amendment 90: what rests on each function that is given to `pointer`, or
+  /// to another one whose type is written in the same place, preserving what
+  /// it is given as `parameter`. A unit reports this text with, after a space,
+  /// the fact that says so of a function which it gives to one.
+  [[nodiscard]] std::string givenFact(const clang::Decl &pointer,
+                                      unsigned parameter) const;
   /// Amendment 86: the functions whose results this unit only looks at
   /// somewhere, as facts.
   void looked(std::vector<RuleFix> &out);

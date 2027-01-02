@@ -194,7 +194,7 @@ void m5(struct t *t, struct n *z) {
   }
   free(r);
   if (x)
-// expected-error@+1 {{'x' points into what 't->root' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'x' points into what 'r' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
     x->k = 1;
 }
 void m6(struct t *t, struct n *z) {

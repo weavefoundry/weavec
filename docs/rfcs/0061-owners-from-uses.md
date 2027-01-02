@@ -989,6 +989,31 @@ written by hand.
     Tests: `test/Driver/safe-fix-macro-types.c`, `safe-fix-local-reused.c`,
     `test/Safe/fix-typedefs.c`. Found by running `less` before and after its
     conversion.
+90. **What the functions of a pointer preserve (RFC 0066 §4).** `job->run(s,
+    job)` ends what was taken from `s`, unless the type of `run` says
+    `WEAVEC_PRESERVES`, and the errors after it only told a person to write so.
+    They now carry it as a fix of the pointer's type (`preservesGiven` in
+    `lib/Frontend/SafeOwnership.cpp`), for each of the parameters that could say
+    it. The fix rests on the functions that are given to such pointers: a file
+    that gives one reports it, `given POINTER#i`, with the fact that has to be
+    so of it, that it preserves its own parameter, or, for another pointer, what
+    that is given (`reportGiven`, `FixPlanner::givenFact`); and the fixer writes
+    the fix where one is given and each is known to, in whatever file it is
+    defined (`allGiven` in `lib/Frontend/Fixer.cpp`). A function that releases
+    something leaves it a choice. The functions have to say it too then, and
+    that error carries a fix, which rests on the fact about the function. A
+    `static` function's parameters have that fact as well. Tests
+    `test/Driver/safe-fix-preserves-pointer.c`, `test/Convert/job-scheduler.c`.
+91. **In two lists at once.** A chat's membership is in a list of its room and
+    in a list of its user: `join` makes it and stores it in both, `part` finds
+    it, takes it out of both, `unlink_from_room(r, m); unlink_from_user(u, m);`,
+    and releases it. Amendment 64 reads such a registry where a function that
+    returns the node stores it, where one list has it, and where the node is a
+    parameter. It reads now a function that returns nothing too, a local that a
+    search found, and of several lists that a node is taken out of, the first is
+    its owner (or one that owned another variable's block already); the links of
+    the others are references. What a fix writes in a block is indented as the
+    first statement of the function is.
 
 ## Measured gates
 

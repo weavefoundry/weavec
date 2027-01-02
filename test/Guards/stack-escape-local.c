@@ -61,7 +61,11 @@ NOINLINE struct large nested(int x) {
 }
 
 static char none[4];
-WEAVEC_GUARDED NOINLINE void *hidden(void *p) { return p; }
+WEAVEC_GUARDED NOINLINE void *hidden(void *p) {
+  static void *volatile given;
+  given = p;
+  return given;
+}
 NOINLINE char *found(int x) {
   char text[8] = "abc";
   text[x % 3] = 'z';

@@ -1554,6 +1554,16 @@ building it and from what the gates found. They override the body.
     that is only ever filled with zeros and read what it is, a constant. A
     virtual machine in safe C ran its calls in 0.75 s for 0.82 s. Test:
     `test/Guards/ir-zero-padding.c`.
+31. **Nothing after what is unreachable.** Where LLVM proves that nothing goes
+    on after an instruction, the code it makes ends there, and a program that
+    gets there after all runs into whatever function comes next. A safe function
+    has no undefined behavior that would let it, and the code that WeaveC adds
+    must have none; but a mistake in either was then a jump into other code (a
+    comparison that the compiler had added read a local outside its scope: RFC
+    0043, amendment 321). `weavec-cc` now asks for a trap in each such place, in
+    every unit that it guards (LLVM's `-trap-unreachable`, with
+    `-no-trap-after-noreturn`), as Clang does on Darwin. It costs two bytes at
+    the end of a block that never runs. Test `test/Driver/trap-unreachable.c`.
 
 ## Measured gates
 

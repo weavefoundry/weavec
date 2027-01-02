@@ -248,7 +248,7 @@ int moved_bad5(struct t *l) {
   struct n *p = pop(l);
   // expected-error@+1 {{'p->left' may still own its block when 'p' is released}}
   free(p);
-  // expected-error@+1 {{'n' was taken from 'l' before the call to 'pop', which may release or replace what 'l' owns}}
+  // expected-error@+1 {{'n' points into what 'p' owned before it was released by 'free'}}
   return n->k;
 }
 

@@ -337,6 +337,43 @@ int longest(const char *WEAVEC_NULL_TERMINATED const *WEAVEC_COUNTED_BY(n) words
 In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, so is an element that leaves an array (`a[n] = NULL;` after `x = a[--n];`), a node in the middle of a list is taken out through a pointer to the link, and a function that removes an element from an array finds it by its index.
 <!-- /since -->
 
+### Rings
+
+In a ring, `last->next = first` makes every node own the next one, and nothing owns the ring. So let the list own its first node, end at null as any list does, and go around by a function:
+
+```c accepted
+struct vertex { struct vertex *prev; struct vertex *WEAVEC_OWNED next; int id; };
+struct ring { struct vertex *WEAVEC_OWNED first; struct vertex *last; };
+
+struct vertex *after(const struct ring *r, const struct vertex *v) {
+  return v->next ? v->next : r->first;
+}
+
+// Takes v out, and returns what comes after it: null if it was the only one.
+struct vertex *cut(struct ring *r, struct vertex *v) {
+  struct vertex *next = v->next;
+  if (next)
+    next->prev = v->prev;
+  else
+    r->last = v->prev;
+  if (v->prev)
+    v->prev->next = next;
+  else
+    r->first = next;
+  free(v);
+  return next ? next : r->first;
+}
+
+void ring_clear(struct ring *r) {
+  while (r->first)
+    cut(r, r->first);
+}
+```
+
+`cut` reads `r->first` after the change. What `after(r, v)` returned before it would be `v` itself in a ring of one, and the compiler rejects a use of it.
+
+If the number of nodes is known, an array whose elements hold the indexes of their neighbors is as good, and needs no `free` for each.
+
 ### Find and replace
 
 A function that finds an entry returns a pointer into the structure. `WEAVEC_LIFETIMEBOUND` says which parameter it points into. The caller can then change what the entry owns, as if it had walked there itself:

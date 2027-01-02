@@ -275,6 +275,49 @@ static void restoreCaught(ModuleContext &module, llvm::Function &function) {
   }
 }
 
+/// Takes out what computes `value`, which nothing uses: the loads, and the
+/// marks and the annotations of the places on the way.
+static void dropUnused(llvm::Value *value) {
+  llvm::SmallVector<llvm::Value *, 8> work{value};
+  while (!work.empty()) {
+    auto *each = llvm::dyn_cast<llvm::Instruction>(work.pop_back_val());
+    if (each == nullptr || !each->use_empty())
+      continue;
+    const auto *call = llvm::dyn_cast<llvm::CallInst>(each);
+    const llvm::Function *callee =
+        call == nullptr ? nullptr : call->getCalledFunction();
+    const bool mark =
+        callee != nullptr &&
+        (callee->getIntrinsicID() == llvm::Intrinsic::ptr_annotation ||
+         callee->getName().starts_with("__weavec."));
+    if (!mark && !llvm::isInstructionTriviallyDead(each))
+      continue;
+    // (A name twice among the operands is one to look at twice.)
+    const llvm::SmallVector<llvm::Value *, 4> operands(each->operands());
+    each->eraseFromParent();
+    for (llvm::Value *operand : operands)
+      if (llvm::isa<llvm::Instruction>(operand) &&
+          !llvm::is_contained(work, operand))
+        work.push_back(operand);
+  }
+}
+
+void dropEmptied(const ModuleContext &module, const llvm::Module &ir) {
+  const SafeUnit *unit = module.options.safe.get();
+  for (llvm::CallInst *mark : marksOf(ir, EmptyMarker)) {
+    const auto *index =
+        llvm::dyn_cast<llvm::ConstantInt>(mark->getArgOperand(1));
+    if (unit != nullptr && unit->fast && !unit->full && index != nullptr &&
+        index->getZExtValue() < unit->unfollowed.size() &&
+        unit->unfollowed[index->getZExtValue()].kept)
+      continue;
+    llvm::Value *place = mark->getArgOperand(0);
+    mark->replaceAllUsesWith(llvm::PoisonValue::get(mark->getType()));
+    mark->eraseFromParent();
+    dropUnused(place);
+  }
+}
+
 void expandChanges(ModuleContext &module, llvm::Module &ir) {
   const SafeUnit *unit = module.options.safe.get();
   if (unit == nullptr)
@@ -304,17 +347,10 @@ void expandChanges(ModuleContext &module, llvm::Module &ir) {
   // §5: null in the places whose blocks were given up.
   for (llvm::CallInst *mark : marksOf(ir, EmptyMarker)) {
     llvm::Value *place = mark->getArgOperand(0);
-    const SafeUnit::Unfollowed *change = changeOf(*mark);
-    const bool empties = change != nullptr && change->kept;
-    if (empties) {
-      llvm::IRBuilder<> builder(mark);
-      builder.CreateStore(llvm::ConstantPointerNull::get(module.ptr), place);
-    }
+    llvm::IRBuilder<> builder(mark);
+    builder.CreateStore(llvm::ConstantPointerNull::get(module.ptr), place);
     mark->replaceAllUsesWith(place);
     mark->eraseFromParent();
-    // (What computed the place is not checked for nothing.)
-    if (!empties)
-      llvm::RecursivelyDeleteTriviallyDeadInstructions(place);
   }
   const std::vector<llvm::CallInst *> marks = marksOf(ir, ChangeMarker);
   for (llvm::CallInst *mark : marks) {

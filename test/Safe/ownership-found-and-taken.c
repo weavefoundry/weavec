@@ -550,7 +550,7 @@ int rb3(R *r) {
     return 0;
   T *t = det1(r, n);
   tdrop(t);
-// expected-error@+1 {{'n' was taken from 'r' before the call to 'det1', which may release or replace what 'r' owns [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'n' points into what 't' owned before it was moved to 'tdrop' [weavec-safe:stale-borrow]}}
   return n->v;
 }
 int rb4(R *r) {
@@ -646,7 +646,7 @@ int rd1(R *r, T *n) {
   put(r, det2(r, n));
   T *h = det2(r, r->head);
   tdrop(h);
-// expected-error@+1 {{'n' was taken from 'r->head' before the call to 'det2', which may release or replace what 'r->head' owns [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'n' points into what 'h' owned before it was moved to 'tdrop' [weavec-safe:stale-borrow]}}
   return n->v;
 }
 void rd2(R *r) {
@@ -697,7 +697,7 @@ int rd4(R *r, T *n) {
   T *x = n->next;
   T *t = two(r, n);
   tdrop(t);
-// expected-error@+1 {{'x' was taken from 'n' before the call to 'two', which may release or replace what 'n' owns [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'x' points into what 't' owned before it was moved to 'tdrop' [weavec-safe:stale-borrow]}}
   return x ? x->v : 0;
 }
 int rd6(R *r, T *n) {
@@ -713,7 +713,7 @@ int rd7(R *r, T *n) {
   T *k = n->kids;
   T *t = det2(r, n);
   tdrop(t);
-// expected-error@+1 {{'k' was taken from 'n' before the call to 'det2', which may release or replace what 'n' owns [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'k' points into what 't' owned before it was moved to 'tdrop' [weavec-safe:stale-borrow]}}
   return k ? k->v : 0;
 }
 static void unl(R *r, T *n) {

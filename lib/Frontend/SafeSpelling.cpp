@@ -284,13 +284,109 @@ static clang::Stmt *runOnce(clang::Stmt *statement,
              : loop->getBody();
 }
 
+/// Whether `expression` has a call.
+// NOLINTNEXTLINE(misc-no-recursion): as deep as the expression.
+static bool calls(const clang::Stmt *expression) {
+  return expression != nullptr &&
+         (llvm::isa<clang::CallExpr>(expression) ||
+          llvm::any_of(expression->children(),
+                       [](const clang::Stmt *child) { return calls(child); }));
+}
+
+/// `value`, which `like` was before it was converted, converted as that was.
+// NOLINTNEXTLINE(misc-no-recursion): as many conversions as there are.
+static clang::Expr *convertedAs(const clang::Expr *like,
+                                const clang::Expr *given, clang::Expr *value,
+                                const clang::ASTContext &ast) {
+  if (like == given)
+    return value;
+  const auto *cast = llvm::cast<clang::ImplicitCastExpr>(like);
+  return clang::ImplicitCastExpr::Create(
+      ast, cast->getType(), cast->getCastKind(),
+      convertedAs(cast->getSubExpr(), given, value, ast), nullptr,
+      cast->getValueKind(), clang::FPOptionsOverride());
+}
+
+/// `return a && f(b);` as `if (!a) return 0; return f(b);`, `return a || f(b);`
+/// and `return a ? f(b) : c;` so too: what the function did with each result
+/// is known then. Null for another statement.
+static std::pair<clang::Stmt *, clang::ReturnStmt *>
+returnApart(const clang::Stmt *statement, const clang::ASTContext &ast) {
+  const auto *given = llvm::dyn_cast<clang::ReturnStmt>(statement);
+  if (given == nullptr || given->getRetValue() == nullptr)
+    return {};
+  const clang::Expr *value = given->getRetValue();
+  const clang::Expr *chosen = value;
+  while (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(chosen))
+    chosen = cast->getSubExpr();
+  const clang::SourceLocation at = given->getReturnLoc();
+  const auto gives = [&](clang::Expr *result) {
+    return clang::ReturnStmt::Create(ast, at, result, nullptr);
+  };
+  const auto branch = [&](clang::Expr *condition, clang::Stmt *then) {
+    return clang::IfStmt::Create(ast, at, clang::IfStatementKind::Ordinary,
+                                 nullptr, nullptr, condition, at, at, then);
+  };
+  const auto opposite = [&](clang::Expr *of) {
+    return clang::UnaryOperator::Create(
+        ast, of, clang::UO_LNot, ast.getLogicalOperationType(),
+        clang::VK_PRValue, clang::OK_Ordinary, of->getBeginLoc(),
+        /*CanOverflow=*/false, clang::FPOptionsOverride());
+  };
+  if (const auto *choice = llvm::dyn_cast<clang::ConditionalOperator>(chosen)) {
+    if (!choice->isPRValue() || !calls(choice))
+      return {};
+    return {
+        branch(choice->getCond(),
+               gives(convertedAs(value, chosen, choice->getTrueExpr(), ast))),
+        gives(convertedAs(value, chosen, choice->getFalseExpr(), ast))};
+  }
+  const auto *both = llvm::dyn_cast<clang::BinaryOperator>(chosen);
+  if (both == nullptr || !both->isLogicalOp() || !calls(both->getRHS()))
+    return {};
+  const bool either = both->getOpcode() == clang::BO_LOr;
+  clang::Expr *first = both->getLHS();
+  clang::Expr *second = both->getRHS();
+  const clang::QualType number = both->getType();
+  clang::Expr *constant =
+      convertedAs(value, chosen,
+                  clang::IntegerLiteral::Create(
+                      ast, llvm::APInt(ast.getIntWidth(number), either ? 1 : 0),
+                      number, at),
+                  ast);
+  // (The value is 0 or 1, whatever the second operand's is.)
+  clang::Expr *result = second;
+  if (!second->getType()->isBooleanType()) {
+    if (!second->isKnownToHaveBooleanValue() ||
+        !clang::ASTContext::hasSameType(second->getType(), number))
+      result = opposite(opposite(second));
+    result = convertedAs(value, chosen, result, ast);
+  } else if (!value->getType()->isBooleanType()) {
+    result =
+        convertedAs(value, chosen,
+                    clang::ImplicitCastExpr::Create(
+                        ast, number, clang::CK_IntegralCast, second, nullptr,
+                        clang::VK_PRValue, clang::FPOptionsOverride()),
+                    ast);
+  }
+  return {branch(either ? first : opposite(first), gives(constant)),
+          gives(result)};
+}
+
 /// `a = b, c = d;`: each of them, a statement of its own.
 // NOLINTNEXTLINE(misc-no-recursion): as many as the statement has.
-static void eachOf(clang::Stmt *statement, std::vector<clang::Stmt *> &all) {
+static void eachOf(clang::Stmt *statement, const clang::ASTContext &ast,
+                   std::vector<clang::Stmt *> &all) {
+  if (const auto [first, rest] = returnApart(statement, ast);
+      first != nullptr) {
+    all.push_back(first);
+    eachOf(rest, ast, all);
+    return;
+  }
   if (const auto *both = llvm::dyn_cast<clang::BinaryOperator>(statement);
       both != nullptr && both->getOpcode() == clang::BO_Comma) {
-    eachOf(both->getLHS()->IgnoreParens(), all);
-    eachOf(both->getRHS()->IgnoreParens(), all);
+    eachOf(both->getLHS()->IgnoreParens(), ast, all);
+    eachOf(both->getRHS()->IgnoreParens(), ast, all);
     return;
   }
   all.push_back(statement);
@@ -412,7 +508,7 @@ static clang::Stmt *eachApart(const clang::CompoundStmt &block, bool valued,
         (!valued || each != block.body_back()))
       llvm::append_range(parts, plain->body());
     else
-      eachOf(within, parts);
+      eachOf(within, ast, parts);
     if (parts.size() == 1 && parts.front() == within) {
       all.push_back(each);
       continue;
@@ -440,7 +536,7 @@ static clang::Stmt *asBlock(clang::Stmt *statement,
                             const clang::ASTContext &ast,
                             std::vector<clang::SourceRange> &joined) {
   std::vector<clang::Stmt *> all;
-  eachOf(statement, all);
+  eachOf(statement, ast, all);
   if (all.size() < 2)
     return nullptr;
   // (A fix before it would need the braces.)
