@@ -13,7 +13,7 @@
 |* switches, a test that asks whether an address is poisoned. These are
 |* those functions over WeaveC's shadow: a poisoned granule is `0xF7`
 |* (`use-after-poison`), storage past a container's elements `0xFC` (RFC
-|* 0039 section 5); what WeaveC does not do (leak checks) does nothing.
+|* 0039 section 5); what WeaveC does not do does nothing.
 |*
 \*===----------------------------------------------------------------------===*/
 

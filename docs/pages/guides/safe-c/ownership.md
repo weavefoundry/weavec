@@ -337,6 +337,40 @@ int longest(const char *WEAVEC_NULL_TERMINATED const *WEAVEC_COUNTED_BY(n) words
 In version %VERSION%, a local that takes a block out of a field must be declared `WEAVEC_OWNED`, the field is cleared in the next statement, so is an element that leaves an array (`a[n] = NULL;` after `x = a[--n];`), a node in the middle of a list is taken out through a pointer to the link, and a function that removes an element from an array finds it by its index.
 <!-- /since -->
 
+### Values with a release function
+
+A container of any kind of value holds `void *`, and the function that releases one. Write `WEAVEC_OWNED` on both. The function may be null, for values that need no release:
+
+```c accepted
+struct slot {
+  char *WEAVEC_OWNED name;
+  void *WEAVEC_OWNED value;
+  struct slot *WEAVEC_OWNED next;
+};
+struct bag {
+  struct slot *WEAVEC_OWNED first;
+  void (*drop)(void *WEAVEC_OWNED value);
+};
+void bag_free(struct bag *WEAVEC_OWNED b) {
+  while (b->first) {
+    struct slot *s = b->first;
+    b->first = s->next;
+    if (b->drop)
+      b->drop(s->value);
+    free(s->name);
+    free(s);
+  }
+  free(b);
+}
+```
+
+The test is what says so. A block that is given to a container with no release function stays allocated, which [the leak check](/reference/runtime/#weavec_rt_leaks) finds.
+
+<!-- since 0.26.0 -->
+
+Version %VERSION% does not accept this: it takes the block for lost where the function is null. Give each container a release function there.
+<!-- /since -->
+
 ### Rings
 
 In a ring, `last->next = first` makes every node own the next one, and nothing owns the ring. So let the list own its first node, end at null as any list does, and go around by a function:

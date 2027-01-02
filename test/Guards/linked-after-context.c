@@ -9,7 +9,7 @@
 // RUN: %t/plain | FileCheck %s
 // RUN: not --crash %t/plain set 2>&1 | FileCheck %s --check-prefix=SET
 // CHECK: 2 1
-// SET: weavec: owner-leak at {{.*}}a.c{{.*}}: 'next' is assigned over while it owns a block
+// SET: weavec: owner-leak at {{.*}}a.c{{.*}}: 'c->next' is assigned over while it owns a block
 
 //--- a.h
 #include <stdlib.h>

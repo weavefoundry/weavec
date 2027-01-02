@@ -138,11 +138,17 @@ static bool leavesAlone(const clang::CallExpr &call, const Names &names,
                         const clang::ASTContext &ast) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   const unsigned builtin = callee == nullptr ? 0 : wrappedBuiltin(*callee);
-  if (callee == nullptr || callee->isNoReturn())
+  if (callee == nullptr)
     return false;
-  if (builtin == 0) {
+  const auto row = libraryRowOf(*callee, call.getNumArgs());
+  if (callee->isNoReturn()) {
+    // (Amendment 53: `if (!t->at) abort();`, after which nothing of the
+    // program runs. What `exit` runs may read the count.)
+    if (!row || !row->entry->exits || row->entry->format ||
+        builtin == clang::Builtin::BIexit)
+      return false;
+  } else if (builtin == 0) {
     // (`__printf_chk`, which a header makes of `printf`.)
-    const auto row = libraryRowOf(*callee, call.getNumArgs());
     if (!row || row->alias == nullptr)
       return false;
   } else if (ast.BuiltinInfo.isReturnsTwice(builtin)) {
@@ -166,9 +172,10 @@ static bool isApart(const clang::Stmt *statement, const Names &names,
                     const clang::ASTContext &ast, bool inLoop = false) {
   if (statement == nullptr)
     return true;
+  // (A statement expression, such as glibc's `assert`, is asked as its
+  // statements are.)
   if (llvm::isa<clang::ReturnStmt, clang::GotoStmt, clang::IndirectGotoStmt,
-                clang::LabelStmt, clang::AsmStmt, clang::SwitchCase,
-                clang::StmtExpr>(statement))
+                clang::LabelStmt, clang::AsmStmt, clang::SwitchCase>(statement))
     return false;
   if (llvm::isa<clang::BreakStmt, clang::ContinueStmt>(statement))
     return inLoop;
@@ -250,24 +257,35 @@ static std::optional<Names> movable(const clang::Stmt &statement,
   return names;
 }
 
+/// The member that `statement` assigns, whatever it is given.
+static const clang::MemberExpr *memberAssigned(const clang::Stmt *statement) {
+  const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
+  return assign == nullptr || assign->getOpcode() != clang::BO_Assign
+             ? nullptr
+             : llvm::dyn_cast<clang::MemberExpr>(
+                   assign->getLHS()->IgnoreParens());
+}
+
 /// Whether `a` and `b` set a pointer and the count that bounds it.
 static bool arePair(const clang::Stmt *a, const clang::Stmt *b,
                     const clang::ASTContext &ast) {
-  const auto member = [](const clang::Stmt *statement) {
-    const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement);
-    return assign == nullptr || assign->getOpcode() != clang::BO_Assign
-               ? nullptr
-               : llvm::dyn_cast<clang::MemberExpr>(
-                     assign->getLHS()->IgnoreParens());
-  };
-  const clang::MemberExpr *one = member(a);
-  const clang::MemberExpr *other = member(b);
+  const clang::MemberExpr *one = memberAssigned(a);
+  const clang::MemberExpr *other = memberAssigned(b);
   if (one == nullptr || other == nullptr)
     return false;
   const auto *x = llvm::dyn_cast<clang::FieldDecl>(one->getMemberDecl());
   const auto *y = llvm::dyn_cast<clang::FieldDecl>(other->getMemberDecl());
   return x != nullptr && y != nullptr && x->getParent() == y->getParent() &&
          (isBoundedBy(*x, *y, ast) || isBoundedBy(*y, *x, ast)) &&
+         isSamePlace(one->getBase(), other->getBase());
+}
+
+/// Whether `a` and `b` set the same member of one object.
+static bool areAlike(const clang::Stmt *a, const clang::Stmt *b) {
+  const clang::MemberExpr *one = memberAssigned(a);
+  const clang::MemberExpr *other = memberAssigned(b);
+  return one != nullptr && other != nullptr &&
+         one->getMemberDecl() == other->getMemberDecl() &&
          isSamePlace(one->getBase(), other->getBase());
 }
 
@@ -286,6 +304,10 @@ static void joinPairs(clang::CompoundStmt &block, const clang::Stmt &body,
       --j;
     // (`list[j - 1]` is the other one.)
     if (j == 0 || j == i)
+      continue;
+    // (`v->at = a; v->n = 64; … v->at = b; v->n = 2;`: each has its own.)
+    if ((j > 1 && areAlike(list[j - 2], list[i])) ||
+        (i + 1 < list.size() && areAlike(list[i + 1], list[j - 1])))
       continue;
     const llvm::ArrayRef<clang::Stmt *> between = list.slice(j, i - j);
     const auto passes = [&](const clang::Stmt &statement) {

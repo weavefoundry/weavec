@@ -132,9 +132,8 @@ void c2(struct book *b, struct level *l) {
 // l's right subtree lost
 void s1(struct book *b, int k) {
   WALK if (!l || !l->left || !l->right) return;
-// expected-error@+2 {{'l->right' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   LOW if (above != l) { above->left = low->right; }
+// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   low->left = l->left;
   if (!up)
     b->root = low;
@@ -142,17 +141,15 @@ void s1(struct book *b, int k) {
     up->left = low;
   else
     up->right = low;
+// expected-error@+1 {{'l->right' may still own its block when 'l' is released [weavec-safe:owner-leak]}}
   free(l);
 // expected-error@+1 {{'b->root->right' is left moved when 's1' returns [weavec-safe:owner-moved]}}
 }
 // l's left subtree lost
 void s2(struct book *b, int k) {
   WALK if (!l || !l->left || !l->right) return;
-// expected-error@+2 {{'l->right' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   LOW if (above != l) {
     above->left = low->right;
-// expected-error@+1 {{'l->right' is 'b->root->right', which was moved into 'low' [weavec-safe:owner-moved]}}
     low->right = l->right;
   }
   if (!up)
@@ -187,29 +184,29 @@ void s3(struct book *b, int k) {
 // no test of above
 void s4(struct book *b, int k) {
   WALK if (!l || !l->left || !l->right) return;
-// expected-error@+2 {{'l->right' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   LOW above->left = low->right;
-// expected-error@+1 {{'l->right' is 'b->root->right', which was moved into 'low' [weavec-safe:owner-moved]}}
   low->right = l->right;
+// expected-error@+1 {{'low' points into what 'l->right' owned before it was moved into 'low->right' [weavec-safe:stale-borrow]}}
   low->left = l->left;
   if (!up)
+// expected-error@+2 {{'low' points into what 'l->left' owned before it was moved into 'low->left' [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'low' is given up while 'l->right' still owns its block [weavec-safe:owner-moved]}}
     b->root = low;
   else if (up->left == l)
+// expected-error@+2 {{'low' points into what 'l->left' owned before it was moved into 'low->left' [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'low' is given up while 'l->right' still owns its block [weavec-safe:owner-moved]}}
     up->left = low;
   else
+// expected-error@+2 {{'low' points into what 'l->left' owned before it was moved into 'low->left' [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'low' is given up while 'l->right' still owns its block [weavec-safe:owner-moved]}}
     up->right = low;
   free(l);
-// expected-error@+1 {{'b->root->right->right' is left moved when 's4' returns [weavec-safe:owner-moved]}}
 }
 // released node is used
 void s5(struct book *b, int k, int *out) {
   WALK if (!l || !l->left || !l->right) return;
-// expected-error@+2 {{'l->right' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   LOW if (above != l) {
     above->left = low->right;
-// expected-error@+1 {{'l->right' is 'b->root->right', which was moved into 'low' [weavec-safe:owner-moved]}}
     low->right = l->right;
   }
   low->left = l->left;
@@ -220,7 +217,7 @@ void s5(struct book *b, int k, int *out) {
   else
     up->right = low;
   free(l);
-// expected-error@+1 {{'above' points into what 'b->root->left' owned before it was replaced [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'above' points into what 'l' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   *out = above->price;
 }
 // wrong released
@@ -248,36 +245,38 @@ void s6(struct book *b, int k) {
 // the wrong link of up, checked at run time
 void s7(struct book *b, int k) {
   WALK if (!l || !l->left || !l->right) return;
-// expected-error@+2 {{'l->right' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   LOW if (above != l) {
     above->left = low->right;
-// expected-error@+1 {{'l->right' is 'b->root->right', which was moved into 'low' [weavec-safe:owner-moved]}}
     low->right = l->right;
   }
+// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   low->left = l->left;
   if (!up)
     b->root = low;
   else
     up->left = low;
+// expected-error@+1 {{'l->right' may still own its block when 'l' is released [weavec-safe:owner-leak]}}
   free(l);
 }
 // swapped links
 void s8(struct book *b, int k) {
   WALK if (!l || !l->left || !l->right) return;
-// expected-error@+2 {{'l->right' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-// expected-error@+1 {{'low' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   LOW if (above != l) {
     above->right = low->right;
-// expected-error@+1 {{'l->right' is 'b->root->right', which was moved into 'low' [weavec-safe:owner-moved]}}
     low->right = l->right;
   }
+// expected-error@+1 {{'low' points into what 'l->right' owned before it was moved into 'low->right' [weavec-safe:stale-borrow]}}
   low->left = l->left;
   if (!up)
+// expected-error@+1 {{'low' is given up while 'low->left' still owns its block [weavec-safe:owner-moved]}}
     b->root = low;
   else if (up->left == l)
+// expected-error@+2 {{'low' points into what 'l->left' owned before it was moved into 'low->left' [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'low' is given up while 'low->left' still owns its block [weavec-safe:owner-moved]}}
     up->left = low;
   else
+// expected-error@+2 {{'low' points into what 'l->left' owned before it was moved into 'low->left' [weavec-safe:stale-borrow]}}
+// expected-error@+1 {{'low' is given up while 'low->left' still owns its block [weavec-safe:owner-moved]}}
     up->right = low;
   free(l);
 }

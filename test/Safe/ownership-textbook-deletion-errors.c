@@ -362,6 +362,7 @@ void s4(struct t *t, struct t *u, int k) {
 // expected-error@+1 {{'x' points into what 'old' owned before it was moved to 'drop' [weavec-safe:stale-borrow]}}
     x->k = 1;
 }
+// (`x` is in `u` by then: no error.)
 void s5(struct t *t, struct t *u, int k) {
   struct n *z = find(t, k), *x;
   if (!z || !u->root || u->root->right)
@@ -372,7 +373,6 @@ void s5(struct t *t, struct t *u, int k) {
   drop(t->root);
   t->root = NULL;
   if (x)
-// expected-error@+1 {{'x' points into what 't->root' owned before it was moved to 'drop' [weavec-safe:stale-borrow]}}
     x->k = 1;
 }
 void s6(struct t *t, struct t *u, int k) {

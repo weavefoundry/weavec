@@ -145,4 +145,4 @@ The runtime implements these functions of ASan's, with ASan's meaning:
 - `__asan_handle_no_return`;
 - `__sanitizer_annotate_contiguous_container` and its double-ended form, with their `verify` and `find_bad_address` queries.
 
-It accepts and ignores `__asan_describe_address`, the fake-stack queries, `__sanitizer_print_stack_trace`, `__sanitizer_set_report_path`, the fiber hooks and LeakSanitizer's `__lsan_*` functions. WeaveC does not look for leaks when a program runs.
+It accepts and ignores `__asan_describe_address`, the fake-stack queries, `__sanitizer_print_stack_trace`, `__sanitizer_set_report_path` and the fiber hooks. LeakSanitizer's `__lsan_*` functions do what they say when the program looks for leaks, with [`WEAVEC_RT_LEAKS=1`](#weavec_rt_leaks), and nothing otherwise.

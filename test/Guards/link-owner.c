@@ -33,7 +33,7 @@ struct node *WEAVEC_OWNED take(struct list *l) {
 
 __attribute__((noinline)) void push(struct list *l,
                                     struct node *WEAVEC_OWNED n) {
-  // CHAIN: weavec: owner-leak at {{.*}}link-owner.c:[[@LINE+1]]:{{[0-9]+}}: 'next' is assigned over while it owns a block
+  // CHAIN: weavec: owner-leak at {{.*}}link-owner.c:[[@LINE+1]]:{{[0-9]+}}: 'n->next' is assigned over while it owns a block
   n->next = l->head;
   l->head = n;
 }

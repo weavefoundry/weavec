@@ -583,7 +583,6 @@ bool grow_g4(Map *m) {
   if (!b)
     return false;
   for (size_t i = 0; i < m->n; i++) {
-// expected-error@+1 {{'m->b[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
     Entry *e = m->b[i];
     while (e) {
       Entry *next = e->next;
@@ -633,7 +632,6 @@ bool not_grown(Map *m) {
   if (!b)
     return false;
   for (size_t i = 0; i < m->n; i++)
-// expected-error@+1 {{'m->b[i]' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
     for (Entry *e = m->b[i], *next; e; e = next) {
       next = e->next;
       size_t j = clears(e->key) % n;

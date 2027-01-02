@@ -2337,9 +2337,22 @@ void TypeMarks::starts(clang::MemberExpr &member) {
     return;
   clang::Stmt **slot = &*node->child_begin();
   auto *expression = llvm::cast<clang::Expr>(*slot);
-  unit.startedLinks.push_back({.member = field->getName().str(),
-                               .offset = linkIn(*field, ast).offset,
-                               .released = {}});
+  // (`low->right`, as the program says it.)
+  const clang::SourceManager &sources = ast.getSourceManager();
+  bool invalid = member.getSourceRange().isInvalid() ||
+                 member.getBeginLoc().isMacroID() ||
+                 member.getEndLoc().isMacroID();
+  const llvm::StringRef said =
+      invalid ? llvm::StringRef()
+              : sourceText(clang::CharSourceRange::getTokenRange(
+                               member.getSourceRange()),
+                           sources, ast.getLangOpts(), &invalid);
+  const bool whole =
+      !invalid && !said.empty() && said.size() <= 80 && !said.contains('\n');
+  unit.startedLinks.push_back(
+      {.member = (whole ? said : field->getName()).str(),
+       .offset = linkIn(*field, ast).offset,
+       .released = {}});
   rewrites.push_back({.node = nullptr,
                       .original = expression,
                       .replacement = call(StartsMarker, expression, index,
@@ -2488,6 +2501,18 @@ void TypeMarks::startsList(clang::BinaryOperator &assign) {
   before(assign, *call(StartsMarker, address, index, at));
 }
 
+clang::Expr *TypeMarks::withoutMarks(clang::Expr &expression) const {
+  clang::Expr *plain = expression.IgnoreParenImpCasts();
+  while (auto *mark = llvm::dyn_cast<clang::CallExpr>(plain)) {
+    if (llvm::none_of(markers, [&](const auto &marker) {
+          return marker.getValue() == mark->getDirectCallee();
+        }))
+      break;
+    plain = mark->getArg(0)->IgnoreParenCasts();
+  }
+  return plain;
+}
+
 clang::Expr *TypeMarks::linkAgain(const clang::MemberExpr &link) {
   // (`r->next`, or `r->in.next`.)
   llvm::SmallVector<const clang::MemberExpr *, 2> steps{&link};
@@ -2499,15 +2524,8 @@ clang::Expr *TypeMarks::linkAgain(const clang::MemberExpr &link) {
     steps.push_back(of);
   }
   // (Marks may stand around `r` by now.)
-  const clang::Expr *base = steps.back()->getBase()->IgnoreParenImpCasts();
-  while (const auto *mark = llvm::dyn_cast<clang::CallExpr>(base)) {
-    if (llvm::none_of(markers, [&](const auto &marker) {
-          return marker.getValue() == mark->getDirectCallee();
-        }))
-      return nullptr;
-    base = mark->getArg(0)->IgnoreParenImpCasts();
-  }
-  const auto *node = llvm::dyn_cast<clang::DeclRefExpr>(base);
+  const auto *node = llvm::dyn_cast<clang::DeclRefExpr>(
+      withoutMarks(*steps.back()->getBase()));
   if (node == nullptr)
     return nullptr;
   const clang::SourceLocation at = link.getExprLoc();
@@ -2568,14 +2586,14 @@ void TypeMarks::unlinks(clang::BinaryOperator &assign, clang::MemberExpr &link,
   clang::Stmt **slot = &*link.child_begin();
   auto *expression = llvm::cast<clang::Expr>(*slot);
   const std::uint64_t index = unit.unlinked.size();
-  unit.unlinked.push_back(
-      {.place = written(*assign.getLHS()->IgnoreParens()),
-       .node = written(*expression->IgnoreParenImpCasts())});
+  // (An earlier statement's link, `next = n->next;`, may have marks already.)
+  clang::Expr *plain = withoutMarks(*expression);
+  unit.unlinked.push_back({.place = written(*assign.getLHS()->IgnoreParens()),
+                           .node = written(*plain)});
   if (!llvm::isa<clang::MemberExpr>(assign.getRHS()->IgnoreParenCasts())) {
     // `next = n->next; … l->head = next;`: `l->head = (mark(n), next);`, and
     // `n->prev->next = NULL;` as well.
-    auto *node =
-        llvm::cast<clang::DeclRefExpr>(expression->IgnoreParenImpCasts());
+    auto *node = llvm::cast<clang::DeclRefExpr>(plain);
     const clang::SourceLocation at = assign.getRHS()->getExprLoc();
     auto *named = clang::DeclRefExpr::Create(
         ast, clang::NestedNameSpecifierLoc(), {}, node->getDecl(), false, at,
@@ -2626,8 +2644,10 @@ void TypeMarks::child(clang::BinaryOperator &equality,
       equality.getType(), clang::VK_PRValue, clang::OK_Ordinary, at, options);
   clang::Expr *compared =
       call(UnlinksMarker, child.named, index, at, child.link);
+  // (`p->left == (p->left == n ? n : mark(n, &p->right), n)`, for the other.)
   auto *either = new (ast) clang::ConditionalOperator(
-      holds, at, compared, at, child.named, child.named->getType(),
+      holds, at, child.other ? child.named : compared, at,
+      child.other ? compared : child.named, child.named->getType(),
       clang::VK_PRValue, clang::OK_Ordinary);
   for (const clang::Expr *made : {static_cast<const clang::Expr *>(holds),
                                   static_cast<const clang::Expr *>(compared)})
@@ -2714,12 +2734,41 @@ static bool linksOwned(clang::QualType pointer, const clang::ASTContext &ast) {
                       });
 }
 
+const clang::VarDecl *copiedWhole(const clang::CastExpr &load,
+                                  const clang::ASTContext &ast) {
+  const auto *star =
+      llvm::dyn_cast<clang::UnaryOperator>(load.getSubExpr()->IgnoreParens());
+  const auto *pointer = load.getCastKind() != clang::CK_LValueToRValue ||
+                                star == nullptr ||
+                                star->getOpcode() != clang::UO_Deref ||
+                                !load.getType()->isRecordType() ||
+                                !ownsWithin(load.getType(), ast)
+                            ? nullptr
+                            : llvm::dyn_cast<clang::DeclRefExpr>(
+                                  star->getSubExpr()->IgnoreParenImpCasts());
+  return pointer == nullptr
+             ? nullptr
+             : llvm::dyn_cast<clang::VarDecl>(pointer->getDecl());
+}
+
+void TypeMarks::copied(const clang::CastExpr &load) {
+  if (const clang::VarDecl *from = copiedWhole(load, ast))
+    copiedFrom.insert(from);
+}
+
 void TypeMarks::fills(clang::CallExpr &call) {
   const clang::FunctionDecl *callee = call.getDirectCallee();
   const bool known = rowOf(call).entry != nullptr ||
                      llvm::any_of(markers, [&](const auto &marker) {
                        return callee != nullptr && marker.second == callee;
                      });
+  const auto isCopied = [&](const clang::Expr *argument) {
+    const auto *named =
+        llvm::dyn_cast<clang::DeclRefExpr>(argument->IgnoreParenImpCasts());
+    return named != nullptr &&
+           copiedFrom.contains(
+               llvm::dyn_cast<clang::VarDecl>(named->getDecl()));
+  };
   for (clang::Stmt *&child : llvm::drop_begin(call.children())) {
     auto *argument = llvm::cast<clang::Expr>(child);
     clang::QualType type = argument->getType()->getPointeeType();
@@ -2735,6 +2784,7 @@ void TypeMarks::fills(clang::CallExpr &call) {
           (type->isRecordType() &&
            ((address != nullptr && address->getOpcode() == clang::UO_AddrOf &&
              ownsWithin(type, ast)) ||
+            isCopied(argument) ||
             (argument->getType()->isVoidPointerType()
                  ? ownsWithin(type, ast)
                  : linksOwned(argument->getType(), ast))))) ||
@@ -3112,9 +3162,10 @@ public:
   }
 
   bool VisitBinaryOperator(clang::BinaryOperator *op) {
-    if (const Replacements::Child child = replaced.childIn(*op);
-        child.link != nullptr)
-      marks.child(*op, child);
+    for (const Replacements::Child &child :
+         {replaced.childIn(*op), replaced.otherIn(*op)})
+      if (child.link != nullptr)
+        marks.child(*op, child);
     if (op->isAssignmentOp()) {
       writes.insert(op->getLHS()->IgnoreParens());
       if (op->getOpcode() == clang::BO_Assign && !ast.getLangOpts().CPlusPlus)
@@ -3211,6 +3262,8 @@ public:
   }
 
   bool VisitImplicitCastExpr(clang::ImplicitCastExpr *cast) {
+    if (!ast.getLangOpts().CPlusPlus)
+      marks.copied(*cast);
     switch (cast->getCastKind()) {
     case clang::CK_ArrayToPointerDecay:
       // (In C++ an array given as a typed pointer stays in its plain frame:
@@ -5767,6 +5820,9 @@ struct Guard {
   /// Whether it stands after a test that leaves, or on the other side of one:
   /// that may be a test of something else than what the union holds.
   bool derived = false;
+  /// Whether the test is the field alone (`if (n->leaf)`), which may say
+  /// something else, too.
+  bool flag = false;
 };
 
 class Guards {
@@ -5785,8 +5841,10 @@ public:
         unary != nullptr && unary->getOpcode() == clang::UO_LNot)
       return compared(unary->getSubExpr(), record, text, !truth);
     const auto *op = llvm::dyn_cast<clang::BinaryOperator>(condition);
-    if (op == nullptr)
+    if (op == nullptr) {
+      noteFlag(*condition, record, text, truth);
       return std::nullopt;
+    }
     if (op->getOpcode() == (truth ? clang::BO_LAnd : clang::BO_LOr)) {
       auto left = compared(op->getLHS(), record, text, truth);
       auto right = compared(op->getRHS(), record, text, truth);
@@ -5795,9 +5853,11 @@ public:
     // One of two values: `e->kind == NAME || e->kind == TEXT`.
     if (op->isLogicalOp()) {
       const std::size_t before = excluded.size();
+      const std::optional<Guard> noted = flag;
       auto left = compared(op->getLHS(), record, text, truth);
       const auto right = compared(op->getRHS(), record, text, truth);
       excluded.resize(before);
+      flag = noted;
       if (!left || !right || left->field != right->field)
         return std::nullopt;
       left->values.insert(left->values.end(), right->values.begin(),
@@ -5855,6 +5915,15 @@ public:
                           const std::string &text) {
     excluded.clear();
     stored.clear();
+    flag.reset();
+    auto guard = around(member, record, text);
+    return guard ? guard : flag;
+  }
+
+private:
+  std::optional<Guard> around(const clang::MemberExpr &member,
+                              const clang::RecordDecl &record,
+                              const std::string &text) {
     const clang::Stmt *child = &member;
     for (unsigned depth = 0; depth < 64; ++depth) {
       const auto parents = ast.getParents(*child);
@@ -5886,8 +5955,86 @@ public:
     return std::nullopt;
   }
 
-private:
+  /// RFC 0061 amendment 93: `condition`, a test of an integer field alone,
+  /// which is `truth`: the innermost one of the read that is asked about. A
+  /// field that is no `bool` counts if the file only gives it 0 and 1.
+  void noteFlag(const clang::Expr &condition, const clang::RecordDecl &record,
+                const std::string &text, bool truth) {
+    Guard guard;
+    if (flag || !fieldOf(&condition, record, text, guard) ||
+        llvm::is_contained(stored, guard.field))
+      return;
+    const clang::QualType type = guard.field->getType();
+    if (type->isEnumeralType() ||
+        (!type->isBooleanType() && !onlySwitched(*guard.field)))
+      return;
+    const clang::LangOptions &options = ast.getLangOpts();
+    const bool words =
+        type->isBooleanType() && (options.Bool || options.C23 ||
+                                  ast.Idents.get("true").hadMacroDefinition());
+    llvm::StringRef value = truth ? "1" : "0";
+    if (words)
+      value = truth ? "true" : "false";
+    guard.values.emplace_back(value.str(), truth ? 1 : 0);
+    guard.flag = true;
+    flag = std::move(guard);
+  }
+
+  /// Whether the file assigns `field`, and only 0, 1 and what a comparison
+  /// gives.
+  bool onlySwitched(const clang::FieldDecl &field) {
+    const auto [at, fresh] = asFlags.try_emplace(&field, false);
+    if (!fresh)
+      return at->second;
+    struct Assigned final : CodeVisitor<Assigned> {
+      const clang::FieldDecl *field = nullptr;
+      const clang::ASTContext *ast = nullptr;
+      bool any = false;
+      bool other = false;
+      [[nodiscard]] bool names(const clang::Expr *place) const {
+        const auto *member =
+            llvm::dyn_cast<clang::MemberExpr>(place->IgnoreParenImpCasts());
+        return member != nullptr && member->getMemberDecl() == field;
+      }
+      // NOLINTBEGIN(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+      bool VisitUnaryOperator(clang::UnaryOperator *op) {
+        other = other || ((op->isIncrementDecrementOp() ||
+                           op->getOpcode() == clang::UO_AddrOf) &&
+                          names(op->getSubExpr()));
+        return true;
+      }
+      bool VisitBinaryOperator(clang::BinaryOperator *op) {
+        if (!op->isAssignmentOp() || !names(op->getLHS()))
+          return true;
+        any = true;
+        const clang::Expr *value = op->getRHS()->IgnoreParenImpCasts();
+        const auto *made = llvm::dyn_cast<clang::BinaryOperator>(value);
+        const auto *turned = llvm::dyn_cast<clang::UnaryOperator>(value);
+        clang::Expr::EvalResult result;
+        const bool tells =
+            (made != nullptr &&
+             (made->isComparisonOp() || made->isLogicalOp())) ||
+            (turned != nullptr && turned->getOpcode() == clang::UO_LNot) ||
+            value->getType()->isBooleanType();
+        const bool one = tells || (!value->isValueDependent() &&
+                                   value->EvaluateAsInt(result, *ast) &&
+                                   result.Val.getInt().getZExtValue() <= 1);
+        other = other || op->getOpcode() != clang::BO_Assign || !one;
+        return true;
+      }
+      // NOLINTEND(readability-identifier-naming,bugprone-derived-method-shadowing-base-method)
+    } assigned;
+    assigned.field = &field;
+    assigned.ast = &ast;
+    assigned.TraverseDecl(ast.getTranslationUnitDecl());
+    return asFlags[&field] = assigned.any && !assigned.other;
+  }
+
   clang::ASTContext &ast;
+  /// The flag that the read that is asked about is under, and what
+  /// `onlySwitched` said of each field.
+  std::optional<Guard> flag;
+  llvm::DenseMap<const clang::FieldDecl *, bool> asFlags;
   /// Of the read that is asked about: the values that its tests exclude, and
   /// the fields that are assigned between a test and the read.
   llvm::SmallVector<std::pair<const clang::FieldDecl *, std::uint64_t>, 4>
@@ -6301,7 +6448,9 @@ static Evidence gather(const clang::FieldDecl &unionField,
         untested.emplace_back(member, printed(*base->getBase(), *ast));
         return true;
       }
-      if (guard->derived)
+      if (guard->flag)
+        flags.emplace_back(chosen, *guard);
+      else if (guard->derived)
         derived.emplace_back(chosen, *guard);
       else if (evidence.tag != nullptr && evidence.tag != guard->field)
         evidence.consistent = false;
@@ -6335,6 +6484,30 @@ static Evidence gather(const clang::FieldDecl &unionField,
         if (evidence.tag == guard.field && !saysAnother(*chosen, guard))
           add(*chosen, guard);
     }
+    /// Amendment 93: the reads under a test of a field alone. They say what
+    /// the union holds if nothing else does, all of them test one field, and
+    /// each of its two values goes with a member of its own.
+    std::vector<std::pair<const clang::FieldDecl *, Guard>> flags;
+    void addFlags() {
+      if (flags.empty() || !evidence.consistent)
+        return;
+      const clang::FieldDecl *first = flags.front().second.field;
+      std::array<const clang::FieldDecl *, 2> members{};
+      for (const auto &[chosen, guard] : flags) {
+        const clang::FieldDecl *&of = members.at(guard.values.front().second);
+        if (guard.field != first || (of != nullptr && of != chosen))
+          return;
+        of = chosen;
+      }
+      // (`if (v->dirty) save(v->u.text);` alone may say something else.)
+      if (evidence.tag == nullptr
+              ? members[0] == nullptr || members[1] == nullptr
+              : evidence.tag != first)
+        return;
+      for (const auto &[chosen, guard] : flags)
+        if (!saysAnother(*chosen, guard))
+          add(*chosen, guard);
+    }
     /// Whether the reads of another member name a value of `guard`.
     [[nodiscard]] bool saysAnother(const clang::FieldDecl &chosen,
                                    const Guard &guard) const {
@@ -6354,6 +6527,7 @@ static Evidence gather(const clang::FieldDecl &unionField,
   reads.guards = &guards;
   reads.TraverseDecl(ast.getTranslationUnitDecl());
   reads.addDerived();
+  reads.addFlags();
   reads.addStored();
   reads.addMade();
   return reads.evidence;

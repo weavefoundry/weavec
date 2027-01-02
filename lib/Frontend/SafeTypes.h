@@ -382,6 +382,8 @@ public:
   void child(clang::BinaryOperator &equality, const Replacements::Child &child);
   /// `P = v`, as `P = (compared, v)`.
   void before(clang::BinaryOperator &assign, clang::Expr &compared);
+  /// `expression`, without the marks that stand around it by now.
+  [[nodiscard]] clang::Expr *withoutMarks(clang::Expr &expression) const;
   /// Amendment 321: what `link`, `r->next`, holds, read once more; null where
   /// its node is no variable.
   clang::Expr *linkAgain(const clang::MemberExpr &link);
@@ -396,6 +398,8 @@ public:
   /// RFC 0043 amendment 169: marks each address of a pointer (`&p`) that
   /// `call` is given.
   void fills(clang::CallExpr &call);
+  /// (Amendment 345: `old = *m;`, before `grow(m)`.)
+  void copied(const clang::CastExpr &load);
   /// RFC 0069 §4: marks what a call through a pointer may keep.
   void keeps(clang::CallExpr &call);
   /// RFC 0058 amendment 23: `assign`'s value is marked; `given`, once the
@@ -478,6 +482,8 @@ private:
   llvm::DenseMap<const clang::BinaryOperator *, std::size_t> giving;
   /// The same of `SafeUnit::takenElements`.
   llvm::DenseMap<const clang::Expr *, std::size_t> taking;
+  /// The pointers whose structs the function copied so far (`copiedWhole`).
+  llvm::DenseSet<const clang::VarDecl *> copiedFrom;
   /// The reads of those elements.
   llvm::DenseSet<const clang::Expr *> takenReads;
   /// The same of `SafeUnit::aloneUses`.
@@ -528,6 +534,11 @@ private:
   std::vector<const clang::ClassTemplateDecl *> classTemplates;
   llvm::DenseSet<const clang::CXXRecordDecl *> instancesRead;
 };
+
+/// RFC 0043 amendment 345: `p`, where `load` copies the struct `*p`, whose
+/// members own blocks; null for anything else.
+[[nodiscard]] const clang::VarDecl *copiedWhole(const clang::CastExpr &load,
+                                                const clang::ASTContext &ast);
 
 /// §3.2: what `union-pointer` and `bad-annotation` report.
 using TypeRuleReport =

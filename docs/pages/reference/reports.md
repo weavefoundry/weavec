@@ -289,7 +289,7 @@ Version %VERSION% does not report this.
 <!-- /since -->
 
 ```text
-weavec: owner-leak at queue.c:14:11: 'next' is assigned over while it owns a block
+weavec: owner-leak at queue.c:14:11: 'n->next' is assigned over while it owns a block
 ```
 
 A safe function assigned a link from one node to another, such as `n->next = l->head;` or `last->next = n;`, but the link still owned a node, which nothing would release any more. Take that node out first, or release it. The next line is the block that would be lost.

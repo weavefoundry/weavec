@@ -158,7 +158,7 @@ struct edit new_c(size_t n) {
   struct edit e = {0};
   e.text = malloc(n);
   if (!e.text)
-    abort();
+    exit(1);
 // expected-error@+1 {{'text' is used before its count 'len' is set [weavec-safe:counted-pair]}}
   e.text[0] = 0;
   e.len = n;
@@ -199,7 +199,7 @@ struct edit new_h(size_t n) {
   struct edit e = {0};
   e.text = malloc(n * sizeof *e.text);
   if (!e.text)
-    abort();
+    exit(1);
   for (size_t i = 0; i < n; i++)
 // expected-error@+1 {{'text' is used before its count 'len' is set [weavec-safe:counted-pair]}}
     e.text[i] = 0;

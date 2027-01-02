@@ -754,6 +754,11 @@ public:
   [[nodiscard]] bool passesOn(const clang::BinaryOperator &assign) const {
     return passing.contains(&assign);
   }
+  /// `old->next`, of that, or of `next = old->next; … r->next = next;`.
+  [[nodiscard]] const clang::MemberExpr *
+  passedLink(const clang::BinaryOperator &assign) const {
+    return passing.lookup(&assign);
+  }
 
   /// Whether `assign` is `P = r`, which puts `r` where `old` was.
   [[nodiscard]] bool puts(const clang::BinaryOperator &assign) const {
@@ -828,10 +833,17 @@ public:
     /// the value of `z->right` there.
     const clang::Expr *from = nullptr;
     const clang::Expr *owned = nullptr;
+    /// Whether the link owns it where the comparison does not hold.
+    bool other = false;
   };
   /// With no link, for a comparison that is no such.
   [[nodiscard]] Child childIn(const clang::BinaryOperator &equality) const {
     return children.lookup(&equality);
+  }
+  /// Amendment 347: `p->left == n`, or `!=`, after `p = n->up;`: if it does
+  /// not hold, the other of the two links of `p`, `p->right`, owns `n`.
+  [[nodiscard]] Child otherIn(const clang::BinaryOperator &equality) const {
+    return others.lookup(&equality);
   }
 
   /// Whether an assignment takes `node` out as the last of its list.
@@ -854,6 +866,10 @@ private:
     /// `n->prev`, of a local or a parameter `n`: no owner.
     llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 4> backs;
     std::vector<const clang::BinaryOperator *> equalities;
+    /// Every `p->right`, where `p` is a variable and that an owner's link; and
+    /// the variables whose address is taken, or that step.
+    std::vector<clang::MemberExpr *> owned;
+    llvm::SmallPtrSet<const clang::VarDecl *, 2> exposed;
   };
   void findLast(const Parts &parts, const clang::ASTContext &ast);
   void findFirst(const Parts &parts, const clang::ASTContext &ast);
@@ -864,7 +880,11 @@ private:
   void findChild(const clang::BinaryOperator &equality, const Parts &parts,
                  const clang::ASTContext &ast);
 
+  void findOther(const clang::BinaryOperator &equality, const Parts &parts,
+                 const clang::ASTContext &ast);
+
   llvm::SmallDenseMap<const clang::BinaryOperator *, Child, 2> children;
+  llvm::SmallDenseMap<const clang::BinaryOperator *, Child, 2> others;
   llvm::SmallDenseMap<const clang::BinaryOperator *, Before, 4> inserted;
   llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 4>
       exchanges;
@@ -882,7 +902,8 @@ private:
       perhaps;
   /// The statement that each local is declared in.
   llvm::SmallDenseMap<const clang::VarDecl *, const clang::Stmt *, 8> scopes;
-  llvm::SmallPtrSet<const clang::BinaryOperator *, 2> passing;
+  llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 2>
+      passing;
 };
 
 /// RFC 0043 amendment 49: whether `member` is a link: it owns a struct of the

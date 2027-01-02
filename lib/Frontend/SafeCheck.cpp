@@ -1338,6 +1338,12 @@ Replacements::Replacements(const clang::Stmt *body,
                               assignmentsIn(test->getElse()));
       parts.tests.push_back(test);
     }
+    if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each);
+        member != nullptr && member->isArrow() &&
+        variableRead(*member->getBase()) != nullptr &&
+        ownerLink(*member->getMemberDecl(), ast))
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      parts.owned.push_back(const_cast<clang::MemberExpr *>(member));
     if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(each))
       if (const clang::MemberExpr *in = nodeMember(*member);
           in == member && member->getType()->isPointerType() &&
@@ -1427,11 +1433,38 @@ Replacements::Replacements(const clang::Stmt *body,
     if (local->hasLocalStorage() && !exposed.contains(local))
       if (clang::MemberExpr *link = linksOfOne(given, ast))
         picked.try_emplace(local, link);
+  // (`next = old->next; … r->next = next;` gives it the rest too.)
+  for (const clang::BinaryOperator *store : stores) {
+    const auto *to =
+        llvm::dyn_cast<clang::MemberExpr>(store->getLHS()->IgnoreParens());
+    const clang::VarDecl *next = variableRead(*store->getRHS());
+    const clang::Expr *value = next == nullptr ? nullptr : savedIn(*next);
+    const auto *from =
+        value == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::MemberExpr>(value->IgnoreParenCasts());
+    if (to == nullptr || from == nullptr || values[next].size() != 1 ||
+        exposed.contains(next) ||
+        to->getMemberDecl() != from->getMemberDecl() ||
+        !ownerLink(*to->getMemberDecl(), ast))
+      continue;
+    const clang::MemberExpr *in = nodeMember(*to);
+    const clang::MemberExpr *of = nodeMember(*from);
+    const clang::VarDecl *into =
+        in == nullptr ? nullptr : variableRead(*in->getBase());
+    const clang::VarDecl *node =
+        of == nullptr ? nullptr : variableRead(*of->getBase());
+    if (into != nullptr && node != nullptr && into != node && into != next &&
+        llvm::isa<clang::DeclRefExpr>(of->getBase()->IgnoreParenImpCasts()))
+      passes.push_back(store);
+  }
   for (const clang::BinaryOperator *pass : passes) {
     const clang::MemberExpr *to = nodeMember(
         *llvm::cast<clang::MemberExpr>(pass->getLHS()->IgnoreParens()));
-    clang::MemberExpr *from = nodeMember(
-        *llvm::cast<clang::MemberExpr>(throughCasts(pass->getRHS())));
+    clang::Expr *given = throughCasts(pass->getRHS());
+    if (const clang::VarDecl *next = variableRead(*given))
+      given = savedIn(*next)->IgnoreParenCasts();
+    clang::MemberExpr *from = nodeMember(*llvm::cast<clang::MemberExpr>(given));
     const clang::VarDecl *into = variableRead(*to->getBase());
     const clang::VarDecl *node = variableRead(*from->getBase());
     bool replaces = false;
@@ -1456,7 +1489,7 @@ Replacements::Replacements(const clang::Stmt *body,
         (known != nullptr && variableRead(*known->getBase()) != node))
       continue;
     links.try_emplace(into, from);
-    passing.insert(pass);
+    passing.try_emplace(pass, llvm::cast<clang::MemberExpr>(given));
     for (const clang::BinaryOperator *store : stores)
       // (`if (found) { r->next = old->next; *at = r; } else { r->next = *at;
       // *at = r; }`: nothing is taken out in the second.)
@@ -1474,8 +1507,11 @@ Replacements::Replacements(const clang::Stmt *body,
     findBefore(*list, parts, ast);
   for (const clang::IfStmt *test : parts.tests)
     findExchange(*test, parts, ast);
-  for (const clang::BinaryOperator *equality : parts.equalities)
+  parts.exposed = exposed;
+  for (const clang::BinaryOperator *equality : parts.equalities) {
     findChild(*equality, parts, ast);
+    findOther(*equality, parts, ast);
+  }
 }
 
 /// Whether `place`, no local, is an owner.
@@ -1697,6 +1733,86 @@ void Replacements::findChild(const clang::BinaryOperator &equality,
                 .from = from,
                 .owned = owned});
     // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
+  };
+  look(*equality.getLHS(), *equality.getRHS());
+  look(*equality.getRHS(), *equality.getLHS());
+}
+
+void Replacements::findOther(const clang::BinaryOperator &equality,
+                             const Parts &parts, const clang::ASTContext &ast) {
+  // The one value that a local has, if it is given no other.
+  const auto onlyValue = [&](const clang::VarDecl &local) {
+    const clang::Expr *value = local.getInit();
+    bool several = parts.exposed.contains(&local);
+    for (const clang::BinaryOperator *assign : parts.assigns)
+      if (variableNamed(*assign->getLHS()->IgnoreParens()) == &local) {
+        several = several || value != nullptr;
+        value = assign->getRHS();
+      }
+    return several ? nullptr : value;
+  };
+  const auto look = [&](const clang::Expr &place, const clang::Expr &named) {
+    const auto *link =
+        llvm::dyn_cast<clang::MemberExpr>(place.IgnoreParenImpCasts());
+    const clang::VarDecl *node = variableRead(named);
+    const clang::VarDecl *parent = link == nullptr || !link->isArrow()
+                                       ? nullptr
+                                       : variableRead(*link->getBase());
+    if (node == nullptr || parent == nullptr || node == parent ||
+        llvm::isa<clang::ParmVarDecl>(parent) ||
+        !ownerLink(*link->getMemberDecl(), ast) || !ownsPlace(*link, ast) ||
+        parts.exposed.contains(node) ||
+        llvm::any_of(parts.assigns, [&](const clang::BinaryOperator *assign) {
+          return variableNamed(*assign->getLHS()->IgnoreParens()) == node;
+        }))
+      return;
+    const auto *record =
+        llvm::cast<clang::FieldDecl>(link->getMemberDecl())->getParent();
+    if (llvm::count_if(record->fields(), [&](const clang::FieldDecl *field) {
+          return ownerLink(*field, ast);
+        }) != 2)
+      return;
+    // `p = n->up;`
+    const clang::Expr *given = onlyValue(*parent);
+    auto *back =
+        given == nullptr
+            ? nullptr
+            : llvm::dyn_cast<clang::MemberExpr>(
+                  // NOLINTNEXTLINE(*-const-cast)
+                  const_cast<clang::Expr *>(given)->IgnoreParenImpCasts());
+    if (back == nullptr || !back->isArrow() ||
+        variableRead(*back->getBase()) != node ||
+        ownerLink(*back->getMemberDecl(), ast))
+      return;
+    const auto other =
+        llvm::find_if(parts.owned, [&](const clang::MemberExpr *each) {
+          return variableRead(*each->getBase()) == parent &&
+                 each->getMemberDecl() != link->getMemberDecl();
+        });
+    // (`else if (p->right == n)` tells it by itself.)
+    if (other == parts.owned.end() ||
+        llvm::any_of(parts.equalities, [&](const clang::BinaryOperator *each) {
+          const auto names = [&](const clang::Expr *side,
+                                 const clang::Expr *with) {
+            const auto *member =
+                llvm::dyn_cast<clang::MemberExpr>(side->IgnoreParenImpCasts());
+            return member != nullptr &&
+                   member->getMemberDecl() == (*other)->getMemberDecl() &&
+                   variableRead(*member->getBase()) == parent &&
+                   variableRead(*with) == node;
+          };
+          return names(each->getLHS(), each->getRHS()) ||
+                 names(each->getRHS(), each->getLHS());
+        }))
+      return;
+    others.try_emplace(&equality,
+                       // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+                       Child{.named = const_cast<clang::Expr *>(&named),
+                             .link = *other,
+                             .up = back,
+                             .from = *other,
+                             .owned = *other,
+                             .other = true});
   };
   look(*equality.getLHS(), *equality.getRHS());
   look(*equality.getRHS(), *equality.getLHS());

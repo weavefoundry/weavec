@@ -136,9 +136,7 @@ void a12(struct t *t, struct n *z) {
 void a13(struct t *t, struct n *z) {
   struct n *l = z->left, *r = z->right;
   struct n *c = l ? r : l;
-// expected-error@+1 {{'c' is given up and only borrows 'l ? r : l' [weavec-safe:owner-source]}}
   put(t, z, c);
-// expected-error@+2 {{'z->left' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
 // expected-error@+1 {{'z->right' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
   free(z);
 }

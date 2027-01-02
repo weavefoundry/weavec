@@ -234,6 +234,18 @@ bool storesReference(const clang::BinaryOperator &assign,
   const auto *link =
       llvm::dyn_cast<clang::MemberExpr>(assign.getLHS()->IgnoreParens());
   const clang::ValueDecl *owner = named(assign.getRHS());
+  // (`low->left->up = low;`: an object that `low` leads to.)
+  if (link != nullptr && link->isArrow() && owner != nullptr &&
+      assign.getOpcode() == clang::BO_Assign)
+    for (const clang::Expr *base = link->getBase();;) {
+      const auto *through =
+          llvm::dyn_cast<clang::MemberExpr>(base->IgnoreParenImpCasts());
+      if (through == nullptr || !through->isArrow())
+        break;
+      base = through->getBase();
+      if (named(base) == owner)
+        return true;
+    }
   const clang::ValueDecl *part =
       link == nullptr || !link->isArrow() ? nullptr : named(link->getBase());
   if (assign.getOpcode() != clang::BO_Assign || owner == nullptr ||

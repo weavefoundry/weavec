@@ -266,11 +266,8 @@ N *WEAVEC_OWNED prev_is_gone(N *WEAVEC_OWNED head) {
 // expected-error@+1 {{'next' is given up while 'cur->sibling' still owns its block [weavec-safe:owner-moved]}}
         prev->sibling = next;
       else
-// expected-error@+1 {{'next' is given up while 'cur->sibling' still owns its block [weavec-safe:owner-moved]}}
         head = next;
-// expected-error@+3 {{'cur' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
-// expected-error@+2 {{'next' points into what 'head' owned before it was replaced [weavec-safe:stale-borrow]}}
-// expected-error@+1 {{'cur' is moved to 'link_trees' (argument 1), and 'next' (argument 2) may point into it [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'cur' is given up while 'head' still owns its block [weavec-safe:owner-moved]}}
       link_trees(cur, next);
       cur = next;
     }

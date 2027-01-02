@@ -4053,6 +4053,167 @@ conversion agents reported (S7). They override the body.
      free(v->d[i - 1]);`) lowers its index, as one whose index a declaration
      starts does. Tests `test/Guards/list-reset.c`,
      `test/Guards/insert-or-replace.c`, `test/Safe/ownership-loops-down.c`.
+333. **The next node, found inline, in a tree with pointers to the parents.**
+     `low = l->right; while (low->left) low = low->left; if (low->up != l) {
+     low->up->left = low->right; low->right = l->right; … }` and then `low` in
+     the place of `l`, all in one function, was an error if that place is
+     assigned in the function too: `low` was said to take the block of
+     `l->right` where it starts to walk. A local that walks only by links of its
+     own (amendment 331) takes none there, whether or not another local keeps
+     the node before. `low->up == l` is believed and compared when the program
+     runs, as for a walk that is a function (amendment 281). The errors of a
+     function of this kind that is wrong are those of the reading that takes
+     blocks late, which name the subtree that is lost, where the first reading
+     says of the walker that it has its block on some paths only. A reading
+     whose paths need different checks is no good only where it leaves no error:
+     one that has errors adds no check. One use of a borrow that several paths
+     ended, each in its own way, is one error. The report of a link that still
+     owned a node names it as the program does (`'low->right'`, not `'right'`).
+     Tests `test/Safe/ownership-tree-removal-parents.c`,
+     `test/Safe/ownership-tree-removal-parents-errors.c`,
+     `test/Guards/tree-removal-parents.c`.
+334. **A picked child that goes through a pointer to the link.** `struct node
+     *child = n->left ? n->left : n->right; *at = child; free(n);`, with `at` a
+     pointer to the link that `n` is in, was an error in a function that also
+     takes the next node of a tree out (amendment 333), as the reading which
+     that needs took the child only where a named link was assigned
+     (`n->up->left = child;`, amendments 275 and 279). `*at = child` is such an
+     exchange as well: that `*at` is where `n` was is asked when the program
+     runs, and so is that the other child is none. Tests
+     `test/Safe/ownership-tree-removal-link.c`,
+     `test/Guards/tree-removal-link.c`, `test/Convert/order-book.c`.
+335. **A call that may not take the block, and a local that names it.** `n =
+     *at; … if (!add(in, n)) { drop(in); return false; } *at = in;`, where `add`
+     takes `n` only if it succeeds, was an error where `add(in, *at)` was none:
+     `n` was an owner from where it was read, and the place had nothing where
+     the call failed. A local whose only givers are such calls, and that no
+     store before them takes the block for, borrows the block, and the call is
+     given the place that the local was read from, if that has the block still.
+     Where the call took it, the place is to be assigned before anything reads
+     it, as for `add(in, *at)`. Tests `test/Safe/ownership-given-if.c`,
+     `test/Safe/ownership-given-if-errors.c`, `test/Convert/hash-trie.c`.
+336. **A node that takes another one's place, before its neighbors are told.**
+     `with->next = old->next; p->first = with; if (old->next) old->next->prev =
+     with;` was rejected at `old->next`: the block that the link gave up was
+     known to be in `with`, and `with` had been given to the list since. What a
+     read of such a link borrows now goes along with the local whose block holds
+     it, to the place that the local is stored in. What a place that is reached
+     through a reference lends keeps where that reference leads, so that
+     releasing what is above it ends the borrow: one such use after free was not
+     seen before. Tests `test/Safe/ownership-replaced-node.c`,
+     `test/Safe/ownership-replaced-node-errors.c`.
+337. **A link that is cleared a few statements later.** Where a local names the
+     node and only joins stand between (assignments and `if`s that take no owner
+     out of a place, and no call, jump or loop), a link of the node may hold the
+     block that it gave up until a later statement of the same block stores null
+     in it: `old->next = NULL;` after the new node's neighbors were told. The
+     same tests.
+338. **The next node, which a loop saved, when its link goes to another node.**
+     `next = c->next; … w->next = c->next; … c = next;`: `next` points to the
+     same block when `w`, which the function owns, has it, and follows `w` from
+     there on. An assignment through the link back of a node (`c->prev->next =
+     w;`) is not in the block that the node is in. The same tests.
+339. **A function that releases what another one made.** `free(n)` in a function
+     of the file was an error if one of its callers gave it a block whose link
+     might own one, also where the caller's local had what a call returned, and
+     another call had been given the object since (`root = parse(text);
+     edit(root); tree_free(root);`). The compiler tests such a link there, as it
+     does for a function that other files call (amendment 117). A node that a
+     list had is an error still. The same tests.
+340. **`next` in place of `c->next`.** `next = c->next; … w->next = next;` says
+     what `w->next = c->next;` says, if `next` is given nothing else and still
+     borrows the link's block: `w` gets the rest of the list, and the place that
+     is given `w` afterwards is where `c` was. A `static` function that replaces
+     or removes a node by its links back leaves the caller's `next` in the list
+     too, where it gives the link to the node that it puts there, and a function
+     that returns the released node's successor, or any other node, does not.
+     The same tests, and `test/Guards/replaced-node.c`.
+341. **A root that only a list's last node was linked to.** After `append(root,
+     n)`, which stores `up->last->next = n`, the function that made `root` had
+     an error where it released it: `root->next` may own a block, by the types.
+     A call of a function of the file that assigns the link only of nodes that
+     it reaches through a member leaves the caller's own node as one that
+     nothing is known of, and the compiler tests the link where the node is
+     released (amendment 117). One that starts at its parameter and walks on
+     (`while (at->next) at = at->next; at->next = n;`) says that it may be that
+     node's. Tests `test/Safe/ownership-appended-to.c`,
+     `test/Driver/safe-fix-taken-out.c`.
+342. **A release function that may be null.** `if (t->drop) t->drop(t->state);
+     free(t);` is how C writes a container whose caller says how its values are
+     released. It was an error, since `t->state` may own a block where `t->drop`
+     is null, and every conversion had to stop there by hand. The test says that
+     what the function would release needs no release without it: where the
+     pointer is null, the argument it would be given is taken for given up. That
+     is so for an `if` with no `else` whose body calls the pointer that it tests
+     and goes on; for `if (drop) drop(p); else free(p);` nothing changes. What
+     such a program loses is a block that it was given with no function for it:
+     a leak, which the leak check of RFC 0065 finds. A loop under such a test
+     may release the elements of an array that is released after it, and so may
+     several, each for its own array. Tests
+     `test/Safe/ownership-release-function.c`, `test/Convert/task-scheduler.c`.
+343. **A call between reading an element and giving it away.** In a tree with
+     its nodes in arrays, `child = n->kids[i]; if (!remove_at(child, id,
+     orphans)) …; orphans[(*m)++] = child; n->kids[i] = NULL;` had an error: a
+     call that is given a pointer to owners may reorder the elements that it
+     leads to, and `child` was then no longer known to be the block of
+     `n->kids[i]`. Two parameters that a function never assigns are kept apart
+     by its callers, so a call that is given `orphans` leaves the elements that
+     are reached from `n` where they are. Test
+     `test/Safe/ownership-child-handed-on.c`.
+344. **An insertion before the node that a comparison found.** `while (*at !=
+     best) at = &(*at)->next; made->next = best; *at = made;` was an error at
+     `made->next = best`, and so was `if (p->first != best) return; made->next =
+     best; p->first = made;`, while the same with `cur = *at` in the place of
+     `best` was accepted. After the comparison `best` is the block of that
+     place, as if it had been read there: it may be stored if the next statement
+     assigns the place, which gives the block up. That holds for a local too
+     that a walk found before, and for a parameter. A loop that may end before
+     it finds the node (`while (*at && *at != best)`) says nothing, and remains
+     an error. Tests `test/Safe/ownership-insert-found.c`,
+     `test/Convert/glyph-pages.c`.
+345. **A struct that is copied and filled anew.** `old = *m; if (!alloc(m, 2 *
+     old.cap)) { *m = old; return false; } … free(old.slots);` is how many
+     tables grow. The copy took the blocks, `*m` still held the pointers when
+     `alloc` ran (`owner-slot`), and where `alloc` stored nothing `*m = old` was
+     said to lose what it had stored (`owner-leak`). Where a function of the
+     file is given a pointer whose struct was copied since, the compiler now
+     clears the owners that the copy took, before the call, if the function
+     stores others there before it reads any, or none with some results. They
+     are null then where it stored none. One that reads what it finds there
+     keeps the error. Tests `test/Safe/ownership-rehashed-copy.c`,
+     `test/Guards/rehashed-copy.c`, `test/Convert/open-addressing.c`.
+346. **Elements that move while the program's own function runs.** Amendment 79
+     lets a loop move each element of an array that is released right after it,
+     and only if nothing that it calls changes an owner. A table that is given
+     its hash as a function, `h = t->hash(t->slots[i].key); … slots[at] =
+     t->slots[i];`, was an error for it: a function that is not followed might
+     find the old array by a path of its own, with pointers to blocks that the
+     new one owns. Such a function may run now if it is given pointers to
+     `const` alone, and the compiler clears each element once it was moved, so
+     that there is nothing to find. Tests: the same, and
+     `test/Guards/rehashed-by-hash.c`.
+347. **The sibling that takes its parent's place.** A tree in which every inner
+     node has two children (the panes of a terminal, a layout, a quadtree of
+     two) loses a leaf by giving its sibling to the grandparent: `struct node
+     *keep = parent->first == n ? parent->second : parent->first; … free(n);
+     free(parent);`. The comparison says more than amendment 281 took from it:
+     where `n`'s link back is `parent` and `parent->first` is *not* `n`, the
+     other of the struct's two owner links owns `n`. So both arms know which
+     link gave its block to `keep` and which one holds `n`, and the release of
+     `n` is the release of that link. This holds for the test written as `?:`,
+     as an `if`, with `!=`, or kept in a flag (`bool left = parent->first ==
+     n;`), and only where `parent` is read from `n`'s link back and given
+     nothing else, `n` is not assigned, and the struct has exactly two owner
+     links, both of which the function names. That `n` is in the other link is
+     compared when the program runs, in the arm that rests on it (`owner-leak`:
+     "'n' is taken out of 'parent->second', which owns another block"). `n` has
+     to be released after the relink, or its link cleared first. Tests
+     `test/Safe/ownership-promoted-sibling.c`, `test/Guards/promoted-sibling.c`.
+348. **What both arms gave up.** `w->root = c ? p->a : p->b; free(p);`, or the
+     same through a local, noted both links as given away, so that the one that
+     was not picked leaked with no error and nothing compared it. Each arm gives
+     up its own; only what both did is gone after them. Test
+     `test/Safe/ownership-one-of-two-links.c`.
 
 ## Measured gates
 

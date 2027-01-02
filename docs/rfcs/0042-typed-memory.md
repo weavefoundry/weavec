@@ -1306,6 +1306,15 @@ bytes at <address>` (the destination is not named); its object line is
     other order: `t->cap = cap; t->keys = k; t->values = v;` compared the new
     count with the blocks that were released, and stopped a program that is
     right. Test `test/Guards/count-of-two.c`.
+53. **A test that ends the process between a pointer and its count (§3).**
+    `t->at = calloc(n, sizeof *t->at); if (!t->at) abort(); t->n = n;` was an
+    error: a statement that leaves the block may not stand between the two
+    (amendment 51). Where it leaves by `abort`, `_exit` or a failed `assert`,
+    nothing of the program runs after it that could tell whether the count was
+    set, so that the two are read side by side. `exit` and functions of the
+    program stay: a handler of `atexit`, or one that is reached by `longjmp`,
+    may walk over the object by its count. Test
+    `test/Safe/counted-pair-aborts.c`.
 
 ## Measured gates
 

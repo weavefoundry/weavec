@@ -744,7 +744,7 @@ written by hand.
     results ask for. `if (t->drop) t->drop(t->data); free(t);` releases
     `t->data` on one way only; the note proposed `if (t->data) abort();` before
     `free(t)`, which would stop every program that releases it. The choice is
-    `else if (t->data) abort();` after that `if`. And a function that takes one
+    `else if (t->data) abort();` after that `if` (since RFC 0043, amendment 342, only for another test than that of the function itself). And a function that takes one
     node out of what a parameter owns is no longer proposed as one that releases
     all of it (`WEAVEC_DROPS`): every owner has to be null or given up where it
     returns, and the function has to be given what the lost block is in. Tests:
@@ -1014,6 +1014,60 @@ written by hand.
     its owner (or one that owned another variable's block already); the links of
     the others are references. What a fix writes in a block is indented as the
     first statement of the function is.
+92. **Links back are no rivals.** `low->left = l->left; low->left->up = low; *at
+    = low;` gives one block to `*at` and to `up`, and `weavec fix` asked which
+    of the two places owns it. A node is not stored in an object that it leads
+    to itself but to refer to it, so that the assignment says nothing of who
+    owns it. Tests `test/Driver/safe-fix-links-back.c`,
+    `test/Convert/order-book.c`.
+93. **A flag that says what a union holds.** `if (n->leaf) free(n->u.key); else
+    free(n->u.kids);` tests a field alone, with no value, and the evidence of
+    RFC 0054 (E9) read only comparisons and `switch` labels, so that each use of
+    the union was an error with no fix. Where no read is under a comparison,
+    every test of this kind is of one field, and each of its two values goes
+    with a member of its own, they say `WEAVEC_TAGGED_BY(leaf)`,
+    `WEAVEC_WHEN(true)` and `WEAVEC_WHEN(false)`. A `bool` counts, and an
+    integer that the file gives nothing but 0, 1 and what comparisons give, with
+    `WEAVEC_WHEN(1)` and `WEAVEC_WHEN(0)`. A test of a flag beside comparisons
+    of another field says nothing. Tests `test/Driver/safe-fix-flag-tag.c`,
+    `test/Convert/hash-trie.c`.
+94. **A node that a function takes out by its links back.** `if (n->prev)
+    n->prev->next = n->next; else l->head = n->next; … free(n);` showed the
+    fixer a parameter that is released, and it wrote `WEAVEC_OWNED` on it: each
+    caller then had to give up a node that the list owned, and the next round
+    cleared the link or the list for it, which lost the nodes behind it. What is
+    released so is the list's: the fixer writes the annotations on the link and
+    on the head instead, also where another node takes the place (`with->next =
+    n->next; … l->head = with;`). And a loop that saves the next node (`next =
+    n->next; free(n); n = next;`) goes along the link as `n = n->next` does,
+    which says which of two links owns. Test `test/Driver/safe-fix-taken-out.c`.
+95. **A struct that is moved out of an array of copies.** A node of an R-tree is
+    split by copying its entries to a local array and dealing them out:
+    `n->entries[n->count++] = all[a];`, and later a loop over `all[i]` that
+    leaves `a` out. The choice was `all[a] = (struct entry){0};`, which changes
+    what the loop reads of the rest. Where a struct has one owner and nothing
+    else that owns a block, and the code after it names the array by another
+    index, the fix is now the owner alone, likely: `all[a].child = NULL;`. Test
+    `test/Convert/r-tree.c`.
+96. **A pointer to a function that a function of the file calls.**
+    `host_start(h, p)`, which calls `p->ops->start(h, p)`, may release what `h`
+    owns for all that the type of `start` says, so `p` could not be used after
+    it, and nothing was proposed. The function of the file that is called shows
+    which call in it ends the borrow (RFC 0043, amendment 202), and that may be
+    one through a pointer now: the fix is `WEAVEC_PRESERVES` on the parameters
+    in the pointer's type and on the functions that it is given, if each of them
+    shows it (amendment 90). A call with several parameters through which owners
+    may change gets them one after the other, and only if all of them will.
+    Tests `test/Driver/safe-fix-preserves-within.c`,
+    `test/Convert/plugin-host.c`.
+97. **A pointer to a link, whoever else holds the blocks.** `a->tail =
+    &a->head;`, where `a->head` owns, asks that what `a->tail` points to says so
+    too. That was written only if what the function shows made the place behind
+    `a->tail` the one that owns the blocks, and where the same blocks stand in a
+    third place too, such as a timer's message, nothing was written, and nothing
+    could be used afterwards. What a pointer points to is no holder of its own:
+    the address says it. The fix is always written. Test
+    `test/Driver/safe-fix-tail-pointer.c`.
 
 ## Measured gates
 

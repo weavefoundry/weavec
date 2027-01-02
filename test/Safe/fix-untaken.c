@@ -41,16 +41,17 @@ void two(struct queue *q) {
 }
 struct task {
   void *WEAVEC_OWNED data;
+  int started;
   void (*drop)(void *WEAVEC_OWNED);
 };
 void three(struct task *WEAVEC_OWNED t) {
-  // CHECK: :[[#@LINE+2]]:{{[0-9]+}}: note: choice: if 't->data' is always null where 't->drop' does not hold, say so after that 'if': 'else if (t->data) abort();'
-  if (t->drop)
+  // CHECK: :[[#@LINE+2]]:{{[0-9]+}}: note: choice: if 't->data' is always null where 't->started' does not hold, say so after that 'if': 'else if (t->data) abort();'
+  if (t->started)
     t->drop(t->data);
   free(t);
 }
 void four(struct task *WEAVEC_OWNED t) {
-  if (t->drop)
+  if (t->started)
     t->drop(t->data);
   else if (t->data)
     abort();

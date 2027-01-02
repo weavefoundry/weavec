@@ -3907,13 +3907,22 @@ struct FixPlanner::Impl {
         for (const clang::Expr *value : given) {
           if (!goesAlong(value, variable, values))
             continue;
-          for (const clang::Expr *start : given)
+          const auto along = [&](const clang::Expr *start) {
             if (const auto slot = slotOf(start)) {
               Holder &holder = all[*slot];
               holder.walked = true;
               if (releasedInTurn.contains(variable))
                 holder.emptied = true;
             }
+          };
+          for (const clang::Expr *start : given)
+            along(start);
+          // (`next = n->next; free(n); n = next;`: it goes along the link.)
+          if (const auto saved = values.find(variableOf(value));
+              saved != values.end())
+            for (const clang::Expr *link : saved->second)
+              if (goesAlong(link, variable, values))
+                along(link);
         }
       // So does what takes its first element off: `h = l->head; l->head =
       // h->next;`.
@@ -3961,6 +3970,12 @@ struct FixPlanner::Impl {
         const auto *member = llvm::dyn_cast_or_null<clang::MemberExpr>(to);
         return member == nullptr ? std::string() : text(member->getBase());
       };
+      // (`low->left->up = low;`: a link back owns nothing.)
+      const auto back = [&](const Store &store) {
+        const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(store.at);
+        return assign != nullptr && storesReference(*assign, *function);
+      };
+      llvm::erase_if(stores, back);
       for (auto first = stores.begin(); first != stores.end(); ++first)
         for (auto second = std::next(first); second != stores.end(); ++second) {
           // (Where one call stores it in two, the callee's body says how.)
@@ -4056,6 +4071,90 @@ struct FixPlanner::Impl {
         }
     }
     return all;
+  }
+
+  /// Amendment 94: the places that have the block of `owner`, a parameter that
+  /// its function takes out of a list through the node's link back: the link,
+  /// and the other places that the same value goes to (`if (n->prev)
+  /// n->prev->next = n->next; else l->head = n->next;`, and so with the node
+  /// that takes its place). None for any other.
+  DeclSet<Slot> listsOf(const Owner &owner) const {
+    DeclSet<Slot> places;
+    const auto *parameter =
+        llvm::dyn_cast<clang::ParmVarDecl>(owner.declaration);
+    const auto *function =
+        parameter == nullptr || owner.depth != 0
+            ? nullptr
+            : llvm::dyn_cast<clang::FunctionDecl>(parameter->getDeclContext());
+    function = function == nullptr ? nullptr : function->getDefinition();
+    if (function == nullptr || ast.getLangOpts().CPlusPlus)
+      return places;
+    parameter = function->getParamDecl(parameter->getFunctionScopeIndex());
+    // `f`, of `n->prev->f`, where `prev` is another link of the node.
+    const auto before = [&](const clang::Expr *to) -> const clang::FieldDecl * {
+      const auto *link = llvm::dyn_cast<clang::MemberExpr>(to->IgnoreParens());
+      const auto *back = link == nullptr || !link->isArrow()
+                             ? nullptr
+                             : llvm::dyn_cast<clang::MemberExpr>(
+                                   link->getBase()->IgnoreParenImpCasts());
+      const auto *field =
+          link == nullptr
+              ? nullptr
+              : llvm::dyn_cast<clang::FieldDecl>(link->getMemberDecl());
+      return back != nullptr && back->isArrow() && field != nullptr &&
+                     variableOf(back->getBase()) == parameter &&
+                     back->getMemberDecl() != field &&
+                     clang::ASTContext::hasSameUnqualifiedType(
+                         link->getType(), parameter->getType())
+                 ? field
+                 : nullptr;
+    };
+    llvm::SmallVector<const clang::BinaryOperator *, 8> assigns;
+    const clang::FieldDecl *link = nullptr;
+    const clang::Expr *value = nullptr;
+    forEachStatement(function->getBody(), [&](const clang::Stmt *each) {
+      const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(each);
+      if (assign == nullptr || assign->getOpcode() != clang::BO_Assign)
+        return;
+      assigns.push_back(assign);
+      if (const clang::FieldDecl *next = before(assign->getLHS())) {
+        link = next;
+        value = assign->getRHS();
+      }
+    });
+    const auto isLink = [&](const clang::Expr *e) {
+      const auto *member =
+          llvm::dyn_cast<clang::MemberExpr>(e->IgnoreParenImpCasts());
+      return member != nullptr && member->isArrow() &&
+             member->getMemberDecl() == link &&
+             variableOf(member->getBase()) == parameter;
+    };
+    if (link == nullptr)
+      return places;
+    // What goes there has the rest of the list: the link, or a node that has.
+    const clang::VarDecl *with = variableOf(value);
+    const bool passes =
+        isLink(value) ||
+        (with != nullptr &&
+         llvm::any_of(assigns, [&](const clang::BinaryOperator *assign) {
+           const auto *to = llvm::dyn_cast<clang::MemberExpr>(
+               assign->getLHS()->IgnoreParens());
+           return to != nullptr && to->isArrow() &&
+                  to->getMemberDecl() == link &&
+                  variableOf(to->getBase()) == with && isLink(assign->getRHS());
+         }));
+    if (!passes)
+      return places;
+    places.insert(Slot{link->getCanonicalDecl(), 0U});
+    for (const clang::BinaryOperator *assign : assigns)
+      if (with != nullptr ? variableOf(assign->getRHS()) == with
+                          : isLink(assign->getRHS()))
+        if (const auto slot = slotOf(assign->getLHS());
+            slot && llvm::isa<clang::FieldDecl>(slot->first) &&
+            clang::ASTContext::hasSameUnqualifiedType(
+                behind(slot->first, slot->second), parameter->getType()))
+          places.insert(*slot);
+    return places;
   }
 
   /// The link of a node that `value` reads to put it where `parameter` is in a
@@ -5179,6 +5278,15 @@ struct FixPlanner::Impl {
             found.push_back(each);
         continue;
       }
+      // (`n->prev->next = n->next; … free(n);`: so did the list.)
+      if (const DeclSet<Slot> places = listsOf(owner); !places.empty()) {
+        for (const Slot &place : places)
+          if (const Owner each{.declaration = place.first,
+                               .depth = place.second};
+              !llvm::is_contained(found, each))
+            found.push_back(each);
+        continue;
+      }
       const clang::QualType type = behind(owner.declaration, owner.depth);
       if (isLibrary(*pattern(owner.declaration)) || type.isNull() ||
           !type->isPointerType() || type->isFunctionPointerType() ||
@@ -5213,10 +5321,14 @@ struct FixPlanner::Impl {
               llvm::dyn_cast<clang::FunctionDecl>(owner.declaration);
           finder != nullptr && owner.depth == 0 && onlyFinds(*finder))
         continue;
+      // (`a->tail = &a->head;`: what it points to is an owner already.)
+      const bool pointsToOwner =
+          want.declaration == owner.declaration && owner.depth != 0;
       if (std::string others;
-          owner.depth != 0 ||
-          !llvm::isa<clang::FunctionDecl, clang::ParmVarDecl>(
-              owner.declaration)) {
+          !pointsToOwner &&
+          (owner.depth != 0 ||
+           !llvm::isa<clang::FunctionDecl, clang::ParmVarDecl>(
+               owner.declaration))) {
         const Standing stands = standing(owner, others);
         if (stands == Standing::Reference) {
           // (`free(l->tail)`: what owns it is the other end.)
