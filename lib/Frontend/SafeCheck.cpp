@@ -52,6 +52,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 
@@ -1242,12 +1243,79 @@ static bool onlySometimes(const clang::Stmt &body, const clang::Stmt &first,
   return under;
 }
 
+/// Whether `value` is null, or what `p->head = p->tail = NULL` gives.
+static bool givesNull(const clang::Expr *value, const clang::ASTContext &ast) {
+  while (const auto *inner = llvm::dyn_cast<clang::BinaryOperator>(
+             value->IgnoreParenImpCasts())) {
+    if (inner->getOpcode() != clang::BO_Assign)
+      return false;
+    value = inner->getRHS();
+  }
+  // (It asks for a context that is not `const`, and changes nothing of it.)
+  return value->isNullPointerConstant(
+             const_cast<clang::ASTContext &>(ast), // NOLINT(*-const-cast)
+             clang::Expr::NPC_ValueDependentIsNotNull) !=
+         clang::Expr::NPCK_NotNull;
+}
+
+/// Calls `visit` with what `value` may be: each arm of a `?:`.
+static void eachArm(clang::Expr &value,
+                    llvm::function_ref<void(clang::Expr &)> visit) {
+  const auto *either =
+      llvm::dyn_cast<clang::ConditionalOperator>(throughCasts(&value));
+  if (either == nullptr) {
+    visit(*throughCasts(&value));
+    return;
+  }
+  eachArm(*either->getTrueExpr(), visit);
+  eachArm(*either->getFalseExpr(), visit);
+}
+
+/// The first of the links that `values` are, if they are two links of one node
+/// that a local points to, and null or not.
+static clang::MemberExpr *linksOfOne(llvm::ArrayRef<clang::Expr *> values,
+                                     const clang::ASTContext &ast) {
+  clang::MemberExpr *first = nullptr;
+  bool several = false;
+  bool only = true;
+  for (clang::Expr *value : values)
+    eachArm(*value, [&](clang::Expr &each) {
+      if (givesNull(&each, ast))
+        return;
+      auto *link = llvm::dyn_cast<clang::MemberExpr>(&each);
+      const clang::VarDecl *node = link == nullptr || !link->isArrow()
+                                       ? nullptr
+                                       : variableRead(*link->getBase());
+      if (node == nullptr || !ownerLink(*link->getMemberDecl(), ast) ||
+          (first != nullptr && variableRead(*first->getBase()) != node)) {
+        only = false;
+        return;
+      }
+      several = several || (first != nullptr &&
+                            first->getMemberDecl() != link->getMemberDecl());
+      if (first == nullptr)
+        first = link;
+    });
+  return only && several ? first : nullptr;
+}
+
+/// `n->left`, where `value` is `n->left ? n->left : n->right`.
+static clang::MemberExpr *linksIn(clang::Expr &value,
+                                  const clang::ASTContext &ast) {
+  return llvm::isa<clang::ConditionalOperator>(value)
+             ? linksOfOne({&value}, ast)
+             : nullptr;
+}
+
 Replacements::Replacements(const clang::Stmt *body,
                            const clang::ASTContext &ast) {
   using Assigns = llvm::SmallVector<const clang::BinaryOperator *, 8>;
   Assigns passes;
   Assigns stores;
   Parts parts;
+  llvm::MapVector<const clang::VarDecl *, llvm::SmallVector<clang::Expr *, 2>>
+      values;
+  llvm::SmallPtrSet<const clang::VarDecl *, 2> exposed;
   std::vector<const clang::Stmt *> left;
   if (!ast.getLangOpts().CPlusPlus)
     left.push_back(body);
@@ -1260,8 +1328,10 @@ Replacements::Replacements(const clang::Stmt *body,
     if (const auto *address = llvm::dyn_cast<clang::UnaryOperator>(each);
         address != nullptr && address->getOpcode() == clang::UO_AddrOf)
       if (const clang::VarDecl *local =
-              variableNamed(*address->getSubExpr()->IgnoreParens()))
+              variableNamed(*address->getSubExpr()->IgnoreParens())) {
         saved[local] = nullptr;
+        exposed.insert(local);
+      }
     if (const auto *test = llvm::dyn_cast<clang::IfStmt>(each);
         test != nullptr && test->getElse() != nullptr) {
       parts.ways.emplace_back(assignmentsIn(test->getThen()),
@@ -1303,8 +1373,11 @@ Replacements::Replacements(const clang::Stmt *body,
     if (const auto *declaration = llvm::dyn_cast<clang::DeclStmt>(each)) {
       for (const clang::Decl *declared : declaration->decls())
         if (const auto *local = llvm::dyn_cast<clang::VarDecl>(declared);
-            local != nullptr && local->hasInit())
+            local != nullptr && local->hasInit()) {
           parts.given.push_back(local->getInit());
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+          values[local].push_back(const_cast<clang::Expr *>(local->getInit()));
+        }
     } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(each)) {
       parts.given.insert(parts.given.end(), call->arg_begin(), call->arg_end());
     }
@@ -1322,6 +1395,7 @@ Replacements::Replacements(const clang::Stmt *body,
           saved.try_emplace(local, throughCasts(assign->getRHS()));
       if (!first)
         known->second = nullptr;
+      values[local].push_back(assign->getRHS());
     }
     const auto *to =
         llvm::dyn_cast<clang::MemberExpr>(assign->getLHS()->IgnoreParens());
@@ -1349,6 +1423,10 @@ Replacements::Replacements(const clang::Stmt *body,
       stores.push_back(assign);
     }
   }
+  for (const auto &[local, given] : values)
+    if (local->hasLocalStorage() && !exposed.contains(local))
+      if (clang::MemberExpr *link = linksOfOne(given, ast))
+        picked.try_emplace(local, link);
   for (const clang::BinaryOperator *pass : passes) {
     const clang::MemberExpr *to = nodeMember(
         *llvm::cast<clang::MemberExpr>(pass->getLHS()->IgnoreParens()));
@@ -1398,21 +1476,6 @@ Replacements::Replacements(const clang::Stmt *body,
     findExchange(*test, parts, ast);
   for (const clang::BinaryOperator *equality : parts.equalities)
     findChild(*equality, parts, ast);
-}
-
-/// Whether `value` is null, or what `p->head = p->tail = NULL` gives.
-static bool givesNull(const clang::Expr *value, const clang::ASTContext &ast) {
-  while (const auto *inner = llvm::dyn_cast<clang::BinaryOperator>(
-             value->IgnoreParenImpCasts())) {
-    if (inner->getOpcode() != clang::BO_Assign)
-      return false;
-    value = inner->getRHS();
-  }
-  // (It asks for a context that is not `const`, and changes nothing of it.)
-  return value->isNullPointerConstant(
-             const_cast<clang::ASTContext &>(ast), // NOLINT(*-const-cast)
-             clang::Expr::NPC_ValueDependentIsNotNull) !=
-         clang::Expr::NPCK_NotNull;
 }
 
 /// Whether `place`, no local, is an owner.
@@ -1909,9 +1972,14 @@ static clang::MemberExpr *findUnlinkedBy(const clang::BinaryOperator &assign,
     return before.back;
   // (`struct node *next = n->next; … l->head = next;`)
   if (auto *named = llvm::dyn_cast<clang::DeclRefExpr>(value))
-    if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl()))
-      if (clang::Expr *first = replaced.savedIn(*local))
+    if (const auto *local = llvm::dyn_cast<clang::VarDecl>(named->getDecl())) {
+      if (clang::MemberExpr *either = replaced.pickedIn(*local))
+        value = either;
+      else if (clang::Expr *first = replaced.savedIn(*local))
         value = first;
+    }
+  if (clang::MemberExpr *either = linksIn(*value, ast))
+    value = either;
   auto *member = llvm::dyn_cast<clang::MemberExpr>(value);
   clang::MemberExpr *link = member == nullptr ? nullptr : nodeMember(*member);
   if (assign.getOpcode() != clang::BO_Assign || link == nullptr ||

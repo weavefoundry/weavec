@@ -108,13 +108,13 @@ void in_place(T *t) {
 }
 // expected-error@+1 {{'t' and '&t->root' overlap, and 'first' may change owners through argument 2 [weavec-safe:call-alias]}}
 int w1(T *t) { return first(t, &t->root); }
-// expected-error@+1 {{'t' and '&t->root' overlap, and 'second' may change owners through argument 2 [weavec-safe:call-alias]}}
+// expected-error@+1 {{'&t->root' and 't' overlap, and 'second' may change owners through argument 1 [weavec-safe:call-alias]}}
 int w2(T *t) { return second(t, &t->root); }
 // expected-error@+1 {{'t' and '&t->root' overlap, and 'deeper' may change owners through argument 2 [weavec-safe:call-alias]}}
 int w3(T *t) { return deeper(t, &t->root); }
 // expected-error@+1 {{'t' and '&t->root' overlap, and 'both' may change owners through argument 2 [weavec-safe:call-alias]}}
 void w4(T *t) { both(t, &t->root); }
-// expected-error@+1 {{'t' and '&t->root->l' overlap, and 'second' may change owners through argument 2 [weavec-safe:call-alias]}}
+// expected-error@+1 {{'&t->root->l' and 't' overlap, and 'second' may change owners through argument 1 [weavec-safe:call-alias]}}
 int w5(T *t) { return t->root ? second(t, &t->root->l) : 0; }
 void apart(T *t, T *u) {
   first(t, &t->spare);

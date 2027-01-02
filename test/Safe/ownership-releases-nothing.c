@@ -127,7 +127,7 @@ static void push(struct linker *ld, struct file *WEAVEC_OWNED *slot) {
 }
 void push_first(struct linker *ld) {
   if (ld->room > 0)
-// expected-error@+1 {{'ld' and '&ld->table[0]' overlap, and 'push' may change owners through argument 2 [weavec-safe:call-alias]}}
+// expected-error@+1 {{'&ld->table[0]' and 'ld' overlap, and 'push' may change owners through argument 1 [weavec-safe:call-alias]}}
     push(ld, &ld->table[0]); // bad
 }
 static void swap_in(struct linker *ld, struct file *file) {

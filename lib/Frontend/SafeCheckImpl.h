@@ -774,6 +774,12 @@ public:
   /// What the local `next` is given, `n->next`, if that is all it ever holds.
   [[nodiscard]] clang::Expr *savedIn(const clang::VarDecl &local) const;
 
+  /// Amendment 331: `n->left`, if `local` holds one of two links of `n`, or
+  /// null, and nothing else: `child = n->left ? n->left : n->right;`.
+  [[nodiscard]] clang::MemberExpr *pickedIn(const clang::VarDecl &local) const {
+    return picked.lookup(&local);
+  }
+
   /// Amendment 152: `n->prev`, where `assign` takes `n`, the last of its list,
   /// out of it: `n->prev->next = NULL;`, or `l->head = NULL;` on the other
   /// branch.
@@ -869,6 +875,7 @@ private:
   llvm::SmallPtrSet<const clang::BinaryOperator *, 2> firsts;
   /// Amendment 150: of locals with no initializer, the one value of each.
   llvm::SmallDenseMap<const clang::VarDecl *, clang::Expr *, 4> saved;
+  llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 4> picked;
   llvm::SmallDenseMap<const clang::VarDecl *, clang::MemberExpr *, 2> links;
   llvm::SmallPtrSet<const clang::BinaryOperator *, 4> putting;
   llvm::SmallDenseMap<const clang::BinaryOperator *, clang::MemberExpr *, 2>
@@ -946,6 +953,9 @@ struct OwnerSummary {
   bool fresh = false;
   /// Those that are, by their path.
   std::set<std::vector<const clang::FieldDecl *>> nulls;
+  /// Amendment 328: those that hold what a parameter was given and nothing
+  /// else, by its number: null where that is.
+  std::map<std::vector<const clang::FieldDecl *>, unsigned> holds;
   /// Amendment 152: the links of the node it returns, which it took out as the
   /// last of its list, of which it knows nothing.
   DeclSet<const clang::FieldDecl *> lasts;

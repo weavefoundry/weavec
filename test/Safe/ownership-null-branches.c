@@ -29,17 +29,14 @@ void clear(Tree *WEAVEC_OWNED t) {
 void stored(Tree * WEAVEC_OWNED * root, Tree *x) {
   Tree *a = x->l;
   if (a)
+// expected-error@+1 {{'a' is given up while 'x->l' still owns its block [weavec-safe:owner-moved]}}
     *root = a;
   x->l = NULL;
   if (!a)
     return;
-// expected-error@+1 {{'a->s' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   free(a->s);
-// expected-error@+1 {{'a->l' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   clear(a->l);
-// expected-error@+1 {{'a->r' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
   clear(a->r);
-// expected-error@+1 {{'a' is given up again after it was moved into '*root' [weavec-safe:owner-moved]}}
   free(a);
 }
 void stored_in_member(Tree *y, Tree *x) {

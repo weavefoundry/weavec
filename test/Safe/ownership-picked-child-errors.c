@@ -58,24 +58,16 @@ int a3(struct t *t, struct n *z0) {
   struct n *z = z0;
   struct n *c = z->left ? z->left : z->right;
   put(t, z, c);
-// expected-error@+2 {{'z->left' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
-// expected-error@+1 {{'z->right' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
   free(z);
-// expected-error@+3 {{'z0' points into what 'z' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
-// expected-error@+2 {{'z0->left' is left moved when 'a3' returns [weavec-safe:owner-moved]}}
-// expected-error@+1 {{'z0->right' is left moved when 'a3' returns [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'z0' points into what 'z' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   return z0->k;
 }
 int a4(struct t *t, struct n *z0) {
   struct n *z = z0;
   struct n *c = z->left ? z->left : z->right;
   put(t, z, c);
-// expected-error@+2 {{'z->left' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
-// expected-error@+1 {{'z->right' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
   free(z);
-// expected-error@+3 {{'z0' points into what 'z' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
-// expected-error@+2 {{'z0->left' is left moved when 'a4' returns [weavec-safe:owner-moved]}}
-// expected-error@+1 {{'z0->right' is left moved when 'a4' returns [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'z0' points into what 'z' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   return z0->left ? 1 : 0;
 }
 void a5(struct t *t, struct n *z) {
@@ -97,11 +89,9 @@ void a6(struct t *t, struct n *z) {
 void a7(struct t *t, struct n *z) {
   struct n *l = z->left, *r = z->right;
   struct n *c = l ? l : r;
-// expected-error@+1 {{'c' owns its block on some paths that lead here and only borrows one on others [weavec-safe:owner-moved]}}
   put(t, z, c);
-// expected-error@+1 {{'z->right' may still own its block when 'z' is released [weavec-safe:owner-leak]}}
   free(z);
-// expected-error@+1 {{'l' is given up again after it was moved into 'c' [weavec-safe:owner-moved]}}
+// expected-error@+1 {{'l' is given up while 'z->left' still owns its block [weavec-safe:owner-moved]}}
   free(l);
 }
 void a8(struct t *t, struct n *z) {

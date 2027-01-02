@@ -330,8 +330,8 @@ int qb2(S * WEAVEC_OWNED * r) {
   while (*p != n)
     p = &(*p)->next;
   *p = n->next;
-// expected-error@+1 {{'n' is given up while '*r' still owns its block [weavec-safe:owner-moved]}}
   free(n);
+// expected-error@+1 {{'x' points into what 'n' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   return x ? x->v : 0;
 }
 int qb3(S * WEAVEC_OWNED * r) {
@@ -676,11 +676,8 @@ static T *WEAVEC_OWNED bad1(R *r, T *n) {
   T *x = n->next;
   *p = x;
   if (x) {
-// expected-error@+1 {{'r->head' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
     r->head = x->next;
-// expected-error@+1 {{'x' points into what 'r->head' owned before it was replaced [weavec-safe:stale-borrow]}}
     x->next = NULL;
-// expected-error@+1 {{'x' is given up again after it was moved into '*p' [weavec-safe:owner-moved]}}
     tdrop(x);
   }
   n->next = NULL;

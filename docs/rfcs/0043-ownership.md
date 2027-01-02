@@ -3970,6 +3970,89 @@ conversion agents reported (S7). They override the body.
      with it. So `w` is still in the list when `top` is released. A second node
      that is released needs a second comparison. An array's block has no such
      fact: `w` may be another element of it.
+328. **Made from nothing.** `e = make(op, NULL, NULL);` gives a node with no
+     children, where `make` ends with `e->left = left; e->right = right; return
+     e;`. The compiler knew of the owners in what a function returns which are
+     null whatever it was given, and not of those that hold what a parameter was
+     given and nothing else: they are null where the argument is. It holds for a
+     node that the function makes in its one value (a call that gives an owner,
+     in which that owner is null), if the function has one store of another
+     value than null in that member, of a parameter that it never assigns, takes
+     no address of the member, gives the node to no function of the program, and
+     calls none that could reach the node after it was stored elsewhere. A
+     function that returns what such a call returns, `return make(op, NULL,
+     left);`, passes it on. So `free(e)` needs no release of the children first.
+     Where a function returns its block on some paths and has stored it on
+     others, `if (dir) dir->kids[dir->n++] = f; return f;`, the note says what
+     to do: one function makes the block, another stores it.
+329. **An array of owners that is only read.** `merged(a->names, a->columns)`,
+     given the strings of a `const struct table *a`, was an error wherever the
+     parameter is a `char *WEAVEC_OWNED *`: a pointer to owners that is not to
+     `const` may replace them. Where the body of the function is in sight and
+     changes none of them, as amendment 39 asks of a pointer to a struct, the
+     call borrows what it is given. What was read out of the array before the
+     call is still there after it.
+330. **A struct that is copied, and then given owners of its own.** `*n = *r;
+     n->name = strdup(r->name); n->next = NULL;` is how C copies an object, and
+     `*n = *r` was a move: an error where `r` points to `const`, and elsewhere
+     `r->name` was gone. The owners stay with the struct that is copied if that
+     is reached through a pointer to `const`, or if each owner of the new struct
+     is assigned by a statement of the same block that follows, before anything
+     else names it. The new struct then has copies: a use of one, or of the
+     whole struct, is `owner-moved` until it is assigned, and the error names
+     the place that owns the block. One may be read for the value that replaces
+     it (`n->name = strdup(n->name);`), if only assignments and early returns
+     stand between. A local that only reads what was copied (`const struct item
+     i = list[k];`) needs nothing. The pointer stays in the new struct while a
+     function runs only if that struct is a block of a local owner, or if the
+     function can change no owner (`owner-slot` otherwise). In an element of an
+     array, which no name follows (`c.at[i] = v->at[i];`), each owner has to be
+     assigned next, whatever the source is, and no other function runs before
+     the last. Of a tagged union, the member to assign is the one that the tag
+     names, and a test of the tag of either struct says which (`struct value c =
+     *v; if (v->tag == TEXT) c.u.text = strdup(v->u.text);`), until something
+     may have changed one. `memcpy(n, r, sizeof *n);` is still an error, whose
+     certain fix is `*n = *r`.
+331. **Deletion from a binary tree that has no pointers to the parents.** The
+     textbooks' deletion finds the node `l` by a walk that keeps the node before
+     (`up`), and was accepted only where the links went through a `struct node
+     **` or a pointer to the parent. Three forms of it are followed now. (a) *At
+     most one child:* `child = l->left ? l->left : l->right;`, or the same by an
+     `if`, picks one of two links of one node: the local is a borrow of
+     whichever it was, and the link that was not picked is compared with null
+     when `l` is released, if no test said that it is (amendment 280). (b) *The
+     next node's value is copied:* `low = l->right; while (low->left) { above =
+     low; low = low->left; }` keeps where the walk began, as amendment 166 keeps
+     the head of a list: after `above == l` (or `low == l->right`, `!above`) the
+     walker is what it was first read from, and after the opposite it is a link
+     of `above`. (c) *The next node takes the place:* `above->left = low->right;
+     low->right = l->right; low->left = l->left;`, in either branch or after it,
+     and `low` stored where `l` was. A local that walks only by links of its own
+     from a link of `l` (`walksBelow`) is a node below `l`, and the function
+     takes it out as it takes `l` out. What the rules cannot know there is
+     compared when the program runs, as before: a subtree that is lost is
+     `owner-leak` at the release, a node that was not in the place is
+     `owner-leak` at the assignment. Tests `test/Safe/ownership-tree-removal.c`,
+     `test/Safe/ownership-tree-removal-errors.c`, `test/Guards/tree-removal.c`.
+332. **Two walks in one deletion.** In amendment 331's third form the node that
+     is replaced was found by a walk itself, so that both it and its parent may
+     have another name (`b->root->left`). What stands above each walker is kept
+     when it steps (`low = low->left;` leaves the old `low` above the new one),
+     an assignment to a link of such a node does not touch the walkers below it,
+     and what a local moved out under the other name on one path only is joined
+     as the same. Where paths that a test tells apart ask for different
+     comparisons with null (amendment 280's ways), the comparison stands on all
+     of them if each one needs it or knows its answer, as for the places that a
+     node is taken out of; so `if (!l.count) l.head = n;`, after a call that may
+     have reset the list, is accepted and compared. The reading that takes
+     blocks late (amendment 275) also stands if it leaves one error where the
+     first reading leaves more than two: that one is then the cause. And `*at =
+     s;`, which takes `old` out of the place on other paths, is compared on the
+     path where `old` is null, too: the place has to be empty there. A loop that
+     counts down from where a `for` starts it (`for (i = v->n; i > 0; i--)
+     free(v->d[i - 1]);`) lowers its index, as one whose index a declaration
+     starts does. Tests `test/Guards/list-reset.c`,
+     `test/Guards/insert-or-replace.c`, `test/Safe/ownership-loops-down.c`.
 
 ## Measured gates
 

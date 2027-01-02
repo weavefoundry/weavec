@@ -1293,6 +1293,7 @@ A library of your own says it with `WEAVEC_OWNED` on the result and the paramete
 
 - **Start it empty,** with `= {0}` or `calloc`, return it by value from a function, or give it to an `init` function that sets every member.
 - **Copying** such a struct moves its owners to the copy, and so does passing it by value. If the original stays reachable, as an element of an array does, assign it in the next statement: `(struct item){0}`, or another element to swap the two.
+- **Copying an object** is the same assignment with owners of its own after it: `*n = *item; n->name = strdup(item->name); n->next = NULL;`. The owners then stay with `item`. So they do if `item` is a pointer to `const`, and until you assign them, the members of `n` cannot be used.
 - **Passing one by value** moves its owners into the call, which is right for `push(vm, v)`. A function that only looks at it says that the caller keeps them: `void show(struct value WEAVEC_BORROWED v)`. `weavec fix` writes that where a caller goes on using the struct.
 - **A struct you keep by value** has no block of its own to free. Give its destructor a `WEAVEC_DROPS` parameter: it releases what is inside and leaves it null. A caller that forgets to call it gets an `owner-leak` error.
 - **`const` matters.** A call that receives a non-`const` pointer to a struct may change the owners in it, so it ends your borrows from them. Take `const` in functions that only read.

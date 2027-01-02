@@ -509,10 +509,7 @@ void b3_e(Node * WEAVEC_OWNED * head, Node *WEAVEC_OWNED x) {
 void b4_e(Node * WEAVEC_OWNED * head) {
   Node *WEAVEC_OWNED *p = head;
   Node *n;
-// expected-error@+4 {{'p' points into what 'n->next' owned before it was moved into '*head' [weavec-safe:stale-borrow]}}
-// expected-error@+3 {{'*p' may be '*head', which may have been moved into 'n' [weavec-safe:owner-moved]}}
-// expected-error@+2 {{'*p' is moved out and still holds the pointer [weavec-safe:owner-slot]}}
-// expected-error@+1 {{'n' is assigned over while it may still own its block [weavec-safe:owner-leak]}}
+// expected-error@+1 {{'p' points into what 'n' owned before it was released by 'free' [weavec-safe:stale-borrow]}}
   while ((n = *p)) {
     p = &n->next;
     if (n->v) {

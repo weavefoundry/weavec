@@ -230,6 +230,40 @@ The conversion is checked the same way, and so is `container_of`, which goes fro
 
 The runtime knows the type of every heap block whose allocation says so, such as `malloc(sizeof *p)`. It also knows the type of each global, and of each local of a safe function that becomes a `void *`. Memory it knows nothing about, such as a mapping, is believed. `WEAVEC_RT_STATS=1` counts those conversions.
 
+## Lists of links inside the objects
+
+A list of `struct link` members finds objects of any type, and owns none of them: each link points into the middle of a block. What `container_of` gives is a reference. So let something else own the objects, such as a member of their own type or an array, and keep the links to find them by:
+
+```c accepted
+struct link { struct link *prev, *next; };
+struct task {
+  struct link ready;                // refers to its neighbors
+  struct task *WEAVEC_OWNED next;   // owns the next task
+};
+struct tasks { struct task *WEAVEC_OWNED all; struct link ready; };
+
+struct task *first_ready(struct tasks *t) {
+  struct link *l = t->ready.next;
+  if (l == &t->ready)
+    return NULL;
+  return (struct task *)((char *)l - offsetof(struct task, ready));
+}
+
+void task_finish(struct tasks *t, struct task *done) {
+  done->ready.prev->next = done->ready.next;
+  done->ready.next->prev = done->ready.prev;
+  struct task *WEAVEC_OWNED *at = &t->all;
+  while (*at && *at != done)
+    at = &(*at)->next;
+  if (!*at)
+    return;
+  *at = done->next;
+  free(done);
+}
+```
+
+If the objects are in one such list only, one list of typed members (`struct task *WEAVEC_OWNED next, *prev;`) does both.
+
 ## The rules behind this
 
 [pointer-cast](/reference/rules/pointer-cast/), [union-pointer](/reference/rules/union-pointer/) and [pointer-bytes](/reference/rules/pointer-bytes/).

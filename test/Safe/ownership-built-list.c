@@ -179,6 +179,7 @@ struct node *WEAVEC_OWNED in_turns(const double *v, size_t count, int turns) {
   }
   return head;
 }
+// What a call left there is compared with null when the program runs.
 struct list emptied(const double *v, size_t count) {
   struct list l = {0};
   for (size_t i = 0; i < count; i++) {
@@ -186,7 +187,6 @@ struct list emptied(const double *v, size_t count) {
     if (!n)
       break;
     if (!l.count)
-      // CHECK: :[[#@LINE+1]]:9: error: 'l.head' is assigned over while it may still own its block [weavec-safe:owner-leak]
       l.head = n;
     else
       l.tail->next = n;

@@ -29,9 +29,10 @@ struct value make(double d) {
   struct value v = {.kind = KIND_NUMBER, .as.number = d};
   return v;
 }
-// (Copying moves the owner it may hold.)
+// (The owner it may hold stays where it is: RFC 0043, amendment 330.)
 void copy(struct value *to, const struct value *from) {
-  *to = *from; // expected-error {{'*from' is reached through a pointer to const ('from') and cannot be moved or released [weavec-safe:owner-path]}}
+  *to = *from;
+  // expected-error@+1 {{'to->as.items' is only a copy of 'from->as.items', which owns the block, when 'copy' returns [weavec-safe:owner-moved]}}
 }
 void move(struct value *to, struct value *from) {
   *to = *from;
