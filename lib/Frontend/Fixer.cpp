@@ -671,6 +671,25 @@ struct Fixer {
         std::erase_if(facts,
                       [&](const auto &each) { return each.first != first; });
       }
+      // (RFC 0063 amendment 13: callers that test a result in two ways, `< 0`
+      // and `== 0`: what holds for the one that asks for the most, does for
+      // all.)
+      if (facts.size() > 1 && (allAre("owned_if(") || allAre("filled_if("))) {
+        const auto asksAll = [&](const auto &each) {
+          return llvm::all_of(facts, [&](const auto &other) {
+            return llvm::all_of(
+                other.second->rests, [&](const std::string &fact) {
+                  return llvm::is_contained(each.second->rests, fact);
+                });
+          });
+        };
+        if (const auto most = llvm::find_if(facts, asksAll);
+            most != facts.end()) {
+          const std::string strictest = most->first;
+          std::erase_if(
+              facts, [&](const auto &each) { return each.first != strictest; });
+        }
+      }
       // A string that may be null is one that is.
       if (facts.contains("null_terminated") &&
           facts.contains("null_terminated_or_null"))
@@ -718,6 +737,10 @@ struct Fixer {
   /// that other units have in files of their own.
   void everywhere(RuleFix &fix) {
     const llvm::StringRef fact = fix.fact;
+    if (fact.starts_with("owned_if(") || fact.starts_with("filled_if(")) {
+      addCondition(fix, fact.starts_with("owned_if(") ? "place" : "place*");
+      return;
+    }
     const llvm::StringRef kind = fact.rtrim('*');
     if (fix.edits.empty() || !fix.declaration.starts_with('|') ||
         (kind != "owned" && kind != "escapes" && kind != "drops" &&
@@ -749,6 +772,37 @@ struct Fixer {
             continue;
           }
           fix.edits.push_back(std::move(edit));
+        }
+      }
+  }
+
+  /// RFC 0063 amendment 12: `_IF(return == 0)`, after the `WEAVEC_OWNED` of
+  /// each other declaration, which `places` names.
+  void addCondition(RuleFix &fix, llvm::StringRef places) {
+    constexpr llvm::StringLiteral Owned = "WEAVEC_OWNED";
+    if (fix.edits.empty() || !fix.declaration.starts_with('|') ||
+        !llvm::StringRef(fix.edits.front().text).starts_with("_IF("))
+      return;
+    const std::string condition = fix.edits.front().text;
+    for (const auto &[key, unit] : units)
+      for (const RuleFix &each : unit.evidence) {
+        if (each.aspect != places || each.declaration != fix.declaration)
+          continue;
+        for (FixEdit edit : each.edits) {
+          if (!load(edit.file) || edit.offset > texts[edit.file].size())
+            continue;
+          llvm::StringRef there =
+              llvm::StringRef(texts[edit.file]).drop_front(edit.offset);
+          edit.offset += static_cast<unsigned>(there.consume_front(" "));
+          if (!there.consume_front(Owned) ||
+              there.starts_with(condition.substr(0, 4)))
+            continue;
+          edit.offset += Owned.size();
+          edit.text = condition;
+          if (llvm::none_of(fix.edits, [&](const FixEdit &other) {
+                return other.file == edit.file && other.offset == edit.offset;
+              }))
+            fix.edits.push_back(std::move(edit));
         }
       }
   }

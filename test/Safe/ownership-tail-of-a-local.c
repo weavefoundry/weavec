@@ -71,7 +71,8 @@ char after(struct module *m, int n) {
 // expected-error@+1 {{'t' was taken from 'm' before the call to 'replaces', which may release or replace what 'm' owns [weavec-safe:stale-borrow]}}
   return t ? t->name[0] : 0;
 }
-/* The cursor goes to another function, which may store there what it finds. */
+/* The address goes to another function, which stores there what it finds, and
+   nobody releases it. */
 static void moves(struct module *m, struct type * WEAVEC_OWNED * to) {
   struct type *t = m->types;
   if (t) {
@@ -88,7 +89,6 @@ static struct type *WEAVEC_OWNED taken(struct module *m) {
 char moved(struct module *m) {
   struct type *t = m->types;
   struct type *other = taken(m);
-// expected-error@+1 {{'t' was taken from 'm' before the call to 'taken', which may release or replace what 'm' owns [weavec-safe:stale-borrow]}}
   char c = t ? t->name[0] : 0;
   if (other) {
     free(other->name);

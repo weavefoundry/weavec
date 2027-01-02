@@ -306,6 +306,12 @@ different program.
     `test/Safe/shares-last-told.c`, `shares-in-a-base.c`, `shares-in-a-member.c`,
     `test/Convert/counted-by-helpers.c`, `counted-in-a-value.c`,
     `counted-by-a-member.c`, `counted-base-objects.c`.
+16. **A helper that makes the block** (§2, *A new one*). `v = make(V_STR); if
+    (!(v->str = strdup(s))) { free(v); return NULL; }` was `owner-count`, where
+    `make` allocates a value and sets its count to one: what a function of the
+    file returned was one share of several. It is the only one if every path of
+    that function counted the first owner of a block it made, or returns what
+    such a function does (`OwnerSummary::whole`, `sharedResult`).
 
 ## Measured gates
 

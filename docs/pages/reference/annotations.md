@@ -157,6 +157,8 @@ Which member a union holds. See [Values of several types](/guides/safe-c/variant
 | `WEAVEC_TAGGED_BY(tag, mask)` | The same               | The tag is `tag & mask`; `mask` is a constant or a macro       |
 | `WEAVEC_WHEN(value, …)`       | After a member         | The member is stored when the tag has one of these values      |
 
+An anonymous union or struct has its annotation after the closing brace: `struct { … } WEAVEC_WHEN(CALL);`.
+
 ## Foreign code
 
 <!-- since 0.26.0 -->

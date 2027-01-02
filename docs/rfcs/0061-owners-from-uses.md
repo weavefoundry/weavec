@@ -1099,6 +1099,23 @@ written by hand.
      another by that member, and the function leaves it to this loop: nothing is
      said of it (`leavesThrough`). Tests:
      `test/Convert/interface-compiler.c`, `word-forest.c`.
+102. **What a container keeps, and what an iterator is of.** `if (!hash_set(h,
+     name, t)) { free(t); return NULL; } return t;` asks for `WEAVEC_ESCAPES`
+     beside the `WEAVEC_OWNED_IF(return)` of `hash_set` (amendment 21), also
+     where `t` was found in the table on another path, if the function's file
+     shows that the block is in the table whenever it is taken. And
+     `WEAVEC_LIFETIMEBOUND` is proposed for a function that returns a struct
+     with the parameter in it (`return (struct iter){.of = h};`), as for one
+     that returns the parameter.
+103. **Taken out by another function.** Amendment 94 finds the list that owns a
+     node where its function takes it out through the links back and frees it.
+     `leave(u); free(u);` does the same with a function between, and gave `u` a
+     `WEAVEC_OWNED` that no caller could give it a block for: the fixer looks
+     into the functions of the file that the parameter is given to. And of the
+     two links of `if (n->prev) n->prev->next = n->next; else l->first =
+     n->next; if (n->next) n->next->prev = n->prev;`, which look alike, it takes
+     the one that leads from the list's first node, not the one that it read
+     last (`listsOf`). Test: `test/Convert/tile-map.c`.
 
 ## Measured gates
 

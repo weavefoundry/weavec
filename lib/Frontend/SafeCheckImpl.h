@@ -986,6 +986,8 @@ struct OwnerSummary {
   bool returned = false;
   /// Every owner in the block (or the struct) it returns is null.
   bool fresh = false;
+  /// It returns the only share of its block (RFC 0064 amendment 16).
+  bool whole = false;
   /// Those that are, by their path.
   std::set<std::vector<const clang::FieldDecl *>> nulls;
   /// Amendment 328: those that hold what a parameter was given and nothing

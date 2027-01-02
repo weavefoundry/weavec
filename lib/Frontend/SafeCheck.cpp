@@ -4434,10 +4434,12 @@ public:
     std::string tag;
     if (auto wanted = tagWant(*member, ast, &tag))
       want(member->getMemberLoc(), std::move(*wanted));
-    report(member->getMemberLoc(), rule::UnionPointer,
-           "reading union member '" + member->getMemberDecl()->getName().str() +
-               "' may reinterpret another member's bytes as a pointer",
-           untaggedNote(*record, ast, tag));
+    report(
+        member->getMemberLoc(), rule::UnionPointer,
+        "reading union member '" +
+            memberName(*llvm::cast<clang::FieldDecl>(member->getMemberDecl())) +
+            "' may reinterpret another member's bytes as a pointer",
+        untaggedNote(*record, ast, tag));
     return true;
   }
 

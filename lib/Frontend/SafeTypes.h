@@ -74,6 +74,11 @@ struct TaggedUnion {
 /// The tagged union `field` is, if it is one.
 [[nodiscard]] std::optional<TaggedUnion>
 taggedUnion(const clang::FieldDecl &field);
+/// What `WEAVEC_WHEN` of a union's member is written on: the member, or the
+/// struct itself where that has no name (`struct { … } WEAVEC_WHEN(CALL);`).
+[[nodiscard]] const clang::Decl &whenHolder(const clang::FieldDecl &member);
+/// A member in a message: by its name, or by the first in it that has one.
+[[nodiscard]] std::string memberName(const clang::FieldDecl &member);
 /// The tagged unions whose tag `field` is.
 [[nodiscard]] llvm::SmallVector<TaggedUnion, 1>
 taggedBy(const clang::FieldDecl &field);

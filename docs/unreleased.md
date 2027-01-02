@@ -481,3 +481,8 @@ These come with the next version. The pages they changed say so. To use them now
 - **Safe C: trees with links to the parents, and lists cut after their last node.** `n->left = insert(n->left, n, key);` compiles where `insert` only keeps its second argument as the parent of a new node, and so does `while (*at && keeps(*at)) { last = *at; at = &(*at)->next; }` followed by the release of the rest and `l->tail = last;`.
 - **Safe C: lists built through a pointer to their last link.** A function that builds its result with `*last = item; last = &item->next;` no longer ends its caller's borrows, and `make(n->weight, n)` compiles.
 - **Safe C: structs with owners through `?:`.** `r = first ? next : join(r, next);` and `return ok ? made : empty;` move the struct that was chosen.
+- **Safe C: a helper that fails leaves the others alone.** `if (!j->name) { job_free(j); return NULL; }`, before `j->next = list->first;`, releases only what the function just made: the objects that its caller added before are still good.
+- **Safe C: `if (c->units) continue; list_remove(l, c); free(c);`** compiles: what was null stays null in a node that a function takes out and does not write there.
+- **`weavec fix` reads results across files.** A function that leaves a block in `*out` only where it succeeds, or keeps a parameter only then, is given `WEAVEC_OWNED_IF(return >= 0)` in its header and its source, whichever way its callers test the result.
+- **`weavec fix` leaves a node to its list, also where another function takes it out:** `leave(u); free(u);`.
+- **Tagged unions with members that have no name.** `union { double num WEAVEC_WHEN(NUM); struct { struct env *closure; … } WEAVEC_WHEN(FN); } WEAVEC_TAGGED_BY(kind);` says what it holds, and `weavec fix` writes it.

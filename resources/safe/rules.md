@@ -769,7 +769,7 @@ union value { long number; char *text; };
 char first(union value *v) { return v->text[0]; }
 ```
 
-Give the union a tag, with `WEAVEC_TAGGED_BY(tag)` after its name and `WEAVEC_WHEN(value)` after each member. The tag is an integer or enumeration field of the same struct. The struct's layout does not change.
+Give the union a tag, with `WEAVEC_TAGGED_BY(tag)` after its name and `WEAVEC_WHEN(value)` after each member (after the closing brace of an anonymous one). The tag is an integer or enumeration field of the same struct. The struct's layout does not change.
 
 ```c accepted
 enum kind { KIND_NUMBER, KIND_TEXT };

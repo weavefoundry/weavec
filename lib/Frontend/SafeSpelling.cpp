@@ -384,7 +384,7 @@ static bool choiceApart(clang::Stmt *statement, const clang::ASTContext &ast,
            llvm::isa<clang::ConditionalOperator>(value->IgnoreParens()) &&
            isOwningRecord(value->getType(), ast);
   };
-  if (auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement)) {
+  if (const auto *assign = llvm::dyn_cast<clang::BinaryOperator>(statement)) {
     if (assign->getOpcode() != clang::BO_Assign || !chooses(assign->getRHS()))
       return false;
     clang::Stmt *apart =

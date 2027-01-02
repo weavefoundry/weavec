@@ -1343,6 +1343,20 @@ building it and from what S0 and the gates found. They override the body.
     it, and a call where anything but the function may reach it. `<`, `<=`, `>`
     and `>=` with a constant are tests too. Test
     `test/Safe/tagged-values-left.c`.
+62. **Members with no name.** `union { double num; struct { const expr *fn; env
+    *closure; }; } WEAVEC_TAGGED_BY(kind);`: C11's struct with no name is a
+    member of the union that holds a pointer, and had no place to say for which
+    values. `WEAVEC_WHEN` after its brace does, as `WEAVEC_TAGGED_BY` does for a
+    union with no name (`whenHolder`), and the fixer writes it there. In a
+    message the member has the name of the first one in it (`memberName`). An
+    enumerator that the struct itself declares, before its union, is written by
+    its name, not its number. And what a union in the struct may own counts
+    where a function of another file is given the struct and releases what it
+    owns: the fixer gives the parameter `WEAVEC_DROPS` (RFC 0061 §3), or
+    `WEAVEC_OWNED_IF` where the function leaves nothing in the struct when it
+    fails, and writes no `free` of the member, which no test of the tag guards.
+    Tests: `test/Safe/tagged-anonymous-member.c`,
+    `test/Driver/safe-fix-closures.c`, `test/Driver/safe-fix-cells.c`.
 
 ## Measured gates
 

@@ -173,6 +173,25 @@ bool allocationCall(const clang::Expr &expression) {
 
 //===-- Tagged unions (§3) ------------------------------------------------===//
 
+const clang::Decl &whenHolder(const clang::FieldDecl &member) {
+  const clang::RecordDecl *record = completeRecord(member.getType());
+  if (!member.isAnonymousStructOrUnion() || record == nullptr ||
+      annotation(member, WhenAnnotation) != nullptr)
+    return member;
+  return *record;
+}
+
+std::string memberName(const clang::FieldDecl &member) {
+  const clang::FieldDecl *named = &member;
+  while (named->isAnonymousStructOrUnion()) {
+    const clang::RecordDecl *record = completeRecord(named->getType());
+    if (record == nullptr || record->field_empty())
+      break;
+    named = *record->field_begin();
+  }
+  return named->getNameAsString();
+}
+
 std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
   const clang::QualType type = field.getType();
   const clang::RecordDecl *self = completeRecord(type);
@@ -235,23 +254,25 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
   out.unionSize =
       static_cast<std::uint64_t>(ast.getTypeSizeInChars(type).getQuantity());
   for (const clang::FieldDecl *member : self->fields()) {
-    const clang::AnnotateAttr *when = annotation(*member, WhenAnnotation);
+    const clang::AnnotateAttr *when =
+        annotation(whenHolder(*member), WhenAnnotation);
     if (when == nullptr) {
       if (notPlain(member->getType()) && out.problem.empty())
-        out.problem = "'" + member->getNameAsString() +
+        out.problem = "'" + memberName(*member) +
                       "' holds a pointer and has no 'WEAVEC_WHEN'";
       continue;
     }
     std::vector<std::uint64_t> &values = out.when[member];
     // (A second one adds to the first.)
-    for (const auto *each : member->specific_attrs<clang::AnnotateAttr>())
+    for (const auto *each :
+         whenHolder(*member).specific_attrs<clang::AnnotateAttr>())
       for (const clang::Expr *argument : each->args()) {
         if (each->getAnnotation() != when->getAnnotation())
           break;
         clang::Expr::EvalResult result;
         if (!bare(argument)->EvaluateAsInt(result, ast)) {
           out.problem = "the values of 'WEAVEC_WHEN' on '" +
-                        member->getNameAsString() + "' are not constants";
+                        memberName(*member) + "' are not constants";
           continue;
         }
         values.push_back(
@@ -269,9 +290,9 @@ std::optional<TaggedUnion> taggedUnion(const clang::FieldDecl &field) {
             (notPlain(a->getType()) || notPlain(b->getType())) &&
             !clang::ASTContext::hasSameUnqualifiedType(a->getType(),
                                                        b->getType()))
-          out.problem = "'" + a->getNameAsString() + "' and '" +
-                        b->getNameAsString() + "' are both for " +
-                        std::to_string(value) + " and one holds a pointer";
+          out.problem = "'" + memberName(*a) + "' and '" + memberName(*b) +
+                        "' are both for " + std::to_string(value) +
+                        " and one holds a pointer";
     }
   return out;
 }
@@ -3433,7 +3454,7 @@ private:
     if (const auto found = tagged->when.find(chosen);
         found != tagged->when.end())
       access.values = found->second;
-    access.member = chosen->getNameAsString();
+    access.member = memberName(*chosen);
     access.tag = tagged->tagName;
     access.write = writes.contains(&member);
     const std::uint64_t index = marks.unit.taggedAccesses.size();
@@ -5785,7 +5806,16 @@ static std::string sourceText(const clang::Expr &expression,
       .str();
 }
 
-/// The value `constant` names, as the declaration of `record` can write it: an
+/// Where what is said of a member goes after: its declaration's end, or the
+/// brace of a struct or a union with no name.
+static clang::SourceLocation endOf(const clang::FieldDecl &member) {
+  const clang::RecordDecl *record = completeRecord(member.getType());
+  return member.isAnonymousStructOrUnion() && record != nullptr
+             ? record->getBraceRange().getEnd()
+             : member.getSourceRange().getEnd();
+}
+
+/// The value `constant` names, as the unions in `record` can write it: an
 /// enumerator by its name, wherever a macro spells the test, or the number, if
 /// the enumerator is declared after that, or in another file.
 static std::string constantText(const clang::Expr &constant,
@@ -5794,10 +5824,18 @@ static std::string constantText(const clang::Expr &constant,
   const clang::Expr *inner = constant.IgnoreParenImpCasts();
   clang::Expr::EvalResult number;
   bool seen = true;
+  // (`struct value { enum { NUMBER, CALL } kind; union { … }; };`)
+  clang::SourceLocation at = record.getBeginLoc();
+  for (const clang::FieldDecl *field : record.fields())
+    if (const clang::RecordDecl *within = completeRecord(field->getType());
+        within != nullptr && within->isUnion()) {
+      at = within->getBeginLoc();
+      break;
+    }
   forEachStatement(inner, [&](const clang::Stmt *each) {
     if (const auto *name = llvm::dyn_cast<clang::DeclRefExpr>(each))
       seen = seen && ast.getSourceManager().isBeforeInTranslationUnit(
-                         name->getDecl()->getLocation(), record.getBeginLoc());
+                         name->getDecl()->getLocation(), at);
   });
   if (!seen && inner->EvaluateAsInt(number, ast))
     return llvm::toString(number.Val.getInt(), 10);
@@ -6637,13 +6675,10 @@ std::optional<Want> tagWant(const clang::MemberExpr &member,
     std::string list;
     for (const auto &[text, value] : values->second)
       list += (list.empty() ? "" : ", ") + text;
-    wanted.insertions.emplace_back(after(each->getSourceRange().getEnd()),
+    wanted.insertions.emplace_back(after(endOf(*each)),
                                    " WEAVEC_WHEN(" + list + ")");
   }
-  const clang::SourceLocation unionEnd =
-      unionField->isAnonymousStructOrUnion()
-          ? after(self->getBraceRange().getEnd())
-          : after(unionField->getSourceRange().getEnd());
+  const clang::SourceLocation unionEnd = after(endOf(*unionField));
   wanted.insertions.emplace_back(
       unionEnd, " WEAVEC_TAGGED_BY(" + evidence.tag->getNameAsString() + ")");
   wanted.description =
@@ -6679,12 +6714,11 @@ static std::optional<Want> whenWant(const clang::FieldDecl &chosen,
   wanted.fact = "when(" + list + ")";
   wanted.macros = true;
   wanted.insertions.emplace_back(
-      clang::Lexer::getLocForEndOfToken(
-          sources.getFileLoc(chosen.getSourceRange().getEnd()), 0, sources,
-          ast.getLangOpts()),
+      clang::Lexer::getLocForEndOfToken(sources.getFileLoc(endOf(chosen)), 0,
+                                        sources, ast.getLangOpts()),
       " WEAVEC_WHEN(" + list + ")");
   wanted.description = "declare 'WEAVEC_WHEN(" + list + ")' on '" +
-                       chosen.getNameAsString() + "', by the tests of '" +
+                       memberName(chosen) + "', by the tests of '" +
                        tagged->tagName + "' its reads are under";
   return wanted;
 }
@@ -6781,7 +6815,7 @@ public:
       const auto *unionField =
           llvm::cast<clang::FieldDecl>(field->getMemberDecl());
       report(member->getMemberLoc(), "union-pointer",
-             "the address of '" + chosen->getNameAsString() +
+             "the address of '" + memberName(*chosen) +
                  "' would outlive the check of '" +
                  taggedUnion(*unionField)->tagName + "'",
              (ast.getLangOpts().CPlusPlus
@@ -6789,7 +6823,7 @@ public:
                   : "give it to the call that uses it, which may not keep "
                     "it, or to a local pointer that is only used in place "
                     "('p->x'), copy '") +
-                 chosen->getNameAsString() + "' out, or pass '" +
+                 memberName(*chosen) + "' out, or pass '" +
                  unionField->getParent()->getNameAsString() + "'");
     }
     const auto tagged =
@@ -6803,7 +6837,7 @@ public:
                 ast))
           fixes->want(member->getMemberLoc(), *std::move(wanted));
       report(member->getMemberLoc(), "union-pointer",
-             "'" + chosen->getNameAsString() +
+             "'" + memberName(*chosen) +
                  "' has no 'WEAVEC_WHEN': no "
                  "value of '" +
                  tagged->tagName + "' is for it",
@@ -7059,7 +7093,7 @@ private:
         if (!tagInit->EvaluateAsInt(result, ast)) {
           report(tagInit->getExprLoc(), "union-pointer",
                  "'" + tagged->tagName + "' is not a constant where '" +
-                     chosen->getNameAsString() + "' is initialized",
+                     memberName(*chosen) + "' is initialized",
                  "initialize the tag with the constant the member is for, or "
                  "assign both after");
           continue;
@@ -7079,10 +7113,10 @@ private:
       if (values == tagged->when.end() ||
           !llvm::is_contained(values->second, value))
         report(payload->getInit(0)->getExprLoc(), "union-pointer",
-               "'" + chosen->getNameAsString() + "' is initialized while '" +
+               "'" + memberName(*chosen) + "' is initialized while '" +
                    tagged->tagName + "' is " + std::to_string(value),
                "initialize '" + tagged->tagName + "' with a value '" +
-                   chosen->getNameAsString() + "' is for");
+                   memberName(*chosen) + "' is for");
     }
   }
 
@@ -7343,7 +7377,7 @@ private:
           moved = true;
         }
         report(member.at, "union-pointer",
-               "'" + member.member->getNameAsString() + "' is stored before '" +
+               "'" + memberName(*member.member) + "' is stored before '" +
                    store->tag->getNameAsString() +
                    "' is set, and the store of '" +
                    store->tag->getNameAsString() + "' clears it",

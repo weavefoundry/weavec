@@ -313,3 +313,18 @@ the table says of the library's functions only.
     callers, and gives the public parameter `WEAVEC_OWNED_IF`. A `static`
     function whose own callers all end there keeps what amendment 78 of RFC 0061
     says.
+12. **The other files, for `*out` and for what is kept.** `if (read_value(&at,
+    &v) < 0) continue;` loses nothing where `read_value` leaves null in `v`
+    when it fails. The file that has its body now says so to the fixer, as it
+    does for a struct (amendment 1), which writes `WEAVEC_OWNED_IF(return >=
+    0)` for the `WEAVEC_OWNED` of every declaration, in each file
+    (`reportEmpty`, `failedWant`, `Fixer::addCondition`). And a parameter may be
+    `WEAVEC_OWNED_IF(return) WEAVEC_ESCAPES` (RFC 0043, amendment 100): the
+    block is below another argument with each result that says it was taken,
+    which the body is checked for.
+13. **Callers that test a result in two ways.** One caller of `record_open`
+    asks for `< 0`, another for `== 0`. Each shows a condition, `return >= 0`
+    and `return == 0`, and two facts are a choice (RFC 0049). Where the file with
+    the body shows that both hold, the one that asks for the most holds for
+    every caller, and the fixer writes that. Test:
+    `test/Driver/safe-fix-inside.c`.

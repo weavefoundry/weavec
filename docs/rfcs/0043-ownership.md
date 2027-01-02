@@ -4370,6 +4370,40 @@ conversion agents reported (S7). They override the body.
      behind, as it assigns its link (amendment 174): `rest` then owned nothing.
      An assignment of null links nothing (`assignsLink`). What the locals are
      given is now walked in the order of the source, and not by address.
+365. **Which borrows follow a block that moves, by its type.** What points
+     somewhere below `t` was taken to be, perhaps, in each block that leaves
+     `t`: after `*t->last = m;`, a subscriber that is unlinked from `t->subs`
+     and released ended `m`, a message. A borrow follows only a block that may
+     hold what it points to (`mayBeBehind`, amendment 227).
+366. **What a function did not make is below a block only from then on.** `if
+     (!j->name || !j->inputs) { job_free(j); return NULL; } j->next = r->all;
+     r->all = j;`: the release runs while nothing but what `job_add` made is
+     below `j`, and what it frees is no block of `r`'s. That `r->all` goes below
+     `j` was held for the whole function, so that each call of `job_add` ended
+     the pointers to the jobs made before. It counts now from the statement that
+     stores it, as for a parameter that a function takes over (RFC 0066,
+     amendment 9): a release before that, which no loop or label runs again with
+     the same object, only ends what the function made (`givenBefore`). And what
+     another function stores below it (`take(r, j);`) counts too, which a load
+     around the argument had hidden. A block may come out of a `?:` whose other
+     arm is null (`armsOf`). Test: `test/Safe/ownership-released-before.c`.
+367. **Null members of a node that a call takes out.** `if (c->here) continue;
+     unlink_age(w, c); free(c);`: the caller knows that `c->here` is null, and
+     `unlink_age`, which takes the block of `c` out of its list, assigns no
+     member `here` of anything. The node that the caller then has was given the
+     states that the function leaves, which knows nothing of `here`, and the
+     release was an error. What was null before the call, and what nothing that
+     the call runs assigns (`writesNoneOf`), is null after it (`linksKept`).
+     Test: `test/Safe/ownership-empty-unlinked.c`.
+368. **A node that a cursor stands at, given to a function.** `while (*at &&
+     (*at)->next) at = &(*at)->next; if (*at) { conn_free(*at); *at = NULL; }`:
+     `conn_free`, a `static` function that releases its parameter, was an error,
+     for this call might give it a node whose `next` owns one. Where the
+     function releases `*at` itself nothing is asked, for the place has no name.
+     The link is now one whose state is not known (amendment 49): the compiler
+     compares it with null where the node is released. What else the node owns
+     is an error still. Tests: `test/Safe/ownership-released-at-cursor.c`,
+     `test/Guards/released-at-cursor.c`, `test/Driver/safe-fix-connections.c`.
 
 ## Measured gates
 
